@@ -191,6 +191,9 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
                 let now = crate::win32::click_tick();
                 if now != clicks {
                     if !crate::win32::cursor_over_hwnd(hwnd) {
+                        // 点到外面：自己关，同时请主菜单也关（它是冻结状态的，
+                        // 光靠自己那条监视循环判不出来，用户看到的就是「怎么点都不消失」）
+                        crate::popup::request_close();
                         crate::quick_menu::close_raw();
                         return;
                     }

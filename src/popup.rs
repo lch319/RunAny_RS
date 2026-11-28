@@ -160,6 +160,16 @@ pub fn menu_scale(cx: &App) -> f32 {
 /// 那条线程也要能解冻。
 static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 有人（右键小窗那条线程）要求把主菜单也关掉。
+///
+/// 那个线程碰不了 `App`，只能置个旗子；主菜单的监视循环每 60ms 读一次。
+static CLOSE_REQUEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 请求关闭主菜单（任何线程都能调）。
+pub fn request_close() {
+    CLOSE_REQUEST.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// 冻住 / 解冻主菜单（右键小窗开着时用）。
 pub fn set_frozen(frozen: bool) {
     FROZEN.store(frozen, std::sync::atomic::Ordering::Relaxed);
@@ -867,40 +877,38 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
     // 表现就是「点了以后菜单还是原来那么小，下半截不见了」。原地换树只走一次
     // `sync()`（该 resize 的 resize、该重画的现画），不闪、尺寸也不会错。
     // 顺手保住「刚抓到的选中内容」——它还在树里，只是这次不按它筛。
+    if std::env::var_os("GPUI_MENU_DEBUG_SHOWALL").is_some() {
+        eprintln!("[finish] id={id}");
+    }
     if id.as_ref() == "__show_all__" {
-        // 版式要切回「完整菜单」：搜索框和快捷栏都回来，高度基准跟着变；
-        // 少了这一步，菜单会沿用筛选菜单那套尺寸（用户报的「还是原来那么小」）
+        // 「显示全部菜单」：**原地**换成不筛的完整菜单。
+        //
+        // 关键在 `set_full_menu(true)`：版式要从「筛选菜单」切回完整菜单
+        // （搜索框 / 快捷栏 / 高度基准都跟着变）。少了它，换完树窗口还是
+        // 筛选时那套尺寸 —— 也就是「菜单还是原来那么小」。
         crate::layout::set_full_menu(true);
         let state = cx.global::<MenuHost>().state.clone();
         state.update(cx, |state, cx| {
             state.rebuild_with(false, true);
             state.reset();
-            if std::env::var_os("GPUI_MENU_DEBUG_TIPLOG").is_some() {
-                eprintln!(
-                    "[showall] rebuild -> {} 项",
-                    state.menu.len()
-                );
-            }
             cx.notify();
         });
-        // 搜索框里的词也要跟着清掉：否则「显示全部菜单」换成完整菜单之后，
-        // 输入框里还留着上一轮搜的词，菜单内容却是全的，看着像「搜了但没生效」。
+        // 搜索框清空（否则内容全了、框里还留着上一轮的词）
         let input = cx.global::<MenuHost>().search.clone();
         input.update(cx, |input, cx| input.set_text("", cx));
-        // 上一轮算出来的「可视高度」作废：菜单内容整套换了，键盘翻页要按新高度算。
+        // 旧的可视高度、以及每列「上次画的是哪版树」全部作废：
+        // 不清的话，新树恰好一样高时那一列不会重画（屏幕上留着旧内容），
+        // 键盘翻页也还按旧高度算
         cx.update_global(|host: &mut MenuHost, _app: &mut App| {
             if let Some(live) = host.live.as_mut() {
                 live.heights.clear();
             }
-            // 内容整套换了：每列的 revision 清零，逼它们下一帧按新树重画
             for slot in host.slots.iter_mut() {
                 slot.revision = 0;
+                slot.height = -1.0;   // 逼 place() 重新 resize（它拿这个和算出来的比）
+                slot.width = -1.0;
             }
         });
-        // 一次 sync 就够。尺寸没真正落到窗口上的情况（`window.resize()` 是异步的），
-        // 由 `sync_with` 末尾的「尺寸对账」统一兜：它会延后读回真实客户区、对不上再补。
-        // 这里再单独排一次定时 sync 属于同一件事做两遍，而且那次 sync 还会因为
-        // `slot.height` 已经更新而跳过 resize —— 恰恰是修不好高度的那条路。
         sync(cx);
         return;
     }
@@ -2773,6 +2781,11 @@ fn spawn_watchdog(cx: &mut App) {
             };
             // 刚显示/藏过窗口：这几百毫秒里的失焦不算「用户点走了」
             let settled = grace.map_or(true, |at| at.elapsed() >= FOCUS_GRACE);
+            // 右键小窗那边判定「用户点到外面了」时会置这个旗子
+            if CLOSE_REQUEST.swap(false, std::sync::atomic::Ordering::SeqCst) && !pinned {
+                let _ = cx.update(|app| close_all(app));
+                return;
+            }
             // 「保持显示」开着：焦点跑哪儿都不收菜单（调外观时就是要点别处）。
             // 但循环必须继续 —— 否则取消置顶后这条监视已经没了，点外面不关。
             if pinned {
@@ -2818,6 +2831,13 @@ fn spawn_watchdog(cx: &mut App) {
             };
             if now_clicks != clicks {
                 let over_quick = crate::quick_menu::is_open() && crate::quick_menu::cursor_over();
+                if std::env::var_os("GPUI_MENU_DEBUG_WATCH").is_some() {
+                    eprintln!(
+                        "[watch] click {} over_menu={over_menu} over_quick={over_quick} settled={settled} frozen={}",
+                        now_clicks,
+                        crate::popup::is_frozen()
+                    );
+                }
                 if !over_menu && !over_quick {
                     // 点在所有菜单之外：右键小窗先收，主菜单跟着收
                     if crate::quick_menu::is_open() {
