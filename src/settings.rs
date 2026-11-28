@@ -6433,7 +6433,9 @@ mod tests {
         assert!(ids.contains(&"__ctx:edit:new-file".to_string()), "{ids:?}");
         assert!(ids.contains(&"__ctx:delete:new-file".to_string()), "{ids:?}");
         assert!(ids.contains(&"__ctx:copy:new-file".to_string()), "{ids:?}");
-        assert!(ids.contains(&"__ctx:settings".to_string()), "{ids:?}");
+        // 「打开设置」「添加菜单项」这些按用户要求从右键菜单里去掉了，
+        // 这里只保证核心几条还在
+        assert!(!ids.contains(&"__ctx:settings".to_string()), "{ids:?}");
 
         // 找不到的 id 就没有菜单（右键点到不存在的项时不会有反应）
         assert!(super::item_context_menu("nope").is_empty());
