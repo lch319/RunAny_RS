@@ -445,6 +445,9 @@ pub fn open_tray(cx: &mut App) {
 /// 菜单开着的时候**不关再开**，只把树换掉（顺便把原点挪到光标处），
 /// 否则会闪一下、还会把焦点还给别的程序。
 pub fn open_item_context(cx: &mut App, id: &str) {
+    // 先留一份「这一刻的选中内容」：等会儿点「加到这一项后面」时
+    // 全局那份可能已经没了
+    stash_selection_for_context();
     let entries = crate::settings::item_context_menu(id);
     if entries.is_empty() {
         return;
@@ -915,12 +918,46 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
 /// 菜单项右键菜单里那几条（`__ctx:` 后面那半截）。
 /// 快捷菜单（独立窗口）点到一条时走这里：右键命令走 `run_context_action`，
 /// 普通项走 `finish`（和主菜单点一下完全一样）。
+thread_local! {
+    /// 弹出「菜单项右键菜单」那一刻抓到/持有的选中内容。
+    ///
+    /// 用户可能过一会儿才点「把选中内容加到这一项后面」，这期间 `selection::current()`
+    /// 可能已经被清掉（别处又弹了一次不抓取的菜单、或者抓取超时），
+    /// 那样点了就没反应 —— 表现成「这个功能失效了」。
+    static CTX_SELECTION: std::cell::RefCell<Option<std::rc::Rc<crate::selection::Selection>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 弹右键菜单时调一次：留一份选中内容。
+fn stash_selection_for_context() {
+    CTX_SELECTION.with(|slot| *slot.borrow_mut() = crate::selection::current());
+}
+
+/// 右键菜单里要用选中内容时，优先用「现在的」，没有就用弹出时留下的那份。
+fn context_selection() -> Option<std::rc::Rc<crate::selection::Selection>> {
+    crate::selection::current().or_else(|| CTX_SELECTION.with(|slot| slot.borrow().clone()))
+}
+
 pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
+    if std::env::var_os("GPUI_MENU_DEBUG_ENTRY").is_some() {
+        eprintln!("[entry] id={id} label={label}");
+    }
     if let Some(rest) = id.strip_prefix("__ctx:") {
-        // 只关小窗；主菜单（可能置顶着）留着。以前这里 close_all，
-        // 于是「点加入收藏」顺手把主菜单关了
+        // 只关小窗；主菜单（可能置顶着）留着 —— 但下面这几条会**改菜单内容**，
+        // 收起主菜单才是合理的（下次打开才是新的样子）
         crate::quick_menu::close_raw();
+        let command = rest.split_once(':').map(|(c, _)| c).unwrap_or(rest);
+        let mutating = matches!(
+            command,
+            // 注意不含 `addsel`：它可能要先弹「完整路径 / 裸文件名」那一问，
+            // 这里跟着收就把刚弹出来的问题菜单又关掉了
+            "paste" | "addselfull" | "addselbare" | "toggle" | "icon" | "delete"
+                | "duplicate" | "add" | "addsub" | "addsep" | "addcol"
+        );
         run_context_action(rest, cx);
+        if mutating {
+            crate::popup::close_all(cx);
+        }
         return;
     }
     let actions = crate::settings::read(|settings| {
@@ -1055,7 +1092,7 @@ fn run_context_action(rest: &str, cx: &mut App) {
         // 跟着 PATH 走；写死 C:\Windows\notepad.exe 换了机器就废。
         // 选中是**文字**时没得选，直接当一项加进去。
         "addsel" => {
-            let Some(selection) = crate::selection::current() else {
+            let Some(selection) = context_selection() else {
                 return;
             };
             if selection.files.is_empty() {
@@ -1065,7 +1102,7 @@ fn run_context_action(rest: &str, cx: &mut App) {
                 // 天天往菜单里加文件的人就不用每次点两下了
                 match crate::settings::read(|settings| settings.add_selection_path) {
                     crate::selection::AddSelectionPath::Ask => {
-                        open_with(cx, Source::AddSelection(id.to_string()));
+                        open_add_selection_question(cx, id);
                     }
                     crate::selection::AddSelectionPath::Full => {
                         add_selection_items(id, true, cx);
@@ -1109,8 +1146,24 @@ fn add_selection_entries(id: &str) -> Vec<crate::menu::MenuEntry> {
 ///
 /// 落点和设置页里拖文件进来完全一致（`add_program_items` + 「插在选中项后面」），
 /// 所以两边的结果长得一模一样 —— 名字取文件名去后缀、文件夹一律完整路径。
+/// 弹「完整路径 / 只填文件名」那一问。
+///
+/// **菜单已经开着的时候不能走 `open_with`**：它开头就 `if live.is_some() { return }`，
+/// 于是什么也不会发生（用户报的「这个功能失效了」就是这个）。
+/// 这种情况直接把主菜单内容换成这一问。
+fn open_add_selection_question(cx: &mut App, id: &str) {
+    // 菜单已经开着：**用独立小窗**问这一句。
+    // 不能走 `open_with`（它开头 `if live.is_some() { return }`，等于什么都不做），
+    // 也不该去改主菜单内容（那是置顶菜单，动了就没了）。
+    if cx.global::<MenuHost>().live.is_some() {
+        crate::quick_menu::open(add_selection_entries(id), cx);
+        return;
+    }
+    open_with(cx, Source::AddSelection(id.to_string()));
+}
+
 fn add_selection_items(target: &str, full_path: bool, cx: &mut App) {
-    let Some(selection) = crate::selection::current() else {
+    let Some(selection) = context_selection() else {
         return;
     };
     let mut specs: Vec<(String, String)> = Vec::new();
