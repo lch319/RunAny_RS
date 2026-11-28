@@ -5214,11 +5214,6 @@ pub fn item_context_menu(id: &str) -> Vec<MenuEntry> {
             "▣",
         ),
         ctx_entry(
-            format!("__ctx:duplicate:{id}"),
-            crate::i18n::t("复制一份").to_string(),
-            "＋",
-        ),
-        ctx_entry(
             format!("__ctx:paste:{id}"),
             crate::i18n::t("粘贴到这一项下面").to_string(),
             "↓",
@@ -5262,41 +5257,14 @@ pub fn item_context_menu(id: &str) -> Vec<MenuEntry> {
                 "▣",
             ));
         }    }
-    entries.push(MenuEntry::Separator);
-    entries.push(ctx_entry(
-        "__ctx:settings".to_string(),
-        crate::i18n::t("打开设置").to_string(),
-        "⚙",
-    ));
     if item.kind != ItemKind::Separator {
+        entries.push(MenuEntry::Separator);
         entries.push(ctx_entry(
             format!("__ctx:delete:{id}"),
             crate::i18n::t("删除这一项").to_string(),
             "✕",
         ));
     }
-    // 右键菜单最底下：和列表上方那排按钮同一套「新建」（插在这一项后面当兄弟）
-    entries.push(MenuEntry::Separator);
-    entries.push(ctx_entry(
-        format!("__ctx:add:{id}"),
-        crate::i18n::t("添加菜单项").to_string(),
-        "＋",
-    ));
-    entries.push(ctx_entry(
-        format!("__ctx:addsub:{id}"),
-        crate::i18n::t("添加子菜单").to_string(),
-        "▸",
-    ));
-    entries.push(ctx_entry(
-        format!("__ctx:addsep:{id}"),
-        crate::i18n::t("添加分隔线").to_string(),
-        "─",
-    ));
-    entries.push(ctx_entry(
-        format!("__ctx:addcol:{id}"),
-        crate::i18n::t("添加多列符").to_string(),
-        "┃",
-    ));
     entries
 }
 

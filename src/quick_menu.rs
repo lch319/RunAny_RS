@@ -86,6 +86,13 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
     HOVER.with(|slot| slot.set(usize::MAX));
 
     let (cursor, screen, scale) = crate::cursor::anchor(cx);
+    // 整块显示器（含任务栏）：托盘右键就发生在任务栏上，用工作区会把菜单挤上去
+    let screen = crate::win32::monitor_rect_at_cursor()
+        .map(|(left, top, width, height)| gpui::Bounds {
+            origin: gpui::point(px(left as f32 / scale.max(0.01)), px(top as f32 / scale.max(0.01))),
+            size: size(px(width as f32 / scale.max(0.01)), px(height as f32 / scale.max(0.01))),
+        })
+        .unwrap_or(screen);
     let mut x = f32::from(cursor.x);
     let mut y = f32::from(cursor.y);
     let screen_right = f32::from(screen.origin.x) + f32::from(screen.size.width);

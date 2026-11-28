@@ -459,6 +459,19 @@ pub fn open_item_context(cx: &mut App, id: &str) {
     open_with(cx, Source::ItemContext(id.to_string()));
 }
 
+/// 光标所在显示器的整块范围（逻辑像素）；拿不到就返回 None。
+fn monitor_screen(scale: f32) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let (left, top, width, height) = win32::monitor_rect_at_cursor()?;
+    let scale = scale.max(0.01);
+    Some(gpui::Bounds {
+        origin: gpui::point(gpui::px(left as f32 / scale), gpui::px(top as f32 / scale)),
+        size: gpui::size(
+            gpui::px(width as f32 / scale),
+            gpui::px(height as f32 / scale),
+        ),
+    })
+}
+
 fn open_with(cx: &mut App, source: Source) {
     if cx.global::<MenuHost>().live.is_some() {
         return;
@@ -568,6 +581,20 @@ fn open_with(cx: &mut App, source: Source) {
 
     // 3) 算锚点（记住刚才那个前台窗口，关菜单时把焦点还给它）
     let (cursor_pos, screen, scale) = cursor::anchor(cx);
+    // 用**整块显示器**的范围（含任务栏）：贴着任务栏呼出时，
+    // gpui 给的工作区会把菜单挤上去，看着离鼠标有段距离
+    let screen = monitor_screen(scale).unwrap_or(screen);
+    if std::env::var_os("GPUI_MENU_DEBUG_ANCHOR").is_some() {
+        eprintln!(
+            "[anchor] cursor=({}, {}) screen=({}, {}) {}x{}",
+            f32::from(cursor_pos.x),
+            f32::from(cursor_pos.y),
+            f32::from(screen.origin.x),
+            f32::from(screen.origin.y),
+            f32::from(screen.size.width),
+            f32::from(screen.size.height)
+        );
+    }
     // 第一列可能比设置的固定列宽宽/窄（自动列宽），x 要按它的实际宽度夹
     let first_width = {
         let snapshot = state.read(cx);
@@ -953,6 +980,7 @@ fn run_context_action(rest: &str, cx: &mut App) {
                     }
                 }
             });
+            close_all(cx);
         }
         "icon" => {
             settings::update(cx, |settings| {
@@ -1017,6 +1045,8 @@ fn run_context_action(rest: &str, cx: &mut App) {
                 let container = path[..path.len().saturating_sub(1)].to_vec();
                 settings.paste_items(&container, Some(&path), items);
             });
+            // 菜单内容变了：主菜单跟着收掉（下次打开才是新的样子）
+            close_all(cx);
         }
         // 把当前选中的东西变成菜单项，插在这一项后面。
         //
@@ -1038,10 +1068,12 @@ fn run_context_action(rest: &str, cx: &mut App) {
                         open_with(cx, Source::AddSelection(id.to_string()));
                     }
                     crate::selection::AddSelectionPath::Full => {
-                        add_selection_items(id, true, cx)
+                        add_selection_items(id, true, cx);
+                        close_all(cx);
                     }
                     crate::selection::AddSelectionPath::Bare => {
-                        add_selection_items(id, false, cx)
+                        add_selection_items(id, false, cx);
+                        close_all(cx);
                     }
                 }
             }
@@ -2706,13 +2738,30 @@ fn spawn_watchdog(cx: &mut App) {
             let now_clicks = crate::win32::click_tick();
             // 宽限期内（刚弹出来 / 刚换成右键菜单 / 刚拖过）那一下点击不算「点走了」：
             // 托盘右键就是这么把置顶菜单关掉的
-            if settled && now_clicks != clicks && !crate::win32::cursor_over_self() {
+            // 只认**菜单自己那几扇窗**：设置页、编辑窗口也是本进程的窗口，
+            // 用 `cursor_over_self()` 判断的话，点它们会被当成「点在菜单里」，
+            // 菜单就赖着不走了（用户报的就是这个）
+            let over_menu = {
+                let slots: Vec<isize> = cx
+                    .update(|app| {
+                        app.global::<MenuHost>()
+                            .slots
+                            .iter()
+                            .filter(|slot| slot.on_screen)
+                            .filter_map(|slot| slot.hwnd)
+                            .collect::<Vec<isize>>()
+                    })
+                    .unwrap_or_default();
+                slots.into_iter().any(crate::win32::cursor_over_hwnd)
+            };
+            if settled && now_clicks != clicks && !over_menu {
                 let _ = cx.update(|app| close_all(app));
                 return;
             }
             clicks = now_clicks;
 
             // 2) 失焦：抢到过前台又丢了，或者压根没抢到、但前台已经换了个人
+            // `ours` 就是菜单那几扇窗（不含设置/编辑窗口），所以这里不用特判自家窗口
             let away = foreground != 0 && !ours.contains(&foreground);
             let left = away && (activated || start_fg.is_some_and(|start| start != foreground));
             if left {

@@ -562,6 +562,12 @@ mod imp {
         // Win11（build ≥ 22000）交给 DWM，能拿到抗锯齿的平滑圆角。
         // 注意不能靠 DwmSetWindowAttribute 的返回值判断：Win10 会返回 S_OK 但什么也不做。
         if is_windows_11() {
+            // Win11 交给 DWM：**先把可能残留的区域裁剪切掉**。
+            // 区域裁剪是硬边（没有抗锯齿），只要它还在，DWM 的平滑圆角就被它盖住，
+            // 看到的就是「圆角有锯齿」——这是菜单窗口 resize / 复用时最容易踩的坑。
+            unsafe {
+                SetWindowRgn(handle, std::ptr::null_mut(), 1);
+            }
             native_round_corners(hwnd);
             return;
         }
@@ -3331,6 +3337,33 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     }
 
     /// 第 `index`（从 1 开始）块屏的工作区：`(x, y, w, h)`。
+    /// 光标所在那块监视器的**完整**范围（含任务栏，物理像素）。
+    ///
+    /// gpui 的 `display.bounds()` 给的是「工作区」（扣掉任务栏），菜单贴着任务栏
+    /// 呼出时会被它挤上去，看着离鼠标有一段距离。用户明确要「就在鼠标那儿，
+    /// 盖住任务栏也行」，所以这里拿整块屏。
+    pub fn monitor_rect_at_cursor() -> Option<(i32, i32, i32, i32)> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        let mut point = POINT { x: 0, y: 0 };
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point);
+            let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+            if monitor.is_null() {
+                return None;
+            }
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return None;
+            }
+            let r = info.rcMonitor;
+            Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        }
+    }
+
     pub fn monitor_work_area(index: usize) -> Option<(i32, i32, i32, i32)> {
         monitor_areas().get(index.saturating_sub(1)).copied()
     }
@@ -4342,7 +4375,7 @@ pub use imp::{
     watch_foreground, window_process_id,
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
-    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, kill_process, find_window,
+    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
