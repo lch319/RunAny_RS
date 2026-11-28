@@ -213,6 +213,18 @@ pub fn close_raw() {
     }
 }
 
+/// 右键小窗现在开着吗。
+pub fn is_open() -> bool {
+    let hwnd = hwnd_get();
+    hwnd != 0 && crate::win32::window_alive(hwnd)
+}
+
+/// 光标是不是落在右键小窗上。
+pub fn cursor_over() -> bool {
+    let hwnd = hwnd_get();
+    hwnd != 0 && crate::win32::cursor_over_hwnd(hwnd)
+}
+
 /// 把右键小窗重新抬到最前（主菜单展开子菜单时会被盖住）。
 pub fn raise_if_open() {
     let hwnd = hwnd_get();

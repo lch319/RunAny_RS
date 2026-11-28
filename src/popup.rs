@@ -868,6 +868,9 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
     // `sync()`（该 resize 的 resize、该重画的现画），不闪、尺寸也不会错。
     // 顺手保住「刚抓到的选中内容」——它还在树里，只是这次不按它筛。
     if id.as_ref() == "__show_all__" {
+        // 版式要切回「完整菜单」：搜索框和快捷栏都回来，高度基准跟着变；
+        // 少了这一步，菜单会沿用筛选菜单那套尺寸（用户报的「还是原来那么小」）
+        crate::layout::set_full_menu(true);
         let state = cx.global::<MenuHost>().state.clone();
         state.update(cx, |state, cx| {
             state.rebuild_with(false, true);
@@ -888,6 +891,10 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         cx.update_global(|host: &mut MenuHost, _app: &mut App| {
             if let Some(live) = host.live.as_mut() {
                 live.heights.clear();
+            }
+            // 内容整套换了：每列的 revision 清零，逼它们下一帧按新树重画
+            for slot in host.slots.iter_mut() {
+                slot.revision = 0;
             }
         });
         // 一次 sync 就够。尺寸没真正落到窗口上的情况（`window.resize()` 是异步的），
@@ -2793,8 +2800,8 @@ fn spawn_watchdog(cx: &mut App) {
             // 托盘右键就是这么把置顶菜单关掉的
             // 只认**菜单自己那几扇窗**：设置页、编辑窗口也是本进程的窗口，
             // 用 `cursor_over_self()` 判断的话，点它们会被当成「点在菜单里」，
-            // 菜单就赖着不走了（用户报的就是这个）
-            let over_menu = {
+            // 菜单就赖着不走了
+            let over_menu = if now_clicks != clicks {
                 let slots: Vec<isize> = cx
                     .update(|app| {
                         app.global::<MenuHost>()
@@ -2806,10 +2813,23 @@ fn spawn_watchdog(cx: &mut App) {
                     })
                     .unwrap_or_default();
                 slots.into_iter().any(crate::win32::cursor_over_hwnd)
+            } else {
+                false
             };
-            if settled && now_clicks != clicks && !over_menu {
-                let _ = cx.update(|app| close_all(app));
-                return;
+            if now_clicks != clicks {
+                let over_quick = crate::quick_menu::is_open() && crate::quick_menu::cursor_over();
+                if !over_menu && !over_quick {
+                    // 点在所有菜单之外：右键小窗先收，主菜单跟着收
+                    if crate::quick_menu::is_open() {
+                        crate::quick_menu::close_raw();
+                    }
+                    // 冻结状态（右键小窗开着）下也照样收 —— 以前这里被 `settled`
+                    // 和冻结挡着，表现成「点外面怎么点都不消失」
+                    if settled || crate::popup::is_frozen() {
+                        let _ = cx.update(|app| close_all(app));
+                        return;
+                    }
+                }
             }
             clicks = now_clicks;
 
