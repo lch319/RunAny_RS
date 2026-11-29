@@ -14,6 +14,7 @@ mod chrome;
 mod column;
 mod confirm;
 mod quick_menu;
+mod quick_search;
 mod cursor;
 mod everything;
 mod hint;
@@ -314,6 +315,17 @@ fn main() {
 
         if show_main {
             cx.activate(true);
+        }
+
+        // 调试用：`GPUI_MENU_DEBUG_QS=1` 直接把极简搜索框摆出来
+        if std::env::var_os("GPUI_MENU_DEBUG_QS").is_some() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(700))
+                    .await;
+                let _ = cx.update(|app| crate::quick_search::open(app));
+            })
+            .detach();
         }
 
         // 调试用：`GPUI_MENU_DEBUG_SETTINGS=1` 直接把设置窗口摆出来

@@ -244,6 +244,7 @@ fn page_from_key(key: &str) -> Option<Page> {
         "filenames" | "文件名" | "file" | "文件" => Some(Page::FileNames),
         "hotstring" | "hotstrings" | "热字符串" => Some(Page::Hotstrings),
         "hotkeys" | "hotkey" | "热键" | "快捷键" => Some(Page::Hotkeys),
+        "search" | "qs" | "搜索" | "搜索框" | "极简搜索" => Some(Page::Search),
         "magic" | "一键直达" | "直达" | "正则直达" => Some(Page::Magic),
         "auto" | "自动规则" | "自动" | "规则" => Some(Page::Auto),
         "config" | "配置" | "配置备份" | "备份" => Some(Page::Config),
@@ -263,6 +264,7 @@ enum Page {
     FileNames,
     Hotstrings,
     Hotkeys,
+    Search,
     Magic,
     Auto,
     Behavior,
@@ -271,7 +273,7 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 14] = [
+    const ALL: [Page; 15] = [
         // 常规排最前：换机器、改开机启动这些是刚装完就要碰的
         Page::General,
         Page::Items,
@@ -282,6 +284,7 @@ impl Page {
         Page::FileNames,
         Page::Hotstrings,
         Page::Hotkeys,
+        Page::Search,
         Page::Magic,
         Page::Auto,
         Page::Behavior,
@@ -309,6 +312,7 @@ impl Page {
             Page::FileNames => "文件名",
             Page::Hotstrings => "热字符串",
             Page::Hotkeys => "热键",
+            Page::Search => "极简搜索",
             Page::Magic => "一键直达",
             Page::Auto => "自动规则",
             Page::Auto => "自动规则",
@@ -339,6 +343,7 @@ impl Page {
             Page::Magic => "一键直达",
             Page::Auto => "自动规则",
             Page::Behavior => "行为",
+            Page::Search => "搜索",
             Page::Config => "配置",
             Page::About => "关于",
         }
@@ -360,6 +365,7 @@ impl Page {
             Page::Hotstrings => "敲一串字就执行菜单项（AHK 的热字符串）；短语本身在「菜单项」页给每一项配",
             Page::Auto => "启动后按间隔检测环境条件（WiFi 名、开机时长、IP、时间……），命中就自动执行菜单项，不用按任何键",
             Page::Hotkeys => "弹出菜单的全局快捷键、不抓选中内容的那一颗；菜单项自己的触发键从这里找",
+            Page::Search => "快捷键呼出的独立搜索框：只搜菜单项，或调 Everything 搜整机文件",
             Page::Magic => "选中内容 + 一个快捷键 → 按规则表从上往下问，第一条命中就直接跑它，不弹菜单",
             Page::Behavior => "弹出前抓取选中内容；动作参数里的内置变量",
             Page::Config => "换菜单配置、备份与恢复、配置文件在哪",
@@ -600,6 +606,10 @@ pub struct SettingsView {
     popup_hotkey: Entity<TextInput>,
     /// 同一份菜单、但不抓选中内容的那一颗（留空 = 不注册）
     popup_noselect: Entity<TextInput>,
+    /// 极简搜索框的呼出快捷键
+    quick_search_hotkey: Entity<TextInput>,
+    /// 极简搜索框快捷键输入框的订阅
+    _quick_search_sub: Subscription,
     /// 「一键直达」的专用快捷键
     magic_hotkey: Entity<TextInput>,
     /// 「一键直达」页：拿一段文字试规则（只影响显示，不写设置）
@@ -792,6 +802,31 @@ impl SettingsView {
                 settings::update(cx, |settings| settings.popup_hotkey_noselect = text);
             })
         };
+        // ---- 极简搜索框：呼出快捷键 ----
+        let quick_search_text = settings::read(|settings| settings.quick_search.hotkey.clone());
+        let quick_search_hotkey = cx.new(|cx| {
+            TextInput::new(
+                quick_search_text,
+                crate::i18n::t("例如 Ctrl+Alt+S"),
+                11.5,
+                cx,
+            )
+        });
+        let quick_search_sub = {
+            let input = quick_search_hotkey.clone();
+            cx.observe(&input, move |_this, input, cx| {
+                let text = input.read(cx).text();
+                if !text.trim().is_empty() && !crate::hotkey::is_valid(&text) {
+                    return;
+                }
+                if settings::read(|settings| settings.quick_search.hotkey.clone()) == text {
+                    return;
+                }
+                settings::update(cx, |settings| settings.quick_search.hotkey = text);
+                crate::hotkey::sync(cx);
+            })
+        };
+
         // ---- 一键直达：专用快捷键 + 试一试的输入框 ----
         let magic_hotkey_text = settings::read(|settings| settings.magic.hotkey.clone());
         let magic_hotkey = cx.new(|cx| {
@@ -1051,6 +1086,8 @@ impl SettingsView {
             wait_subs: Vec::new(),
             popup_hotkey,
             popup_noselect,
+            quick_search_hotkey,
+            _quick_search_sub: quick_search_sub,
             magic_hotkey,
             magic_test,
             _magic_subs: vec![magic_hotkey_sub, magic_test_sub],
@@ -2450,6 +2487,7 @@ impl Render for SettingsView {
             Page::Actions => self.actions_page(&settings, cx),
             Page::Tray => self.tray_page(&settings, cx),
             Page::Hotkeys => self.hotkeys_page(&settings, cx),
+            Page::Search => self.search_page(&settings, cx),
             Page::Magic => self.magic_page(&settings, cx),
             Page::Behavior => self.behavior_page(&settings, cx),
             Page::Programs => self.programs_page(&settings, cx),
@@ -3250,6 +3288,18 @@ impl SettingsView {
                         cx.listener(|_this, _: &ClickEvent, window, cx| {
                             settings::update(cx, |settings| {
                                 settings.recapture_before_run = !settings.recapture_before_run
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
+                    toggle_row(
+                        "置顶时点外面也关闭",
+                        "开着：置顶状态下点到菜单外面照样收起；关掉：钉在原地不动",
+                        settings.pin_closes_outside,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.pin_closes_outside = !settings.pin_closes_outside
                             });
                             window.refresh();
                             cx.notify();
@@ -5207,6 +5257,107 @@ impl SettingsView {
             ),
             self.block_section(settings, cx),
         ]
+    }
+
+    /// 极简搜索框：快捷键呼出的独立窗口，顶上一排按钮切「菜单项 / 本地文件」。
+    fn search_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let quick = settings.quick_search.clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        rows.push(section(
+            "极简搜索框",
+            "快捷键呼出一个独立的搜索窗口",
+            vec![
+                toggle_row(
+                    "启用",
+                    "按下面的快捷键弹出；再按一次（或 Esc）收起",
+                    quick.enabled,
+                    cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                        settings::update(cx, |settings| {
+                            settings.quick_search.enabled = !settings.quick_search.enabled
+                        });
+                        crate::hotkey::sync(cx);
+                        cx.notify();
+                    }),
+                ),
+                row_with_control(
+                    "呼出快捷键",
+                    "留空 = 不注册",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .h(px(24.))
+                                .px(px(6.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(4.))
+                                .bg(theme::surface_sunken())
+                                .border_1()
+                                .border_color(theme::border_strong())
+                                .child(self.quick_search_hotkey.clone()),
+                        )
+                        .into_any_element(),
+                ),
+            ],
+        ));
+
+        // 默认搜哪一边：两个按钮，当前那个高亮
+        let mut mode_row = div().flex().items_center().gap(px(6.)).px(px(9.)).pb(px(6.));
+        for (label, value) in [
+            ("菜单项", crate::settings::QuickSearchMode::Menu),
+            ("本地文件", crate::settings::QuickSearchMode::Files),
+        ] {
+            let active = quick.mode == value;
+            mode_row = mode_row.child(
+                div()
+                    .id(SharedString::from(format!("qs-mode-{label}")))
+                    .px(px(12.))
+                    .py(px(4.))
+                    .rounded(px(2.))
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .when(active, |style| {
+                        style.bg(theme::accent()).text_color(theme::text_on_accent())
+                    })
+                    .when(!active, |style| {
+                        style
+                            .bg(theme::surface_hover())
+                            .text_color(theme::ui_text_secondary())
+                    })
+                    .child(crate::i18n::t(label))
+                    .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                        settings::update(cx, |settings| settings.quick_search.mode = value);
+                        cx.notify();
+                    })),
+            );
+        }
+        rows.push(section(
+            "默认范围",
+            "打开时先搜哪一边；窗口里点顶上的按钮随时切",
+            vec![mode_row.into_any_element()],
+        ));
+
+        rows.push(section(
+            "结果条数",
+            "",
+            vec![self.slider(
+                "qs-limit",
+                "最多列出",
+                quick.limit as f32,
+                10.0,
+                200.0,
+                5.0,
+                "条",
+                |settings, value| settings.quick_search.limit = value as usize,
+                cx,
+            )],
+        ));
+
+        rows
     }
 
     fn behavior_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {

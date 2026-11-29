@@ -1362,6 +1362,52 @@ fn next_separator_id() -> String {
     format!("sep-{}", SEQ.fetch_add(1, Ordering::Relaxed))
 }
 
+/// 极简搜索框（快捷键呼出的独立窗口）的设置。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuickSearchSettings {
+    /// 总开关
+    #[serde(default)]
+    pub enabled: bool,
+    /// 呼出快捷键，留空 = 不注册
+    #[serde(default)]
+    pub hotkey: String,
+    /// 快捷键里 `Alt`/`Ctrl` 这类修饰键按哪一颗都行 / 必须左 / 必须右
+    #[serde(default)]
+    pub sided: bool,
+    /// 打开时默认搜什么：菜单项 / 本地文件
+    #[serde(default)]
+    pub mode: QuickSearchMode,
+    /// 最多列多少条
+    #[serde(default = "default_quick_search_limit")]
+    pub limit: usize,
+}
+
+fn default_quick_search_limit() -> usize {
+    40
+}
+
+impl Default for QuickSearchSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hotkey: String::new(),
+            sided: false,
+            mode: QuickSearchMode::Menu,
+            limit: 40,
+        }
+    }
+}
+
+/// 搜索框默认搜哪一边。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QuickSearchMode {
+    /// 只搜菜单项
+    #[default]
+    Menu,
+    /// 调 Everything 搜整台电脑的文件
+    Files,
+}
+
 /// 所有可调项。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1402,6 +1448,12 @@ pub struct MenuSettings {
     /// 置顶之后，点菜单项 / 右键仍然保持菜单不收起（连续点几项用）
     #[serde(default = "default_true_pin")]
     pub pin_stays_open: bool,
+    /// 置顶状态下，点菜单外面也把菜单关掉（默认开；关掉就是「钉住不动」）
+    #[serde(default = "default_true_pin")]
+    pub pin_closes_outside: bool,
+    /// 极简搜索框（快捷键呼出的独立搜索窗口）
+    #[serde(default)]
+    pub quick_search: QuickSearchSettings,
     /// 收藏的菜单项 id（菜单里会像「最近运行」一样浮到顶部）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorites: Vec<String>,
@@ -2139,6 +2191,8 @@ impl MenuSettings {
             recapture_before_run: false,
             menu_no_focus: false,
             pin_stays_open: true,
+            pin_closes_outside: true,
+            quick_search: QuickSearchSettings::default(),
             favorites: Vec::new(),
             folder_opener: String::new(),
             auto_enabled: true,

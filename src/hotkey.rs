@@ -77,6 +77,8 @@ enum Target {
     PopupNoSelect,
     Item(String),
     Submenu(String),
+    /// 极简搜索框（菜单项 / 本地文件）
+    QuickSearch,
 }
 
 /// 修饰键的匹配要求。
@@ -524,6 +526,16 @@ pub fn sync(cx: &mut App) {
             when: String::new(),
         });
     }
+    // 极简搜索框：自己一颗键，没开 / 没填就不注册
+    let quick = settings::read(|settings| settings.quick_search.clone());
+    if quick.enabled && !quick.hotkey.trim().is_empty() {
+        wanted.push(Wanted {
+            text: quick.hotkey.trim().to_string(),
+            target: Target::QuickSearch,
+            sided: quick.sided,
+            when: String::new(),
+        });
+    }
     settings::read(|settings| collect_hotkeys(&settings.items, &mut wanted));
 
     // 2) 解析 + 去重
@@ -863,6 +875,7 @@ fn send(id: u32) {
 fn describe(target: &Target) -> String {
     match target {
         Target::Popup => crate::i18n::t("弹出菜单（抓选中内容）").to_string(),
+        Target::QuickSearch => crate::i18n::t("极简搜索框").to_string(),
         Target::PopupNoSelect => crate::i18n::t("弹出菜单（不抓选中内容）").to_string(),
         Target::Magic => crate::i18n::t("一键直达").to_string(),
         Target::Item(id) | Target::Submenu(id) => settings::read(|settings| {
@@ -1087,6 +1100,7 @@ fn dispatch(target: Target, cx: &mut App) {
             }
         }
         Target::PopupNoSelect => crate::popup::toggle_no_select(cx),
+        Target::QuickSearch => crate::quick_search::toggle(cx),
         Target::Magic => run_magic(cx, false),
         Target::Item(id) => {
             // 从别的程序直接按快捷键时，菜单没弹过，选中内容要在这儿自己抓。
