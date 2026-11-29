@@ -17,6 +17,7 @@ mod quick_menu;
 mod quick_search;
 mod cursor;
 mod everything;
+mod file_icon;
 mod hint;
 mod host;
 mod hotkey;
@@ -325,6 +326,9 @@ fn main() {
                     .await;
                 let _ = cx.update(|app| {
                     crate::quick_search::open(app);
+                    if std::env::var("GPUI_MENU_DEBUG_QS_MODE").as_deref() == Ok("files") {
+                        crate::quick_search::set_mode(app, crate::settings::QuickSearchMode::Files);
+                    }
                     if let Ok(query) = std::env::var("GPUI_MENU_DEBUG_QS") {
                         if query != "1" {
                             crate::quick_search::set_query(app, &query);

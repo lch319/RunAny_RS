@@ -27,6 +27,8 @@ const HEADER_H: f32 = 26.0;
 const INPUT_H: f32 = 32.0;
 const GAP: f32 = 6.0;
 const ROW_H: f32 = 34.0;
+/// 滚动条宽度（含右边留白）
+const BAR_W: f32 = 8.0;
 
 /// 收起时的高度：只有顶部按钮条 + 输入框。
 fn collapsed_height() -> f32 {
@@ -111,6 +113,20 @@ pub fn open(cx: &mut App) {
     });
 }
 
+/// 调试 / 外部调用：切换范围。
+pub fn set_mode(cx: &mut App, mode: QuickSearchMode) {
+    let Some(handle) = HOST.with(|slot| *slot.borrow()) else {
+        return;
+    };
+    let _ = handle.update(cx, |view, _window, cx| {
+        if view.mode != mode {
+            view.mode = mode;
+            view.recompute(cx);
+            cx.notify();
+        }
+    });
+}
+
 /// 调试 / 外部调用：把输入框的内容换成 `text`（会立刻重算）。
 pub fn set_query(cx: &mut App, text: &str) {
     let Some(handle) = HOST.with(|slot| *slot.borrow()) else {
@@ -162,6 +178,12 @@ pub struct QuickSearch {
     index: usize,
     last_query: String,
     last_mode: QuickSearchMode,
+    /// 列表滚动位置（自己画滚动条用）
+    scroll: gpui::ScrollHandle,
+    /// 正在拖滚动条：`(按下时的鼠标 y, 按下时的偏移)`
+    dragging: Option<(f32, f32)>,
+    /// 正在拖窗口：`(按下时光标物理坐标 x, y, 窗口左上角 x, y, hwnd)`
+    moving: Option<(i32, i32, i32, i32, isize)>,
     _observe: Option<gpui::Subscription>,
 }
 
@@ -187,6 +209,9 @@ impl QuickSearch {
             // 哨兵：空串是合法查询，用空串当「没算过」会让第一次什么都不显示
             last_query: String::from("\u{0}"),
             last_mode: mode,
+            scroll: gpui::ScrollHandle::new(),
+            dragging: None,
+            moving: None,
             _observe: Some(observe),
         };
         this.recompute(cx);
@@ -388,11 +413,28 @@ fn file_emoji(path: &str) -> &'static str {
     }
 }
 
+/// 一行的图标：本地文件用真图标（Windows shell），菜单项用它自己的 badge。
+fn row_icon(row: &Row) -> gpui::AnyElement {
+    if !row.path.is_empty() {
+        if let Some(source) = crate::file_icon::source_for(&row.path) {
+            return gpui::img(source)
+                .size(px(16.))
+                .flex_none()
+                .into_any_element();
+        }
+    }
+    crate::icon::render(
+        &SharedString::from(row.badge.clone()),
+        16.0,
+        theme::text_secondary(),
+    )
+}
+
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.mode;
         let rows = self.rows.clone();
-        let index = self.index;
+        let index_highlight = self.index;
         let focus = self.input.read(cx).focus_handle(cx);
         let width = window_width();
 
@@ -435,79 +477,155 @@ impl Render for QuickSearch {
                 }))
         };
 
+        // 「本地文件」用双列（文件多、名字短），菜单项保持单列（要显示快捷键那行）
+        let per_row = if mode == QuickSearchMode::Files { 2 } else { 1 };
+        if std::env::var_os("GPUI_MENU_DEBUG_QS_LAYOUT").is_some() {
+            eprintln!("[qs] per_row={per_row} width={width} rows={}", rows.len());
+        }
+        // 留出滚动条那一条，否则右列的字会顶到窗口边上
+        let col_w = (width - PAD * 2.0 - 4.0 - BAR_W) / per_row as f32;
+        let content_h = (rows.len() as f32 / per_row as f32).ceil() * ROW_H;
+        let view_h = content_h.min(max_list_height());
+        let scrollable = content_h > view_h + 1.0;
+
         let mut list = div()
             .id("qs-list")
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .overflow_y_scroll();
-        for (row_index, row) in rows.iter().enumerate() {
-            let active = row_index == index;
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("qs-row-{row_index}")))
-                    .h(px(ROW_H))
-                    .flex_none()
-                    .px(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(4.))
-                    .when(active, |style| style.bg(theme::row_selected()))
-                    .hover(|style| style.bg(theme::surface_hover()))
-                    .child(
-                        div()
-                            .w(px(20.))
-                            .h(px(20.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(crate::icon::render(
-                                &SharedString::from(row.badge.clone()),
-                                16.0,
-                                theme::text_secondary(),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text_primary())
-                                    .child(row.title.clone()),
-                            )
-                            .when(!row.hint.is_empty(), |col| {
-                                col.child(
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            // 拖动滚动条时用到的鼠标移动 / 松开
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
+                let Some((start_y, start_offset)) = this.dragging else {
+                    return;
+                };
+                let dy = f32::from(event.position.y) - start_y;
+                // 内容多长、可见多高 → 一根像素换多少内容
+                let content = this.rows.len() as f32 / (if this.mode == QuickSearchMode::Files { 2.0 } else { 1.0 });
+                let content_h = (content.ceil()) * ROW_H;
+                let view_h = content_h.min(max_list_height());
+                let track = (view_h - 8.0).max(1.0);
+                let ratio = content_h / track;
+                let offset = (start_offset - dy * ratio).min(0.0);
+                this.scroll.set_offset(gpui::point(px(0.), px(offset)));
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseUpEvent, _window, cx| {
+                    this.dragging = None;
+                    cx.notify();
+                }),
+            );
+
+        for (chunk_index, chunk) in rows.chunks(per_row).enumerate() {
+            let mut row = div()
+                .flex()
+                .flex_none()
+                .h(px(ROW_H))
+                .w_full()
+                .items_center()
+                .gap(px(4.));
+            for (cell, row_index) in chunk.iter().enumerate() {
+                let index = chunk_index * per_row + cell;
+                let active = index == index_highlight;
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("qs-row-{index}")))
+                        .w(px(col_w))
+                        .flex_none()
+                        .h_full()
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(4.))
+                        .when(active, |style| style.bg(theme::row_selected()))
+                        .hover(|style| style.bg(theme::surface_hover()))
+                        .child(row_icon(row_index))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(10.))
-                                        .text_color(theme::ui_text_tertiary())
-                                        .child(row.hint.clone()),
+                                        .text_size(px(12.5))
+                                        .text_color(theme::text_primary())
+                                        .child(row_index.title.clone()),
                                 )
+                                .when(!row_index.hint.is_empty(), |col| {
+                                    col.child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(9.5))
+                                            .text_color(theme::ui_text_tertiary())
+                                            .child(row_index.hint.clone()),
+                                    )
+                                }),
+                        )
+                        .when(per_row == 1, |cell| {
+                            cell.child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme::ui_text_tertiary())
+                                    .child(format!("{}", index + 1)),
+                            )
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &gpui::MouseDownEvent, _window, cx| {
+                                this.index = index;
+                                this.activate(cx);
                             }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(theme::ui_text_tertiary())
-                            .child(format!("{}", row_index + 1)),
-                    )
+                        ),
+                );
+            }
+            list = list.child(row);
+        }
+
+        // 自己画的滚动条（gpui 不自带）：细条 + 可按住拖
+        let mut bar = div().absolute().top(px(0.)).right(px(2.)).w(px(6.)).h_full();
+        if scrollable {
+            let track = (view_h - 8.0).max(1.0);
+            let thumb_h = (track * (view_h / content_h)).max(24.0);
+            let offset = -f32::from(self.scroll.offset().y);
+            let top = (offset / content_h * track).clamp(0.0, (track - thumb_h).max(0.0));
+            bar = bar.child(
+                div()
+                    .id("qs-bar")
+                    .absolute()
+                    .top(px(top))
+                    .right(px(1.))
+                    .w(px(5.))
+                    .h(px(thumb_h))
+                    .rounded(px(3.))
+                    .bg(theme::scrollbar())
+                    .hover(|style| style.bg(theme::ui_text_tertiary()))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _: &gpui::MouseDownEvent, _window, cx| {
-                            this.index = row_index;
-                            this.activate(cx);
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                            this.dragging = Some((
+                                f32::from(event.position.y),
+                                f32::from(this.scroll.offset().y),
+                            ));
+                            cx.notify();
                         }),
                     ),
             );
         }
+
+        let list_area = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(list)
+            .when(scrollable, |area| area.child(bar));
 
         div()
             .size_full()
@@ -519,6 +637,27 @@ impl Render for QuickSearch {
             .border_1()
             .border_color(theme::border())
             .rounded(px(10.))
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                let Some((sx, sy, wx, wy, hwnd)) = this.moving else {
+                    return;
+                };
+                // 用「光标在窗口里的位置」算位移，避免坐标系不一致
+                let (now_x, now_y) = crate::win32::cursor_position();
+                let dx = now_x - sx;
+                let dy = now_y - sy;
+                let _ = event;
+                crate::win32::move_window(hwnd, wx + dx, wy + dy);
+                let _ = window;
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseUpEvent, _window, cx| {
+                    if this.moving.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, _window, cx| {
                     match event.keystroke.key.as_str() {
@@ -541,8 +680,18 @@ impl Render for QuickSearch {
                     .gap(px(6.))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|_this, _: &gpui::MouseDownEvent, window, _cx| {
-                            window.start_window_move();
+                        cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                            // `start_window_move()` 对这个无边框 PopUp 不起作用（实测拖不动），
+                            // 自己算：记下光标和窗口左上角，移动时按位移搬窗口
+                            let Some(hwnd) = crate::win32::hwnd_of(window) else {
+                                return;
+                            };
+                            let (cx_, cy_) = crate::win32::cursor_position();
+                            let Some((wx, wy, _, _)) = crate::win32::window_rect_exact(hwnd) else {
+                                return;
+                            };
+                            this.moving = Some((cx_, cy_, wx, wy, hwnd));
+                            cx.notify();
                         }),
                     )
                     .child(chip("菜单项", QuickSearchMode::Menu, cx))
@@ -582,6 +731,6 @@ impl Render for QuickSearch {
                             .child(self.input.clone()),
                     ),
             )
-            .when(!rows.is_empty(), |card| card.child(list))
+            .when(!rows.is_empty(), |card| card.child(list_area))
     }
 }
