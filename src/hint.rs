@@ -265,6 +265,9 @@ pub fn show_delayed(cx: &mut App, lines: Vec<HintLine>, delay_ms: u64) {
             .timer(std::time::Duration::from_millis(delay_ms))
             .await;
         if TIP_TICKET.with(|slot| slot.load(std::sync::atomic::Ordering::SeqCst)) != ticket {
+            if std::env::var_os("GPUI_MENU_DEBUG_HINT").is_some() {
+                eprintln!("[hint] 延迟作废 ticket={ticket}");
+            }
             return;
         }
         let _ = cx.update(|cx| {
@@ -272,6 +275,25 @@ pub fn show_delayed(cx: &mut App, lines: Vec<HintLine>, delay_ms: u64) {
             show(cx, lines);
             COMPACT.with(|slot| slot.set(false));
         });
+    })
+    .detach();
+}
+
+/// 过一会儿再收（`ms` 内又被 `show*` 排上就作废）。
+///
+/// 提示卡是**独立窗口**，弹出来就压在鼠标下面：鼠标从第 1 行移向第 2 行时
+/// 会先「离开第 1 行」（触发 hide），再「进入第 2 行」——一 hide 一 show 之间
+/// 卡片就没了，用户看到的就是「只有第一项能显示」。改成延后收，给下一行留时间。
+pub fn hide_soon(cx: &mut App, ms: u64) {
+    let ticket = TIP_TICKET.with(|slot| slot.load(std::sync::atomic::Ordering::SeqCst));
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(ms))
+            .await;
+        if TIP_TICKET.with(|slot| slot.load(std::sync::atomic::Ordering::SeqCst)) != ticket {
+            return;
+        }
+        let _ = cx.update(|_cx| hide());
     })
     .detach();
 }
@@ -291,6 +313,9 @@ pub fn show_tip(cx: &mut App, text: &str) {
 }
 
 pub fn show(cx: &mut App, lines: Vec<HintLine>) {
+    if std::env::var_os("GPUI_MENU_DEBUG_HINT").is_some() {
+        eprintln!("[hint] show {} 行 ticket={}", lines.len(), TIP_TICKET.with(|s| s.load(std::sync::atomic::Ordering::SeqCst)));
+    }
     if lines.is_empty() {
         hide();
         return;
@@ -353,9 +378,15 @@ pub fn show(cx: &mut App, lines: Vec<HintLine>) {
     let mut x = base_x + cfg.hint_x as f32;
     let mut y = base_y + cfg.hint_y as f32;
     if compact {
-        // 贴在光标（这里是按钮）上方，居中一点
-        x = base_x + 10.0 - width / 2.0;
-        y = base_y - height - 10.0;
+        if lines.len() <= 1 {
+            // 快捷栏那种单词提示：贴在图标上方
+            x = base_x + 10.0 - width / 2.0;
+            y = base_y - height - 10.0;
+        } else {
+            // 多行信息卡（搜索结果的文文件）：放鼠标**下方**，别挡住刚 hover 的那一行
+            x = base_x + 12.0;
+            y = base_y + 18.0;
+        }
     }
     let left = f32::from(screen.origin.x) + 4.0;
     let top = f32::from(screen.origin.y) + 4.0;
@@ -367,7 +398,9 @@ pub fn show(cx: &mut App, lines: Vec<HintLine>) {
     LINES.with(|current| *current.borrow_mut() = lines);
     if let Some(hwnd) = hwnd {
         // 「可以用鼠标点」= 摘掉穿透；否则保持穿透（挡住点击比不提示还烦）
-        win32::set_click_through(hwnd, !cfg.hint_clickable);
+        // 紧凑模式（悬停提示）一律穿透：卡片就压在鼠标旁边，不穿透的话
+        // 鼠标一进卡片就算「离开那一行」，提示会立刻消失
+        win32::set_click_through(hwnd, compact || !cfg.hint_clickable);
         win32::fit_client_size(hwnd, width, height, scale);
         win32::move_window(
             hwnd,
@@ -477,6 +510,9 @@ fn arm_timer_for(cx: &mut App, ms: u64) {
 
 /// 把提示收起来（设置改了 / 热字符串停了 / 超时）。
 pub fn hide() {
+    if std::env::var_os("GPUI_MENU_DEBUG_HINT").is_some() {
+        eprintln!("[hint] hide ticket={}", TIP_TICKET.with(|s| s.load(std::sync::atomic::Ordering::SeqCst)));
+    }
     // 作废还没弹出来的悬停提示
     TIP_TICKET.with(|slot| slot.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
     HOVERED.with(|flag| flag.set(false));

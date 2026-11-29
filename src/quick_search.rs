@@ -217,7 +217,7 @@ impl QuickSearch {
         let mode = settings::read(|settings| settings.quick_search.mode);
         let placeholder = match mode {
             QuickSearchMode::Menu => "搜索菜单项…",
-            QuickSearchMode::Files => "搜索本机文件（Everything）…",
+            QuickSearchMode::Files => "搜索本地文件",
         };
         let input = cx.new(|cx| TextInput::new("", placeholder, 15.0, cx));
         let observe = cx.observe(&input, |this, _input, cx| {
@@ -613,6 +613,7 @@ impl Render for QuickSearch {
         for (index, row) in rows.iter().enumerate() {
             let active = index == index_highlight;
             let row_id = row.id.clone();
+            let row_id_for_menu = row.id.clone();
             let file_path = row.path.clone();
             let mut cell = div()
                 .id(SharedString::from(format!("qs-row-{index}")))
@@ -675,8 +676,14 @@ impl Render for QuickSearch {
             list = list.child(
                 cell.on_hover(cx.listener(move |_this, over: &bool, _window, cx| {
                     if !*over {
-                        crate::tooltip::hide_now();
-                        crate::hint::hide();
+                        // 延后收：提示卡是独立窗口，鼠标从这一行移到下一行时会先经过它
+                        // 必须比「下一行的显示延迟（400ms）」长：否则 200ms 就把卡片收了，
+                        // 下一行 400ms 的显示还没到就已经被作废（用户看到的「只显示第一个」）
+                        // 收到 2.5 秒后：提示卡一弹出来就压在行上，GPUI 会立刻报
+                        // 「离开这一行」——真按 200~700ms 收，卡片刚显示就没了。
+                        // 期间只要又 hover 到别的行，新的一次会把它作废并顶上来。
+                        crate::hint::hide_soon(cx, 2500);
+                        crate::tooltip::hide_now_soon(cx, 2500);
                         return;
                     }
                     if !file_path.is_empty() {
@@ -691,6 +698,17 @@ impl Render for QuickSearch {
                         crate::tooltip::schedule(cx, &row_id);
                     }
                 }))
+                // 右键：套用主菜单的「菜单项右键菜单」（同一份条目、同一个处理器）
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, _window, cx| {
+                        if row_id_for_menu.is_empty() {
+                            return;
+                        }
+                        this.index = index;
+                        crate::popup::open_item_context(cx, &row_id_for_menu);
+                    }),
+                )
                 // 单击只选中，双击才执行
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _window, cx| {
                     this.index = index;

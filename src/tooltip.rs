@@ -352,6 +352,24 @@ pub fn cancel(cx: &mut App, id: &str) {
 }
 
 /// 直接把提示收起来（菜单关了 / 整个列的高亮没了的时候）。
+/// 过一会儿再收（区间内又被 `schedule` 排上就作废）。
+///
+/// 提示卡是独立窗口，压在鼠标旁边：鼠标从一格移到下一格时会先「离开」再「进入」，
+/// 立刻收会让卡片一闪就没了（用户报的「只有第一个能显示」）。
+pub fn hide_now_soon(cx: &mut App, ms: u64) {
+    let ticket = TICKET.load(Ordering::SeqCst);
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(ms))
+            .await;
+        if TICKET.load(Ordering::SeqCst) != ticket {
+            return;
+        }
+        let _ = cx.update(|_cx| hide_now());
+    })
+    .detach();
+}
+
 pub fn hide_now() {
     TICKET.fetch_add(1, Ordering::SeqCst);
     PENDING.with(|pending| *pending.borrow_mut() = None);
@@ -561,6 +579,9 @@ fn show(cx: &mut App, id: &str) {
         // 位置本来就是物理像素了，只把「非客户区左边那圈阴影」扣掉
         let frame = (crate::layout::FRAME_INSET * tip_scale) as i32;
         win32::move_window(hwnd, x - frame, y);
+        // 鼠标穿透：提示卡就贴在鼠标右上，不穿透的话鼠标一进卡片，
+        // 底下那一行就收到 hover(false) → 卡片立刻消失（「只有第一项能显示」）
+        win32::set_click_through(hwnd, true);
         win32::show_window(hwnd);
         // 提示要压在菜单（TOPMOST）上面
         win32::raise_window(hwnd);
