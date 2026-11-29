@@ -36,6 +36,8 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
     # 托盘图标（Shell_NotifyIconW）+ 从 exe / lnk 里抠图标（ExtractIconExW / SHGetFileInfoW）
     "Win32_UI_Shell",
+    # 原生右键菜单要 ITEMIDLIST（PIDL）
+    "Win32_UI_Shell_Common",
     "Win32_UI_Input_KeyboardAndMouse",
     # 热字符串：低层键盘钩子 + 判断输入法是不是开着（开着就不记字母，免得把拼音当字符）
     "Win32_UI_Input_Ime",
@@ -58,6 +60,9 @@ windows-sys = { version = "0.59", features = [
     # 动作库：读注册表里的 AutoHotkey 路径 + 生成随机密码/UUID
     "Win32_System_Registry",
     "Win32_Security_Cryptography",
+    # 原生右键菜单：SHParseDisplayName / IShellFolder / IContextMenu（COM）
+    "Win32_System_Com",
+    "Win32_System_Ole",
 ] }
 
 # ============================================================================

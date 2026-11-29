@@ -42,6 +42,7 @@ mod runany_import;
 mod rule_editor;
 mod runopts;
 mod selection;
+mod shell_menu;
 mod settings;
 mod settings_ui;
 mod state;
@@ -316,6 +317,30 @@ fn main() {
 
         if show_main {
             cx.activate(true);
+        }
+
+        // 调试用：`GPUI_MENU_DEBUG_SHELLMENU_PATH=<路径>` 直接弹系统右键菜单
+        if let Ok(path) = std::env::var("GPUI_MENU_DEBUG_SHELLMENU_PATH") {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let _ = cx.update(|app| {
+                    let hwnd = app
+                        .windows()
+                        .first()
+                        .and_then(|handle| {
+                            handle
+                                .update(app, |_, window, _| crate::win32::hwnd_of(window))
+                                .ok()
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    let (x, y) = crate::shell_menu::cursor_point();
+                    crate::shell_menu::show(hwnd, path, x, y);
+                });
+            })
+            .detach();
         }
 
         // 调试用：`GPUI_MENU_DEBUG_QS=1` 直接把极简搜索框摆出来

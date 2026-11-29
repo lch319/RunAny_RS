@@ -123,6 +123,12 @@ pub fn open(cx: &mut App) {
                 if !crate::win32::window_alive(opened_hwnd) {
                     return;
                 }
+                // 系统右键菜单开着：这时点菜单算「点到窗口外面」，不能关搜索框
+                if crate::shell_menu::is_busy() {
+                    clicks = crate::win32::click_tick();
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    continue;
+                }
                 let now = crate::win32::click_tick();
                 if now != clicks {
                     if !crate::win32::cursor_over_hwnd(opened_hwnd) {
@@ -614,6 +620,7 @@ impl Render for QuickSearch {
             let active = index == index_highlight;
             let row_id = row.id.clone();
             let row_id_for_menu = row.id.clone();
+            let row_path = row.path.clone();
             let file_path = row.path.clone();
             let mut cell = div()
                 .id(SharedString::from(format!("qs-row-{index}")))
@@ -699,13 +706,26 @@ impl Render for QuickSearch {
                     }
                 }))
                 // 右键：套用主菜单的「菜单项右键菜单」（同一份条目、同一个处理器）
-                .on_mouse_down(
+                // 右键**抬起**才弹菜单：按下就弹的话，紧跟着的「松开」会被系统当成
+                // 「点菜单外面」，菜单一闪就没（实测 TrackPopupMenuEx 直接返回 0）
+                .on_mouse_up(
                     MouseButton::Right,
-                    cx.listener(move |this, _: &gpui::MouseDownEvent, _window, cx| {
+                    cx.listener(move |this, _: &gpui::MouseUpEvent, window, cx| {
+                        this.index = index;
+                        if std::env::var_os("GPUI_MENU_DEBUG_SHELLMENU").is_some() {
+                            eprintln!("[qs] 右键 row{} path={:?} id={:?}", index, row_path, row_id_for_menu);
+                        }
+                        if !row_path.is_empty() {
+                            // 文件 / 文件夹：系统原生右键菜单（资源管理器那一份）
+                            if let Some(hwnd) = crate::win32::hwnd_of(window) {
+                                let (x, y) = crate::shell_menu::cursor_point();
+                                crate::shell_menu::show(hwnd, row_path.clone(), x, y);
+                            }
+                            return;
+                        }
                         if row_id_for_menu.is_empty() {
                             return;
                         }
-                        this.index = index;
                         crate::popup::open_item_context(cx, &row_id_for_menu);
                     }),
                 )
