@@ -323,7 +323,14 @@ fn main() {
                 cx.background_executor()
                     .timer(Duration::from_millis(700))
                     .await;
-                let _ = cx.update(|app| crate::quick_search::open(app));
+                let _ = cx.update(|app| {
+                    crate::quick_search::open(app);
+                    if let Ok(query) = std::env::var("GPUI_MENU_DEBUG_QS") {
+                        if query != "1" {
+                            crate::quick_search::set_query(app, &query);
+                        }
+                    }
+                });
             })
             .detach();
         }

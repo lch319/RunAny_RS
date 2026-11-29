@@ -3294,18 +3294,6 @@ impl SettingsView {
                         }),
                     ),
                     toggle_row(
-                        "置顶时点外面也关闭",
-                        "开着：置顶状态下点到菜单外面照样收起；关掉：钉在原地不动",
-                        settings.pin_closes_outside,
-                        cx.listener(|_this, _: &ClickEvent, window, cx| {
-                            settings::update(cx, |settings| {
-                                settings.pin_closes_outside = !settings.pin_closes_outside
-                            });
-                            window.refresh();
-                            cx.notify();
-                        }),
-                    ),
-                    toggle_row(
                         "置顶时点了不收起",
                         "钉住状态下点菜单项 / 右键都不关闭，方便连着点几项",
                         settings.pin_stays_open,
@@ -5342,6 +5330,35 @@ impl SettingsView {
         ));
 
         rows.push(section(
+            "窗口尺寸",
+            "宽度固定；高度是列表最多能占多高，超过就滚动",
+            vec![
+                self.slider(
+                    "qs-width",
+                    "宽度",
+                    quick.width,
+                    320.0,
+                    1200.0,
+                    20.0,
+                    "px",
+                    |settings, value| settings.quick_search.width = value,
+                    cx,
+                ),
+                self.slider(
+                    "qs-height",
+                    "列表最大高度",
+                    quick.max_height,
+                    80.0,
+                    900.0,
+                    20.0,
+                    "px",
+                    |settings, value| settings.quick_search.max_height = value,
+                    cx,
+                ),
+            ],
+        ));
+
+        rows.push(section(
             "结果条数",
             "",
             vec![self.slider(
@@ -5349,8 +5366,8 @@ impl SettingsView {
                 "最多列出",
                 quick.limit as f32,
                 10.0,
-                200.0,
-                5.0,
+                2000.0,
+                10.0,
                 "条",
                 |settings, value| settings.quick_search.limit = value as usize,
                 cx,

@@ -2788,10 +2788,7 @@ fn spawn_watchdog(cx: &mut App) {
             }
             // 「保持显示」开着：焦点跑哪儿都不收菜单（调外观时就是要点别处）。
             // 但循环必须继续 —— 否则取消置顶后这条监视已经没了，点外面不关。
-            // 置顶：默认不因失焦收起；但如果用户开了「置顶也允许点外面关闭」，
-            // 就继续走下面的「点外面」判断（失焦那条仍然跳过）
-            let pin_click_closes = settings::read(|settings| settings.pin_closes_outside);
-            if pinned && !pin_click_closes {
+            if pinned {
                 clicks = crate::win32::click_tick();
                 misses = 0;
                 cx.background_executor()
@@ -2859,10 +2856,7 @@ fn spawn_watchdog(cx: &mut App) {
             // 2) 失焦：抢到过前台又丢了，或者压根没抢到、但前台已经换了个人
             // `ours` 就是菜单那几扇窗（不含设置/编辑窗口），所以这里不用特判自家窗口
             let away = foreground != 0 && !ours.contains(&foreground);
-            // 置顶 + 「点外面也关」：只认点击那一条，别因为切了个窗口就收
-            let left = away
-                && !(pinned && pin_click_closes)
-                && (activated || start_fg.is_some_and(|start| start != foreground));
+            let left = away && (activated || start_fg.is_some_and(|start| start != foreground));
             if left {
                 misses += 1;
                 if misses >= 2 {

@@ -1380,10 +1380,24 @@ pub struct QuickSearchSettings {
     /// 最多列多少条
     #[serde(default = "default_quick_search_limit")]
     pub limit: usize,
+    /// 窗口宽度（逻辑像素）
+    #[serde(default = "default_quick_search_width")]
+    pub width: f32,
+    /// 结果列表的最大高度：超过就滚动
+    #[serde(default = "default_quick_search_height")]
+    pub max_height: f32,
 }
 
 fn default_quick_search_limit() -> usize {
     40
+}
+
+fn default_quick_search_width() -> f32 {
+    560.0
+}
+
+fn default_quick_search_height() -> f32 {
+    460.0
 }
 
 impl Default for QuickSearchSettings {
@@ -1394,6 +1408,8 @@ impl Default for QuickSearchSettings {
             sided: false,
             mode: QuickSearchMode::Menu,
             limit: 40,
+            width: 560.0,
+            max_height: 460.0,
         }
     }
 }
@@ -1448,9 +1464,6 @@ pub struct MenuSettings {
     /// 置顶之后，点菜单项 / 右键仍然保持菜单不收起（连续点几项用）
     #[serde(default = "default_true_pin")]
     pub pin_stays_open: bool,
-    /// 置顶状态下，点菜单外面也把菜单关掉（默认开；关掉就是「钉住不动」）
-    #[serde(default = "default_true_pin")]
-    pub pin_closes_outside: bool,
     /// 极简搜索框（快捷键呼出的独立搜索窗口）
     #[serde(default)]
     pub quick_search: QuickSearchSettings,
@@ -2191,7 +2204,6 @@ impl MenuSettings {
             recapture_before_run: false,
             menu_no_focus: false,
             pin_stays_open: true,
-            pin_closes_outside: true,
             quick_search: QuickSearchSettings::default(),
             favorites: Vec::new(),
             folder_opener: String::new(),
