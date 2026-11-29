@@ -58,6 +58,12 @@ fn build(path: &str) -> Option<Arc<RenderImage>> {
     if width == 0 || height == 0 {
         return None;
     }
+    // gpui 的 RenderImage 要的是 **BGRA**，而 icon_pixels 给的是 RGBA：
+    // 不换通道的话图标颜色会整体偏（红蓝对调），看着像「图标不对」
+    let mut rgba = rgba;
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
     let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
     let frame = image::Frame::new(buffer);
     Some(Arc::new(RenderImage::new([frame])))

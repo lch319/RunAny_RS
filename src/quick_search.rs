@@ -103,14 +103,37 @@ pub fn open(cx: &mut App) {
         return;
     };
     HOST.with(|slot| *slot.borrow_mut() = Some(handle));
+    let mut opened_hwnd = 0;
     let _ = handle.update(cx, |view, window, cx| {
         if let Some(hwnd) = crate::win32::hwnd_of(window) {
+            opened_hwnd = hwnd;
             crate::win32::set_rounded_corners(hwnd, window.scale_factor());
             crate::win32::show_window(hwnd);
         }
         view.focus_input(window, cx);
         window.activate_window();
     });
+    // 点外面就关：和右键小窗一个套路（独立线程 + 鼠标计数，全程不碰 App）
+    if opened_hwnd != 0 {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let mut clicks = crate::win32::click_tick();
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                if !crate::win32::window_alive(opened_hwnd) {
+                    return;
+                }
+                let now = crate::win32::click_tick();
+                if now != clicks {
+                    if !crate::win32::cursor_over_hwnd(opened_hwnd) {
+                        crate::win32::post_close(opened_hwnd);
+                        return;
+                    }
+                    clicks = now;
+                }
+            }
+        });
+    }
 }
 
 /// 调试 / 外部调用：切换范围。
@@ -165,6 +188,8 @@ struct Row {
     hint: String,
     /// 图标位：菜单项的 badge（字符或图片路径）；文件按后缀给个 emoji
     badge: String,
+    /// 真图标的来源路径（菜单项的程序 / 文件本身）
+    icon_path: Option<String>,
     /// 菜单项 id（文件行为空）
     id: String,
     /// 文件路径（菜单行为空）
@@ -321,12 +346,16 @@ fn search_menu(query: &str, limit: usize) -> Vec<Row> {
                     rows.push(Row {
                         title: item.label.clone(),
                         hint: item_hint(item),
-                        // 没配图标位就给个箭头，别让那 20px 空着
+                        // 没配图标位就给个箭头，别让那 20px 空着；
+                        // 但只要有程序路径，就用那个程序的真图标（和资源管理器一致）
                         badge: if item.badge.trim().is_empty() {
                             "▸".to_string()
                         } else {
                             item.badge.clone()
                         },
+                        icon_path: item
+                            .program_path()
+                            .or_else(|| item.badge.trim().starts_with("Icon").then(|| item.badge.clone())),
                         id: item.id.clone(),
                         path: String::new(),
                     });
@@ -381,6 +410,7 @@ fn search_files(query: &str, limit: usize) -> Vec<Row> {
                 .unwrap_or_default();
             Row {
                 badge: file_emoji(&path).to_string(),
+                icon_path: Some(path.clone()),
                 title,
                 hint: parent,
                 id: String::new(),
@@ -415,8 +445,8 @@ fn file_emoji(path: &str) -> &'static str {
 
 /// 一行的图标：本地文件用真图标（Windows shell），菜单项用它自己的 badge。
 fn row_icon(row: &Row) -> gpui::AnyElement {
-    if !row.path.is_empty() {
-        if let Some(source) = crate::file_icon::source_for(&row.path) {
+    if let Some(path) = row.icon_path.as_deref() {
+        if let Some(source) = crate::file_icon::source_for(path) {
             return gpui::img(source)
                 .size(px(16.))
                 .flex_none()
@@ -441,10 +471,10 @@ impl Render for QuickSearch {
         // 高度 / 宽度按内容走：收起时只有输入框，有结果才展开
         let target = self.target_height();
         let viewport = window.viewport_size();
-        if (f32::from(viewport.height) - target).abs() > 1.0
-            || (f32::from(viewport.width) - width).abs() > 1.0
-        {
-            window.resize(size(px(width), px(target)));
+        if (f32::from(viewport.height) - target).abs() > 1.0 {
+            // 宽度用**当前**值：自己按设置里的数字 resize 会和客户区差一圈，
+            // 右边露出窗口底色，看着就是「只有左边有圆角」
+            window.resize(size(viewport.width, px(target)));
         }
 
         let chip = |label: &'static str, target_mode: QuickSearchMode, cx: &mut Context<Self>| {
@@ -477,14 +507,11 @@ impl Render for QuickSearch {
                 }))
         };
 
-        // 「本地文件」用双列（文件多、名字短），菜单项保持单列（要显示快捷键那行）
-        let per_row = if mode == QuickSearchMode::Files { 2 } else { 1 };
-        if std::env::var_os("GPUI_MENU_DEBUG_QS_LAYOUT").is_some() {
-            eprintln!("[qs] per_row={per_row} width={width} rows={}", rows.len());
-        }
-        // 留出滚动条那一条，否则右列的字会顶到窗口边上
-        let col_w = (width - PAD * 2.0 - 4.0 - BAR_W) / per_row as f32;
-        let content_h = (rows.len() as f32 / per_row as f32).ceil() * ROW_H;
+        // 布局：**单列**。菜单项一行（图标 + 名字 + 右侧信息），
+        // 本地文件两行（文件名 + 路径）—— 和资源管理器的观感一致。
+        let two_line = mode == QuickSearchMode::Files;
+        let row_h = if two_line { 40.0 } else { 30.0 };
+        let content_h = rows.len() as f32 * row_h;
         let view_h = content_h.min(max_list_height());
         let scrollable = content_h > view_h + 1.0;
 
@@ -496,15 +523,13 @@ impl Render for QuickSearch {
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            // 拖动滚动条时用到的鼠标移动 / 松开
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
                 let Some((start_y, start_offset)) = this.dragging else {
                     return;
                 };
                 let dy = f32::from(event.position.y) - start_y;
-                // 内容多长、可见多高 → 一根像素换多少内容
-                let content = this.rows.len() as f32 / (if this.mode == QuickSearchMode::Files { 2.0 } else { 1.0 });
-                let content_h = (content.ceil()) * ROW_H;
+                let row_h = if this.mode == QuickSearchMode::Files { 40.0 } else { 30.0 };
+                let content_h = this.rows.len() as f32 * row_h;
                 let view_h = content_h.min(max_list_height());
                 let track = (view_h - 8.0).max(1.0);
                 let ratio = content_h / track;
@@ -520,72 +545,86 @@ impl Render for QuickSearch {
                 }),
             );
 
-        for (chunk_index, chunk) in rows.chunks(per_row).enumerate() {
-            let mut row = div()
-                .flex()
-                .flex_none()
-                .h(px(ROW_H))
+        for (index, row) in rows.iter().enumerate() {
+            let active = index == index_highlight;
+            let item_id = row.id.clone();
+            let mut cell = div()
+                .id(SharedString::from(format!("qs-row-{index}")))
+                .h(px(row_h))
                 .w_full()
+                .flex_none()
+                .px(px(6.))
+                .flex()
                 .items_center()
-                .gap(px(4.));
-            for (cell, row_index) in chunk.iter().enumerate() {
-                let index = chunk_index * per_row + cell;
-                let active = index == index_highlight;
-                row = row.child(
+                .gap(px(8.))
+                .rounded(px(4.))
+                .when(active, |style| style.bg(theme::row_selected()))
+                .hover(|style| style.bg(theme::surface_hover()))
+                .child(row_icon(row));
+            if two_line {
+                cell = cell.child(
                     div()
-                        .id(SharedString::from(format!("qs-row-{index}")))
-                        .w(px(col_w))
-                        .flex_none()
-                        .h_full()
-                        .px(px(6.))
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .rounded(px(4.))
-                        .when(active, |style| style.bg(theme::row_selected()))
-                        .hover(|style| style.bg(theme::surface_hover()))
-                        .child(row_icon(row_index))
+                        .flex_col()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .text_color(theme::text_primary())
-                                        .child(row_index.title.clone()),
-                                )
-                                .when(!row_index.hint.is_empty(), |col| {
-                                    col.child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(9.5))
-                                            .text_color(theme::ui_text_tertiary())
-                                            .child(row_index.hint.clone()),
-                                    )
-                                }),
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(theme::text_primary())
+                                .child(row.title.clone()),
                         )
-                        .when(per_row == 1, |cell| {
-                            cell.child(
+                        .when(!row.hint.is_empty(), |col| {
+                            col.child(
                                 div()
-                                    .text_size(px(10.))
+                                    .truncate()
+                                    .text_size(px(9.5))
                                     .text_color(theme::ui_text_tertiary())
-                                    .child(format!("{}", index + 1)),
+                                    .child(row.hint.clone()),
                             )
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &gpui::MouseDownEvent, _window, cx| {
-                                this.index = index;
-                                this.activate(cx);
-                            }),
-                        ),
+                        }),
                 );
+            } else {
+                cell = cell
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(theme::text_primary())
+                            .child(row.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(width * 0.5))
+                            .truncate()
+                            .text_size(px(9.5))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(row.hint.clone()),
+                    );
             }
-            list = list.child(row);
+            list = list.child(
+                cell.on_hover(cx.listener(move |_this, over: &bool, _window, cx| {
+                    // 悬停提示直接套主菜单那一套（同一个 tooltip 窗口、同一份内容）
+                    if *over {
+                        if !item_id.is_empty() {
+                            crate::tooltip::schedule(cx, &item_id);
+                        }
+                    } else {
+                        crate::tooltip::hide_now();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, _window, cx| {
+                        this.index = index;
+                        this.activate(cx);
+                    }),
+                ),
+            );
         }
 
         // 自己画的滚动条（gpui 不自带）：细条 + 可按住拖
