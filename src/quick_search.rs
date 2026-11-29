@@ -420,6 +420,70 @@ fn search_files(query: &str, limit: usize) -> Vec<Row> {
         .collect()
 }
 
+
+/// 文件的四行信息：名字 / 完整路径 / 大小 / 修改时间。
+fn file_lines(path: &str) -> Vec<crate::hotstring::HintLine> {
+    let line = |text: String, dim: bool| crate::hotstring::HintLine {
+        text,
+        dim,
+        id: String::new(),
+    };
+    let meta = std::fs::metadata(path).ok();
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string());
+    let mut lines = vec![line(name, false), line(path.to_string(), true)];
+    if let Some(meta) = meta {
+        lines.push(line(format_size(meta.len()), true));
+        if let Ok(modified) = meta.modified() {
+            lines.push(line(format_time(modified), true));
+        }
+    }
+    lines
+}
+
+fn format_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let value = bytes as f64;
+    if value < KB {
+        format!("{bytes} B")
+    } else if value < KB * KB {
+        format!("{:.1} KB", value / KB)
+    } else if value < KB * KB * KB {
+        format!("{:.1} MB", value / (KB * KB))
+    } else {
+        format!("{:.1} GB", value / (KB * KB * KB))
+    }
+}
+
+fn format_time(time: std::time::SystemTime) -> String {
+    let secs = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    // 本地时区：按 UTC+8 粗算（够用，不折腾 Win32 的时区 API）
+    let local = secs + 8 * 3600;
+    let days = local.div_euclid(86_400);
+    let rem = local.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, (rem % 3600) / 60)
+}
+
+/// 从「1970-01-01 起的天数」反推年月日（Howard Hinnant 的算法）。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 /// 按后缀给个 emoji 当图标（逐个读 shell 图标要做磁盘 IO，滚起来会卡）。
 fn file_emoji(path: &str) -> &'static str {
     let ext = std::path::Path::new(path)
@@ -521,6 +585,7 @@ impl Render for QuickSearch {
             .min_h_0()
             .flex()
             .flex_col()
+            .pr(px(BAR_W))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
@@ -547,7 +612,8 @@ impl Render for QuickSearch {
 
         for (index, row) in rows.iter().enumerate() {
             let active = index == index_highlight;
-            let item_id = row.id.clone();
+            let row_id = row.id.clone();
+            let file_path = row.path.clone();
             let mut cell = div()
                 .id(SharedString::from(format!("qs-row-{index}")))
                 .h(px(row_h))
@@ -608,22 +674,32 @@ impl Render for QuickSearch {
             }
             list = list.child(
                 cell.on_hover(cx.listener(move |_this, over: &bool, _window, cx| {
-                    // 悬停提示直接套主菜单那一套（同一个 tooltip 窗口、同一份内容）
-                    if *over {
-                        if !item_id.is_empty() {
-                            crate::tooltip::schedule(cx, &item_id);
-                        }
-                    } else {
+                    if !*over {
                         crate::tooltip::hide_now();
+                        crate::hint::hide();
+                        return;
+                    }
+                    if !file_path.is_empty() {
+                        // 文件：四行卡片（名字 / 完整路径 / 大小 / 修改时间）
+                        crate::tooltip::hide_now();
+                        crate::hint::show_delayed(cx, file_lines(&file_path), 400);
+                    } else if !row_id.is_empty() {
+                        // 菜单项：套主菜单那套提示；先收掉上一个再排新的，
+                        // 否则「上一项的 hide 没及时到」会让后来的不显示
+                        crate::hint::hide();
+                        crate::tooltip::hide_now();
+                        crate::tooltip::schedule(cx, &row_id);
                     }
                 }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &gpui::MouseDownEvent, _window, cx| {
-                        this.index = index;
+                // 单击只选中，双击才执行
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _window, cx| {
+                    this.index = index;
+                    if event.click_count() >= 2 {
                         this.activate(cx);
-                    }),
-                ),
+                    } else {
+                        cx.notify();
+                    }
+                })),
             );
         }
 
@@ -644,6 +720,7 @@ impl Render for QuickSearch {
                     .h(px(thumb_h))
                     .rounded(px(3.))
                     .bg(theme::scrollbar())
+                    .occlude()
                     .hover(|style| style.bg(theme::ui_text_tertiary()))
                     .on_mouse_down(
                         MouseButton::Left,

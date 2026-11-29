@@ -257,6 +257,25 @@ pub fn show_tip_delayed(cx: &mut App, text: &str, delay_ms: u64) {
     .detach();
 }
 
+/// 多行、带延迟的提示（搜索结果里给文件用的那种：名字 / 路径 / 时间 / 大小）。
+pub fn show_delayed(cx: &mut App, lines: Vec<HintLine>, delay_ms: u64) {
+    let ticket = TIP_TICKET.with(|slot| slot.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) + 1;
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(delay_ms))
+            .await;
+        if TIP_TICKET.with(|slot| slot.load(std::sync::atomic::Ordering::SeqCst)) != ticket {
+            return;
+        }
+        let _ = cx.update(|cx| {
+            COMPACT.with(|slot| slot.set(true));
+            show(cx, lines);
+            COMPACT.with(|slot| slot.set(false));
+        });
+    })
+    .detach();
+}
+
 /// 快捷栏那种「只有一个词」的悬停提示：贴光标上方、宽度只裹住文字。
 pub fn show_tip(cx: &mut App, text: &str) {
     COMPACT.with(|slot| slot.set(true));
