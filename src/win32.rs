@@ -3337,6 +3337,27 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     }
 
     /// 第 `index`（从 1 开始）块屏的工作区：`(x, y, w, h)`。
+    /// 去掉窗口的「可调整大小」边框。
+    ///
+    /// 无边框窗口默认还带着 `WS_THICKFRAME`：鼠标贴到边上就会出现双箭头光标，
+    /// 还能拖着改尺寸（搜索框是固定尺寸，这个手感是多余的）。
+    pub fn disable_resize(hwnd: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_THICKFRAME,
+        };
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd as _, GWL_STYLE);
+            SetWindowLongPtrW(
+                hwnd as _,
+                GWL_STYLE,
+                style & !(WS_THICKFRAME as isize),
+            );
+        }
+    }
+
     /// 光标所在那块监视器的**完整**范围（含任务栏，物理像素）。
     ///
     /// gpui 的 `display.bounds()` 给的是「工作区」（扣掉任务栏），菜单贴着任务栏
@@ -4375,7 +4396,7 @@ pub use imp::{
     watch_foreground, window_process_id,
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
-    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, kill_process, find_window,
+    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,

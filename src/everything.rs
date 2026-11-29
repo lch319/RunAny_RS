@@ -212,13 +212,15 @@ pub fn search(keyword: &str, limit: usize) -> Vec<Hit> {
     if keyword.is_empty() {
         return Vec::new();
     }
-    let hits = query(&format!("file:{Q}{keyword}{Q}"), limit);
+    // 注意**不能加 `file:`**：那是「只搜文件」，文件夹永远搜不到（用户报的
+    // 「搜索结果里没有文件夹」）。裸关键词 = 文件和文件夹都算。
+    let hits = query(&format!("{Q}{keyword}{Q}"), limit);
     if !hits.is_empty() {
         return hits;
     }
     // 带扩展名查不到就退回主名（同 `lookup` 的理由）
     if let Some(stem) = keyword.split('.').next().filter(|stem| !stem.is_empty()) {
-        let hits = query(&format!("file:{Q}{stem}.*{Q}"), limit);
+        let hits = query(&format!("{Q}{stem}.*{Q}"), limit);
         if !hits.is_empty() {
             return hits;
         }

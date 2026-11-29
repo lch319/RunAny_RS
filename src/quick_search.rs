@@ -28,7 +28,7 @@ const INPUT_H: f32 = 32.0;
 const GAP: f32 = 6.0;
 const ROW_H: f32 = 34.0;
 /// 滚动条宽度（含右边留白）
-const BAR_W: f32 = 8.0;
+const BAR_W: f32 = 5.0;
 
 /// 收起时的高度：只有顶部按钮条 + 输入框。
 fn collapsed_height() -> f32 {
@@ -108,11 +108,53 @@ pub fn open(cx: &mut App) {
         if let Some(hwnd) = crate::win32::hwnd_of(window) {
             opened_hwnd = hwnd;
             crate::win32::set_rounded_corners(hwnd, window.scale_factor());
+            // 固定尺寸：去掉可调整大小的边框，鼠标贴边不会出现双箭头
+            crate::win32::disable_resize(hwnd);
             crate::win32::show_window(hwnd);
         }
         view.focus_input(window, cx);
         window.activate_window();
     });
+    // 悬停提示的兜底：GPUI 在「鼠标直接移出窗口」时不保证发 hover(false)，
+    // 提示卡就会一直挂着（用户报的「移开长时间不关」）。这里定时看一眼：
+    // 光标既不在搜索窗、也不在提示卡上，就把提示收掉。
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(180))
+                .await;
+            let state = cx
+                .update(|app| {
+                    let handle = HOST.with(|slot| *slot.borrow())?;
+                    let hwnd = handle
+                        .update(app, |_view, window, _cx| crate::win32::hwnd_of(window))
+                        .ok()
+                        .flatten()
+                        .unwrap_or(0);
+                    Some(hwnd)
+                })
+                .ok()
+                .flatten();
+            let Some(hwnd) = state else {
+                return;
+            };
+            if hwnd == 0 || !crate::win32::window_alive(hwnd) {
+                return;
+            }
+            if crate::shell_menu::is_busy() || crate::win32::cursor_over_hwnd(hwnd) {
+                continue;
+            }
+            if crate::hint::cursor_over() || crate::tooltip::cursor_over() {
+                continue;
+            }
+            let _ = cx.update(|_app| {
+                crate::hint::hide();
+                crate::tooltip::hide_now();
+            });
+        }
+    })
+    .detach();
+
     // 点外面就关：和右键小窗一个套路（独立线程 + 鼠标计数，全程不碰 App）
     if opened_hwnd != 0 {
         std::thread::spawn(move || {
@@ -183,6 +225,28 @@ pub fn close(cx: &mut App) {
             crate::win32::post_close(hwnd);
         }
     }
+}
+
+/// 搜索框里「菜单项」的右键菜单：只有三条，和主菜单那套完全独立。
+fn search_menu_entries(id: &str) -> Vec<crate::menu::MenuEntry> {
+    use crate::settings::ctx_entry;
+    vec![
+        ctx_entry(
+            format!("__ctx:edit:{id}"),
+            crate::i18n::t("编辑菜单项").to_string(),
+            "✎",
+        ),
+        ctx_entry(
+            format!("__ctx:copy:{id}"),
+            crate::i18n::t("复制名称").to_string(),
+            "⧉",
+        ),
+        ctx_entry(
+            format!("__ctx:delete:{id}"),
+            crate::i18n::t("删除这一项").to_string(),
+            "✕",
+        ),
+    ]
 }
 
 /// 一条搜索结果。
@@ -689,8 +753,13 @@ impl Render for QuickSearch {
                         // 收到 2.5 秒后：提示卡一弹出来就压在行上，GPUI 会立刻报
                         // 「离开这一行」——真按 200~700ms 收，卡片刚显示就没了。
                         // 期间只要又 hover 到别的行，新的一次会把它作废并顶上来。
-                        crate::hint::hide_soon(cx, 2500);
-                        crate::tooltip::hide_now_soon(cx, 2500);
+                        // 卡片弹出来会压在行上，GPUI 这时也会报「离开这一行」——
+                        // 但那是被自己的卡片挡的，不算走开。光标真在卡片上就不动它。
+                        if crate::hint::cursor_over() || crate::tooltip::cursor_over() {
+                            return;
+                        }
+                        crate::hint::hide_soon(cx, 300);
+                        crate::tooltip::hide_now_soon(cx, 300);
                         return;
                     }
                     if !file_path.is_empty() {
@@ -726,7 +795,9 @@ impl Render for QuickSearch {
                         if row_id_for_menu.is_empty() {
                             return;
                         }
-                        crate::popup::open_item_context(cx, &row_id_for_menu);
+                        // 搜索框里的菜单项右键是**另一套**（比主菜单那套精简很多）：
+                        // 只有编辑 / 复制名称 / 删除
+                        crate::quick_menu::open(search_menu_entries(&row_id_for_menu), cx);
                     }),
                 )
                 // 单击只选中，双击才执行
@@ -742,7 +813,7 @@ impl Render for QuickSearch {
         }
 
         // 自己画的滚动条（gpui 不自带）：细条 + 可按住拖
-        let mut bar = div().absolute().top(px(0.)).right(px(2.)).w(px(6.)).h_full();
+        let mut bar = div().absolute().top(px(0.)).right(px(0.)).w(px(5.)).h_full();
         if scrollable {
             let track = (view_h - 8.0).max(1.0);
             let thumb_h = (track * (view_h / content_h)).max(24.0);
@@ -753,8 +824,8 @@ impl Render for QuickSearch {
                     .id("qs-bar")
                     .absolute()
                     .top(px(top))
-                    .right(px(1.))
-                    .w(px(5.))
+                    .right(px(0.))
+                    .w(px(4.))
                     .h(px(thumb_h))
                     .rounded(px(3.))
                     .bg(theme::scrollbar())
@@ -849,7 +920,7 @@ impl Render for QuickSearch {
                         }),
                     )
                     .child(chip("菜单项", QuickSearchMode::Menu, cx))
-                    .child(chip("本地文件", QuickSearchMode::Files, cx))
+                    .child(chip("Everything", QuickSearchMode::Files, cx))
                     .child(div().flex_1())
                     .child(
                         div()

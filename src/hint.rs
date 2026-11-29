@@ -279,6 +279,16 @@ pub fn show_delayed(cx: &mut App, lines: Vec<HintLine>, delay_ms: u64) {
     .detach();
 }
 
+/// 光标现在是不是压在提示卡上（卡片挡住行的时候不算「离开」）。
+pub fn cursor_over() -> bool {
+    HOST.with(|host| {
+        let host = host.borrow();
+        host.hwnd
+            .map(|hwnd| crate::win32::cursor_over_hwnd(hwnd))
+            .unwrap_or(false)
+    })
+}
+
 /// 过一会儿再收（`ms` 内又被 `show*` 排上就作废）。
 ///
 /// 提示卡是**独立窗口**，弹出来就压在鼠标下面：鼠标从第 1 行移向第 2 行时

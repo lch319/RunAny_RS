@@ -352,6 +352,16 @@ pub fn cancel(cx: &mut App, id: &str) {
 }
 
 /// 直接把提示收起来（菜单关了 / 整个列的高亮没了的时候）。
+/// 光标是不是压在提示卡上。
+pub fn cursor_over() -> bool {
+    HOST.with(|host| {
+        let host = host.borrow();
+        host.hwnd
+            .map(|hwnd| crate::win32::cursor_over_hwnd(hwnd))
+            .unwrap_or(false)
+    })
+}
+
 /// 过一会儿再收（区间内又被 `schedule` 排上就作废）。
 ///
 /// 提示卡是独立窗口，压在鼠标旁边：鼠标从一格移到下一格时会先「离开」再「进入」，
