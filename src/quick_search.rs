@@ -545,11 +545,22 @@ impl QuickSearch {
 
     /// 这个窗口现在该有多高：没结果就一小条，有结果按行数长，最多 `max_height`。
     fn target_height(&self) -> f32 {
+        // 搜索记录浮层：它贴在输入框下面，窗口得跟着长高，不然会被裁掉
+        let history_h = if self.show_history {
+            let count = settings::read(|settings| settings.quick_search.history.len().min(8)) as f32;
+            if count <= 0.0 {
+                0.0
+            } else {
+                count * 26.0 + 12.0
+            }
+        } else {
+            0.0
+        };
         if self.rows.is_empty() {
-            return collapsed_height();
+            return collapsed_height() + history_h;
         }
         let content = self.rows.len() as f32 * ROW_H + 4.0;
-        collapsed_height() + GAP + content.min(max_list_height())
+        collapsed_height() + GAP + content.min(max_list_height()) + history_h
     }
 }
 
@@ -656,13 +667,26 @@ fn search_menu(query: &str, limit: usize) -> Vec<Row> {
                     continue;
                 }
                 if item.label.to_lowercase().contains(query) {
+                    let is_submenu = item.kind == settings::ItemKind::Submenu;
+                    let mut hint = item_hint(item);
+                    if is_submenu {
+                        hint = if hint.is_empty() {
+                            crate::i18n::t("子菜单").to_string()
+                        } else {
+                            format!("{} · {}", crate::i18n::t("子菜单"), hint)
+                        };
+                    }
                     rows.push(Row {
                         title: item.label.clone(),
-                        hint: item_hint(item),
-                        // 没配图标位就给个箭头，别让那 20px 空着；
-                        // 但只要有程序路径，就用那个程序的真图标（和资源管理器一致）
+                        hint,
+                        // 没配图标位：子菜单给个「文件夹」样的图标，普通项给箭头 ——
+                        // 一眼能分清哪些点了会摊开、哪些会直接执行
                         badge: if item.badge.trim().is_empty() {
-                            "▸".to_string()
+                            if is_submenu {
+                                "🗂".to_string()
+                            } else {
+                                "▸".to_string()
+                            }
                         } else {
                             item.badge.clone()
                         },
@@ -1155,6 +1179,16 @@ impl Render for QuickSearch {
                     }
                 }),
             )
+            // 点窗口里任何地方（按钮、行、空白）都先把搜索记录收起来
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseDownEvent, _window, cx| {
+                    if this.show_history {
+                        this.show_history = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, _window, cx| {
                     match event.keystroke.key.as_str() {
@@ -1286,6 +1320,12 @@ impl Render for QuickSearch {
                                         theme::ui_text_tertiary()
                                     })
                                     .child("▾")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_this, _: &gpui::MouseDownEvent, _w, cx| {
+                                            cx.stop_propagation();
+                                        }),
+                                    )
                                     .on_click(cx.listener(
                                         |this, _: &gpui::ClickEvent, _window, cx| {
                                             this.show_history = !this.show_history;
@@ -1325,6 +1365,12 @@ impl Render for QuickSearch {
                             .text_color(theme::text_primary())
                             .hover(|style| style.bg(theme::surface_hover()))
                             .child(text.clone())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_this, _: &gpui::MouseDownEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                                 this.show_history = false;
                                 let input = this.input.clone();

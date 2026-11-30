@@ -5027,27 +5027,6 @@ impl SettingsView {
         let recent = &settings.recent;
         vec![
             section(
-                "打开文件夹",
-                "留空就用资源管理器。填了就用它打开：占位符 …",
-                vec![row_with_control(
-                    "用指定程序打开文件夹",
-                    "所有「打开文件夹 / 打开文件所在位置 / 建好并打开」都走这里。例：dopusrt.exe /acmd go \"path={path}\"",
-                    div()
-                        .w(px(360.))
-                        .flex_none()
-                        .h(px(22.))
-                        .px(px(6.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .bg(theme::surface_sunken())
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .child(self.folder_opener_input.clone())
-                        .into_any_element(),
-                )],
-            ),
-            section(
                 "启动",
                 "开机自启、启动权限、界面语言",
                 vec![
@@ -5259,6 +5238,27 @@ impl SettingsView {
                 ],
             ),
             self.block_section(settings, cx),
+            section(
+                "打开文件夹",
+                "留空就用资源管理器。填了就用它打开：占位符 …",
+                vec![row_with_control(
+                    "用指定程序打开文件夹",
+                    "所有「打开文件夹 / 打开文件所在位置 / 建好并打开」都走这里。例：dopusrt.exe /acmd go \"path={path}\"",
+                    div()
+                        .w(px(360.))
+                        .flex_none()
+                        .h(px(22.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .bg(theme::surface_sunken())
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .child(self.folder_opener_input.clone())
+                        .into_any_element(),
+                )],
+            ),
         ]
     }
 
@@ -5303,6 +5303,12 @@ impl SettingsView {
                                 .border_color(theme::border_strong())
                                 .child(self.quick_search_hotkey.clone()),
                         )
+                        .child(crate::keypad::open_button(
+                            "pad-quick-search",
+                            &self.quick_search_hotkey,
+                            false,
+                            Some(crate::keypad::SidedTarget::QuickSearch),
+                        ))
                         .into_any_element(),
                 ),
             ],

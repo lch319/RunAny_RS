@@ -569,6 +569,8 @@ pub enum SidedTarget {
     Noselect,
     /// 「一键直达」那一颗
     Magic,
+    /// 极简搜索框那一颗
+    QuickSearch,
     /// 某个菜单项的触发键
     Item(String),
     /// 某个菜单项的**局部**触发键
@@ -581,6 +583,7 @@ impl SidedTarget {
             SidedTarget::Popup => settings.popup_hotkey_sided,
             SidedTarget::Noselect => settings.popup_hotkey_noselect_sided,
             SidedTarget::Magic => settings.magic.sided,
+            SidedTarget::QuickSearch => settings.quick_search.sided,
             SidedTarget::Item(id) => settings
                 .find_path(id)
                 .and_then(|path| settings.node(&path))
@@ -600,6 +603,7 @@ impl SidedTarget {
             SidedTarget::Popup => settings.popup_hotkey_sided = value,
             SidedTarget::Noselect => settings.popup_hotkey_noselect_sided = value,
             SidedTarget::Magic => settings.magic.sided = value,
+            SidedTarget::QuickSearch => settings.quick_search.sided = value,
             SidedTarget::Item(id) => {
                 if let Some(path) = settings.find_path(&id) {
                     if let Some(item) = settings.node_mut(&path) {
