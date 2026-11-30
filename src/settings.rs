@@ -1386,10 +1386,37 @@ pub struct QuickSearchSettings {
     /// 结果列表的最大高度：超过就滚动
     #[serde(default = "default_quick_search_height")]
     pub max_height: f32,
+    /// 双击执行完就把搜索框收起来
+    #[serde(default = "default_true")]
+    pub close_after_run: bool,
+    /// 记住上次拖到的位置（关掉就每次都在屏幕中间偏上）
+    #[serde(default)]
+    pub remember_position: bool,
+    /// 上次的窗口左上角（逻辑像素）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<(f32, f32)>,
+    /// 关闭时记住输入内容，下次打开接着用
+    #[serde(default)]
+    pub remember_query: bool,
+    /// 上次的输入内容（`remember_query` 打开时才写）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_query: String,
+    /// 搜索记录（输入过的词）
+    #[serde(default = "default_true")]
+    pub history_enabled: bool,
+    /// 最多记多少条
+    #[serde(default = "default_quick_history_limit")]
+    pub history_limit: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<String>,
 }
 
 fn default_quick_search_limit() -> usize {
     40
+}
+
+fn default_quick_history_limit() -> usize {
+    20
 }
 
 fn default_quick_search_width() -> f32 {
@@ -1410,11 +1437,19 @@ impl Default for QuickSearchSettings {
             limit: 40,
             width: 560.0,
             max_height: 460.0,
+            close_after_run: true,
+            remember_position: false,
+            pos: None,
+            remember_query: false,
+            last_query: String::new(),
+            history_enabled: true,
+            history_limit: 20,
+            history: Vec::new(),
         }
     }
 }
 
-/// 搜索框默认搜哪一边。
+/// 搜索框当前搜的是哪一栏。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QuickSearchMode {
     /// 只搜菜单项
@@ -1422,6 +1457,10 @@ pub enum QuickSearchMode {
     Menu,
     /// 调 Everything 搜整台电脑的文件
     Files,
+    /// 收藏夹（主菜单里打星的那些）
+    Favorites,
+    /// 最近运行（主菜单顶部那一组）
+    Recent,
 }
 
 /// 所有可调项。

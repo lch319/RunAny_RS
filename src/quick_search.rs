@@ -76,9 +76,23 @@ pub fn open(cx: &mut App) {
         .unwrap_or(screen);
 
     let width = window_width();
-    let left = f32::from(screen.origin.x) + (f32::from(screen.size.width) - width) / 2.0;
-    let x = left.max(f32::from(screen.origin.x) + 8.0);
-    let y = f32::from(screen.origin.y) + f32::from(screen.size.height) * 0.16;
+    let remembered = settings::read(|settings| {
+        if settings.quick_search.remember_position {
+            settings.quick_search.pos
+        } else {
+            None
+        }
+    });
+    let (x, y) = match remembered {
+        Some((x, y)) => (x, y),
+        None => {
+            let left = f32::from(screen.origin.x) + (f32::from(screen.size.width) - width) / 2.0;
+            (
+                left.max(f32::from(screen.origin.x) + 8.0),
+                f32::from(screen.origin.y) + f32::from(screen.size.height) * 0.16,
+            )
+        }
+    };
 
     let opened = cx.open_window(
         WindowOptions {
@@ -213,6 +227,20 @@ pub fn set_query(cx: &mut App, text: &str) {
 }
 
 pub fn close(cx: &mut App) {
+    // 记住这次的输入（设置里打开才有意义）
+    if settings::read(|settings| settings.quick_search.remember_query) {
+        let text = HOST.with(|slot| {
+            let handle = (*slot.borrow())?;
+            handle
+                .update(cx, |view: &mut QuickSearch, _window, cx| view.query(cx))
+                .ok()
+        });
+        if let Some(text) = text {
+            settings::update(cx, |settings| {
+                settings.quick_search.last_query = text;
+            });
+        }
+    }
     let handle = HOST.with(|slot| slot.borrow_mut().take());
     if let Some(handle) = handle {
         let hwnd = handle
@@ -230,7 +258,17 @@ pub fn close(cx: &mut App) {
 /// 搜索框里「菜单项」的右键菜单：只有三条，和主菜单那套完全独立。
 fn search_menu_entries(id: &str) -> Vec<crate::menu::MenuEntry> {
     use crate::settings::ctx_entry;
+    let favorite = settings::read(|settings| settings.is_favorite(id));
     vec![
+        ctx_entry(
+            format!("__ctx:fav:{id}"),
+            if favorite {
+                crate::i18n::t("取消收藏").to_string()
+            } else {
+                crate::i18n::t("加入收藏").to_string()
+            },
+            if favorite { "★" } else { "☆" },
+        ),
         ctx_entry(
             format!("__ctx:edit:{id}"),
             crate::i18n::t("编辑菜单项").to_string(),
@@ -279,6 +317,8 @@ pub struct QuickSearch {
     dragging: Option<(f32, f32)>,
     /// 正在拖窗口：`(按下时光标物理坐标 x, y, 窗口左上角 x, y, hwnd)`
     moving: Option<(i32, i32, i32, i32, isize)>,
+    /// 正在显示「搜索记录」下拉列表
+    show_history: bool,
     _observe: Option<gpui::Subscription>,
 }
 
@@ -288,8 +328,17 @@ impl QuickSearch {
         let placeholder = match mode {
             QuickSearchMode::Menu => "搜索菜单项…",
             QuickSearchMode::Files => "搜索本地文件",
+            QuickSearchMode::Favorites => "搜索收藏…",
+            QuickSearchMode::Recent => "搜索最近运行…",
         };
-        let input = cx.new(|cx| TextInput::new("", placeholder, 15.0, cx));
+        let initial = settings::read(|settings| {
+            if settings.quick_search.remember_query {
+                settings.quick_search.last_query.clone()
+            } else {
+                String::new()
+            }
+        });
+        let input = cx.new(|cx| TextInput::new(initial, placeholder, 15.0, cx));
         let observe = cx.observe(&input, |this, _input, cx| {
             this.recompute(cx);
             cx.notify();
@@ -307,6 +356,7 @@ impl QuickSearch {
             scroll: gpui::ScrollHandle::new(),
             dragging: None,
             moving: None,
+            show_history: false,
             _observe: Some(observe),
         };
         this.recompute(cx);
@@ -342,19 +392,26 @@ impl QuickSearch {
         let rows = match self.mode {
             QuickSearchMode::Menu => search_menu(&query, limit),
             QuickSearchMode::Files => search_files(&query, limit),
+            QuickSearchMode::Favorites => search_menu_subset(&query, limit, Subset::Favorites),
+            QuickSearchMode::Recent => search_menu_subset(&query, limit, Subset::Recent),
         };
         self.rows = Rc::new(rows);
     }
 
     fn switch_mode(&mut self, cx: &mut Context<Self>) {
-        self.mode = match self.mode {
+        let next = match self.mode {
             QuickSearchMode::Menu => QuickSearchMode::Files,
-            QuickSearchMode::Files => QuickSearchMode::Menu,
+            QuickSearchMode::Files => QuickSearchMode::Favorites,
+            QuickSearchMode::Favorites => QuickSearchMode::Recent,
+            QuickSearchMode::Recent => QuickSearchMode::Menu,
         };
-        // 换了范围自然要重算（把 last_mode 拨到另一边，让 recompute 真的跑）
-        self.last_mode = match self.mode {
+        self.mode = next;
+        // 换了范围自然要重算（把 last_mode 拨到别的值，让 recompute 真的跑）
+        self.last_mode = match next {
             QuickSearchMode::Menu => QuickSearchMode::Files,
-            QuickSearchMode::Files => QuickSearchMode::Menu,
+            QuickSearchMode::Files => QuickSearchMode::Favorites,
+            QuickSearchMode::Favorites => QuickSearchMode::Recent,
+            QuickSearchMode::Recent => QuickSearchMode::Menu,
         };
         self.recompute(cx);
         cx.notify();
@@ -373,10 +430,16 @@ impl QuickSearch {
         let Some(row) = self.rows.get(self.index).cloned() else {
             return;
         };
+        // 记一条搜索记录（只记真的执行了的那次输入）
+        let query = self.query(cx);
+        remember_history(cx, &query);
+        let close_after = settings::read(|settings| settings.quick_search.close_after_run);
         if !row.path.is_empty() {
             let quoted = settings::MenuSettings::quote_path(&row.path);
             let _ = crate::win32::launch_as(&quoted, false, None, "normal");
-            close(cx);
+            if close_after {
+                close(cx);
+            }
             return;
         }
         if row.id.is_empty() {
@@ -384,7 +447,9 @@ impl QuickSearch {
         }
         let id = row.id.clone();
         if let Some((label, actions)) = settings::item_actions(&id) {
-            close(cx);
+            if close_after {
+                close(cx);
+            }
             crate::popup::finish(SharedString::from(id), SharedString::from(label), actions, cx);
         }
     }
@@ -397,6 +462,81 @@ impl QuickSearch {
         let content = self.rows.len() as f32 * ROW_H + 4.0;
         collapsed_height() + GAP + content.min(max_list_height())
     }
+}
+
+
+/// 记一条搜索记录（去重、限量）。
+fn remember_history(cx: &mut App, query: &str) {
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return;
+    }
+    settings::update(cx, |settings| {
+        let quick = &mut settings.quick_search;
+        if !quick.history_enabled {
+            return;
+        }
+        quick.history.retain(|item| item != &query);
+        quick.history.insert(0, query.clone());
+        let limit = quick.history_limit.clamp(1, 200);
+        quick.history.truncate(limit);
+    });
+}
+
+/// 收藏 / 最近运行：只在这两份 id 名单里找。
+#[derive(Clone, Copy)]
+enum Subset {
+    Favorites,
+    Recent,
+}
+
+fn search_menu_subset(query: &str, limit: usize, subset: Subset) -> Vec<Row> {
+    let query = query.trim().to_lowercase();
+    let ids: Vec<String> = settings::read(|settings| match subset {
+        Subset::Favorites => settings.favorites.clone(),
+        Subset::Recent => settings
+            .recent_items
+            .iter()
+            .map(|track| track.id.clone())
+            .collect(),
+    });
+    let mut rows = Vec::new();
+    settings::read(|settings| {
+        for id in ids {
+            if rows.len() >= limit {
+                break;
+            }
+            let Some(path) = settings.find_path(&id) else {
+                continue;
+            };
+            let Some(item) = settings.node(&path) else {
+                continue;
+            };
+            if !item.enabled {
+                continue;
+            }
+            if !query.is_empty() && !item.label.to_lowercase().contains(&query) {
+                continue;
+            }
+            rows.push(Row {
+                title: item.label.clone(),
+                hint: if item_hint(item).is_empty() {
+                    crate::i18n::t("收藏").to_string()
+                } else {
+                    item_hint(item)
+                },
+                badge: if item.badge.trim().is_empty() {
+                    "▸".to_string()
+                } else {
+                    item.badge.clone()
+                },
+                icon_path: item.program_path(),
+                id: item.id.clone(),
+                path: String::new(),
+            });
+        }
+    });
+    rows
 }
 
 /// 菜单项：按名字子串匹配（大小写不敏感）。
@@ -597,7 +737,26 @@ fn row_icon(row: &Row) -> gpui::AnyElement {
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.mode;
-        let rows = self.rows.clone();
+        // 下拉箭头打开时：列表换成搜索记录
+        let rows = if self.show_history {
+            let prefix = self.query(cx).trim().to_lowercase();
+            let list: Vec<Row> = settings::read(|settings| settings.quick_search.history.clone())
+                .into_iter()
+                .filter(|item| prefix.is_empty() || item.to_lowercase().contains(&prefix))
+                .take(200)
+                .map(|item| Row {
+                    title: item.clone(),
+                    hint: crate::i18n::t("搜索记录").to_string(),
+                    badge: "🕘".to_string(),
+                    icon_path: None,
+                    id: String::new(),
+                    path: String::new(),
+                })
+                .collect();
+            Rc::new(list)
+        } else {
+            self.rows.clone()
+        };
         let index_highlight = self.index;
         let focus = self.input.read(cx).focus_handle(cx);
         let width = window_width();
@@ -685,6 +844,7 @@ impl Render for QuickSearch {
             let row_id = row.id.clone();
             let row_id_for_menu = row.id.clone();
             let row_path = row.path.clone();
+            let row_title = row.title.clone();
             let file_path = row.path.clone();
             let mut cell = div()
                 .id(SharedString::from(format!("qs-row-{index}")))
@@ -747,19 +907,11 @@ impl Render for QuickSearch {
             list = list.child(
                 cell.on_hover(cx.listener(move |_this, over: &bool, _window, cx| {
                     if !*over {
-                        // 延后收：提示卡是独立窗口，鼠标从这一行移到下一行时会先经过它
-                        // 必须比「下一行的显示延迟（400ms）」长：否则 200ms 就把卡片收了，
-                        // 下一行 400ms 的显示还没到就已经被作废（用户看到的「只显示第一个」）
-                        // 收到 2.5 秒后：提示卡一弹出来就压在行上，GPUI 会立刻报
-                        // 「离开这一行」——真按 200~700ms 收，卡片刚显示就没了。
-                        // 期间只要又 hover 到别的行，新的一次会把它作废并顶上来。
-                        // 卡片弹出来会压在行上，GPUI 这时也会报「离开这一行」——
-                        // 但那是被自己的卡片挡的，不算走开。光标真在卡片上就不动它。
-                        if crate::hint::cursor_over() || crate::tooltip::cursor_over() {
-                            return;
-                        }
-                        crate::hint::hide_soon(cx, 300);
-                        crate::tooltip::hide_now_soon(cx, 300);
+                        // 离开一行时**不收**：提示卡本身就压在下一行上，一收就会和
+                        // 「下一行 400ms 后才显示」抢时间，表现成「只有第一条能显示」。
+                        // 收的时机只有两种：
+                        //   1) 移到别的行 → 新的一次 show 直接把它顶掉
+                        //   2) 光标离开整个搜索窗 → 兜底定时器收掉
                         return;
                     }
                     if !file_path.is_empty() {
@@ -801,8 +953,19 @@ impl Render for QuickSearch {
                     }),
                 )
                 // 单击只选中，双击才执行
-                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _window, cx| {
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     this.index = index;
+                    if this.show_history {
+                        // 历史条目：单击就把它填进输入框
+                        let text = row_title.clone();
+                        this.show_history = false;
+                        let input = this.input.clone();
+                        input.update(cx, |input, cx| input.set_text(&text, cx));
+                        this.last_query = String::from("\u{0}");
+                        this.recompute(cx);
+                        this.focus_input(window, cx);
+                        return;
+                    }
                     if event.click_count() >= 2 {
                         this.activate(cx);
                     } else {
@@ -877,8 +1040,20 @@ impl Render for QuickSearch {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, _window, cx| {
+                cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
+                    let _ = event;
                     if this.moving.take().is_some() {
+                        // 拖完把位置记下来（记住位置这个开关打开时才真的用得上）
+                        if let Some(hwnd) = crate::win32::hwnd_of(window) {
+                            if let Some((left, top, _, _)) = crate::win32::window_rect_exact(hwnd) {
+                                let scale = window.scale_factor().max(0.01);
+                                let x = left as f32 / scale;
+                                let y = top as f32 / scale;
+                                settings::update(cx, |settings| {
+                                    settings.quick_search.pos = Some((x, y));
+                                });
+                            }
+                        }
                         cx.notify();
                     }
                 }),
@@ -921,6 +1096,8 @@ impl Render for QuickSearch {
                     )
                     .child(chip("菜单项", QuickSearchMode::Menu, cx))
                     .child(chip("Everything", QuickSearchMode::Files, cx))
+                    .child(chip("收藏", QuickSearchMode::Favorites, cx))
+                    .child(chip("最近", QuickSearchMode::Recent, cx))
                     .child(div().flex_1())
                     .child(
                         div()
@@ -954,6 +1131,34 @@ impl Render for QuickSearch {
                             .flex()
                             .items_center()
                             .child(self.input.clone()),
+                    )
+                    .when(
+                        settings::read(|settings| settings.quick_search.history_enabled),
+                        |row| {
+                            row.child(
+                                div()
+                                    .id("qs-history")
+                                    .w(px(18.))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .text_color(if self.show_history {
+                                        theme::text_primary()
+                                    } else {
+                                        theme::ui_text_tertiary()
+                                    })
+                                    .child("▾")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _window, cx| {
+                                            this.show_history = !this.show_history;
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                        },
                     ),
             )
             .when(!rows.is_empty(), |card| card.child(list_area))

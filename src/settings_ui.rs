@@ -5359,6 +5359,83 @@ impl SettingsView {
         ));
 
         rows.push(section(
+            "行为",
+            "",
+            vec![
+                toggle_row(
+                    "双击执行后收起",
+                    "执行完（打开文件 / 跑菜单项）就关掉搜索框",
+                    quick.close_after_run,
+                    cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        settings::update(cx, |settings| {
+                            settings.quick_search.close_after_run =
+                                !settings.quick_search.close_after_run
+                        });
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ),
+                toggle_row(
+                    "记住窗口位置",
+                    "拖到哪儿就记哪儿，下次还从那儿出来（关掉 = 每次都在屏幕中间偏上）",
+                    quick.remember_position,
+                    cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        settings::update(cx, |settings| {
+                            settings.quick_search.remember_position =
+                                !settings.quick_search.remember_position
+                        });
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ),
+                toggle_row(
+                    "记住输入内容",
+                    "下次打开接着上次的词继续搜",
+                    quick.remember_query,
+                    cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        settings::update(cx, |settings| {
+                            settings.quick_search.remember_query =
+                                !settings.quick_search.remember_query
+                        });
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ),
+            ],
+        ));
+
+        rows.push(section(
+            "搜索记录",
+            "输入框右边那个 ▾ 打开历史",
+            vec![
+                toggle_row(
+                    "开启搜索记录",
+                    "记下执行过的那几次搜索词，最多留下面设置的条数",
+                    quick.history_enabled,
+                    cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        settings::update(cx, |settings| {
+                            settings.quick_search.history_enabled =
+                                !settings.quick_search.history_enabled
+                        });
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ),
+                self.slider(
+                    "qs-history-limit",
+                    "最多记录",
+                    quick.history_limit as f32,
+                    5.0,
+                    200.0,
+                    5.0,
+                    "条",
+                    |settings, value| settings.quick_search.history_limit = value as usize,
+                    cx,
+                ),
+            ],
+        ));
+
+        rows.push(section(
             "结果条数",
             "",
             vec![self.slider(
