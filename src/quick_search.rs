@@ -155,10 +155,26 @@ pub fn open(cx: &mut App) {
             if hwnd == 0 || !crate::win32::window_alive(hwnd) {
                 return;
             }
-            if crate::shell_menu::is_busy() || crate::win32::cursor_over_hwnd(hwnd) {
+            if crate::shell_menu::is_busy() {
                 continue;
             }
             if crate::hint::cursor_over() || crate::tooltip::cursor_over() {
+                continue;
+            }
+            // 光标还在窗口里、但在「行区域」以上（顶部按钮条 / 输入框）→ 也算走开
+            let over_rows = {
+                let (cx_, cy_) = crate::win32::cursor_position();
+                match crate::win32::window_rect_exact(hwnd) {
+                    Some((left, top, _, _)) => {
+                        let scale = 1.0_f32;
+                        let rows_top = top + ((PAD + HEADER_H + GAP + INPUT_H + GAP) * scale) as i32;
+                        cx_ >= left && cy_ >= rows_top
+                    }
+                    None => false,
+                }
+            };
+            if over_rows && crate::win32::cursor_over_hwnd(hwnd) {
+                // 光标在列表里：不动
                 continue;
             }
             let _ = cx.update(|_app| {
@@ -227,6 +243,9 @@ pub fn set_query(cx: &mut App, text: &str) {
 }
 
 pub fn close(cx: &mut App) {
+    if std::env::var_os("GPUI_MENU_DEBUG_QS_ACT").is_some() {
+        eprintln!("[qs] close 被调用");
+    }
     // 记住这次的输入（设置里打开才有意义）
     if settings::read(|settings| settings.quick_search.remember_query) {
         let text = HOST.with(|slot| {
@@ -246,10 +265,10 @@ pub fn close(cx: &mut App) {
         let hwnd = handle
             .update(cx, |_view, window, _cx| crate::win32::hwnd_of(window).unwrap_or(0))
             .unwrap_or(0);
-        let removed = handle
-            .update(cx, |_view, window, _cx| window.remove_window())
-            .is_ok();
-        if !removed && hwnd != 0 && crate::win32::window_alive(hwnd) {
+        let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+        // 不管 remove_window 报不报成功，都补一条 WM_CLOSE：
+        // 在事件回调里 remove_window 有时只是排了个队，窗口会留在屏幕上
+        if hwnd != 0 && crate::win32::window_alive(hwnd) {
             crate::win32::post_close(hwnd);
         }
     }
@@ -383,17 +402,28 @@ impl QuickSearch {
         self.last_mode = self.mode;
         self.index = 0;
 
-        // 没输入就不搜：窗口收成一条输入框（用户要求「默认不显示下拉列表」）
+        let (limit, show_all) = settings::read(|settings| {
+            (
+                settings.quick_search.limit.clamp(5, 2000),
+                settings.quick_search.show_all_when_empty,
+            )
+        });
+        // 没输入：默认不列（窗口收成一条输入框）；这三个「清单型」的栏可以全列
         if query.trim().is_empty() {
-            self.rows = Rc::new(Vec::new());
-            return;
+            let list_all = show_all && self.mode != QuickSearchMode::Files;
+            if !list_all {
+                self.rows = Rc::new(Vec::new());
+                return;
+            }
         }
-        let limit = settings::read(|settings| settings.quick_search.limit).clamp(5, 2000);
         let rows = match self.mode {
             QuickSearchMode::Menu => search_menu(&query, limit),
             QuickSearchMode::Files => search_files(&query, limit),
             QuickSearchMode::Favorites => search_menu_subset(&query, limit, Subset::Favorites),
-            QuickSearchMode::Recent => search_menu_subset(&query, limit, Subset::Recent),
+            QuickSearchMode::Recent => {
+                let limit = settings::read(|settings| settings.quick_search.recent_limit).clamp(1, 100);
+                search_menu_subset(&query, limit, Subset::Recent)
+            }
         };
         self.rows = Rc::new(rows);
     }
@@ -430,6 +460,9 @@ impl QuickSearch {
         let Some(row) = self.rows.get(self.index).cloned() else {
             return;
         };
+        if std::env::var_os("GPUI_MENU_DEBUG_QS_ACT").is_some() {
+            eprintln!("[qs] activate {} path={:?}", row.title, row.path);
+        }
         // 记一条搜索记录（只记真的执行了的那次输入）
         let query = self.query(cx);
         remember_history(cx, &query);
@@ -438,7 +471,7 @@ impl QuickSearch {
             let quoted = settings::MenuSettings::quote_path(&row.path);
             let _ = crate::win32::launch_as(&quoted, false, None, "normal");
             if close_after {
-                close(cx);
+                cx.defer(|cx| close(cx));
             }
             return;
         }
@@ -446,9 +479,22 @@ impl QuickSearch {
             return;
         }
         let id = row.id.clone();
+        // 子菜单：不执行动作，直接把那一支摊开（不显示父项）
+        let is_submenu = settings::read(|settings| {
+            settings
+                .find_path(&id)
+                .and_then(|path| settings.node(&path))
+                .map(|item| item.kind == settings::ItemKind::Submenu)
+                .unwrap_or(false)
+        });
+        if is_submenu {
+            cx.defer(|cx| close(cx));
+            crate::popup::open_submenu(cx, &id);
+            return;
+        }
         if let Some((label, actions)) = settings::item_actions(&id) {
             if close_after {
-                close(cx);
+                cx.defer(|cx| close(cx));
             }
             crate::popup::finish(SharedString::from(id), SharedString::from(label), actions, cx);
         }
@@ -464,6 +510,20 @@ impl QuickSearch {
     }
 }
 
+
+/// 顶部按钮的顺序：设置里排过就按设置的来，没排就用默认。
+pub fn chip_order() -> Vec<QuickSearchMode> {
+    let custom = settings::read(|settings| settings.quick_search.chips.clone());
+    if custom.len() == 4 {
+        return custom;
+    }
+    vec![
+        QuickSearchMode::Menu,
+        QuickSearchMode::Files,
+        QuickSearchMode::Favorites,
+        QuickSearchMode::Recent,
+    ]
+}
 
 /// 记一条搜索记录（去重、限量）。
 fn remember_history(cx: &mut App, query: &str) {
@@ -764,7 +824,8 @@ impl Render for QuickSearch {
         // 高度 / 宽度按内容走：收起时只有输入框，有结果才展开
         let target = self.target_height();
         let viewport = window.viewport_size();
-        if (f32::from(viewport.height) - target).abs() > 1.0 {
+        // 拖动窗口时不做 resize：一边挪一边改高度会看着「飘」
+        if self.moving.is_none() && (f32::from(viewport.height) - target).abs() > 1.0 {
             // 宽度用**当前**值：自己按设置里的数字 resize 会和客户区差一圈，
             // 右边露出窗口底色，看着就是「只有左边有圆角」
             window.resize(size(viewport.width, px(target)));
@@ -1094,10 +1155,20 @@ impl Render for QuickSearch {
                             cx.notify();
                         }),
                     )
-                    .child(chip("菜单项", QuickSearchMode::Menu, cx))
-                    .child(chip("Everything", QuickSearchMode::Files, cx))
-                    .child(chip("收藏", QuickSearchMode::Favorites, cx))
-                    .child(chip("最近", QuickSearchMode::Recent, cx))
+                    .children(
+                        chip_order()
+                            .into_iter()
+                            .map(|m| {
+                                let label = match m {
+                                    QuickSearchMode::Menu => "菜单项",
+                                    QuickSearchMode::Files => "Everything",
+                                    QuickSearchMode::Favorites => "收藏",
+                                    QuickSearchMode::Recent => "最近",
+                                };
+                                chip(label, m, cx)
+                            })
+                            .collect::<Vec<_>>(),
+                    )
                     .child(div().flex_1())
                     .child(
                         div()

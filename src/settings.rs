@@ -1407,6 +1407,15 @@ pub struct QuickSearchSettings {
     /// 最多记多少条
     #[serde(default = "default_quick_history_limit")]
     pub history_limit: usize,
+    /// 「最近运行」这一栏最多列多少条（和主菜单那边分开算）
+    #[serde(default = "default_quick_recent_limit")]
+    pub recent_limit: usize,
+    /// 菜单项 / 收藏 / 最近：没输入内容时要不要全都列出来
+    #[serde(default)]
+    pub show_all_when_empty: bool,
+    /// 顶部切换按钮的顺序（空 = 默认：菜单项 / Everything / 收藏 / 最近）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chips: Vec<QuickSearchMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<String>,
 }
@@ -1417,6 +1426,10 @@ fn default_quick_search_limit() -> usize {
 
 fn default_quick_history_limit() -> usize {
     20
+}
+
+fn default_quick_recent_limit() -> usize {
+    10
 }
 
 fn default_quick_search_width() -> f32 {
@@ -1444,6 +1457,9 @@ impl Default for QuickSearchSettings {
             last_query: String::new(),
             history_enabled: true,
             history_limit: 20,
+            recent_limit: 10,
+            show_all_when_empty: false,
+            chips: Vec::new(),
             history: Vec::new(),
         }
     }

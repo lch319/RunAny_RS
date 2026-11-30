@@ -232,6 +232,21 @@ thread_local! {
 }
 
 /// 页面 key（调试环境变量和内置动作共用一套写法）。
+
+/// 顶部按钮换位（`direction` = -1 左移 / 1 右移）。
+fn move_chip(mode: crate::settings::QuickSearchMode, direction: i32, cx: &mut App) {
+    let mut order = crate::quick_search::chip_order();
+    let Some(index) = order.iter().position(|item| *item == mode) else {
+        return;
+    };
+    let target = index as i32 + direction;
+    if target < 0 || target as usize >= order.len() {
+        return;
+    }
+    order.swap(index, target as usize);
+    crate::settings::update(cx, |settings| settings.quick_search.chips = order);
+}
+
 fn page_from_key(key: &str) -> Option<Page> {
     match key.trim().to_ascii_lowercase().as_str() {
         "appearance" | "外观" | "" => Some(Page::Appearance),
@@ -5247,7 +5262,7 @@ impl SettingsView {
         ]
     }
 
-    /// 极简搜索框：快捷键呼出的独立窗口，顶上一排按钮切「菜单项 / 本地文件」。
+    /// 极简搜索框：快捷键呼出的独立窗口，顶上一排按钮切「菜单项 / Everything / 收藏 / 最近」。
     fn search_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let quick = settings.quick_search.clone();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -5329,6 +5344,68 @@ impl SettingsView {
             vec![mode_row.into_any_element()],
         ));
 
+        // 顶部切换按钮的顺序：◀ ▶ 就地换位
+        let order = crate::quick_search::chip_order();
+        let mut order_row = div().flex().items_center().gap(px(6.)).px(px(9.)).pb(px(6.));
+        for (index, mode) in order.iter().enumerate() {
+            let label = match mode {
+                crate::settings::QuickSearchMode::Menu => "菜单项",
+                crate::settings::QuickSearchMode::Files => "Everything",
+                crate::settings::QuickSearchMode::Favorites => "收藏",
+                crate::settings::QuickSearchMode::Recent => "最近",
+            };
+            let mode = *mode;
+            order_row = order_row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .px(px(4.))
+                    .py(px(2.))
+                    .rounded(px(3.))
+                    .bg(theme::surface_hover())
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme::text_primary())
+                            .child(crate::i18n::t(label).to_string()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("qs-order-left-{index}")))
+                            .px(px(3.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_tertiary())
+                            .child("◀")
+                            .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                                move_chip(mode, -1, cx);
+                                window.refresh();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("qs-order-right-{index}")))
+                            .px(px(3.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_tertiary())
+                            .child("▶")
+                            .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                                move_chip(mode, 1, cx);
+                                window.refresh();
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        rows.push(section(
+            "顶部按钮顺序",
+            "用 ◀ ▶ 调位置；改完重新打开搜索框生效",
+            vec![order_row.into_any_element()],
+        ));
+
         rows.push(section(
             "窗口尺寸",
             "宽度固定；高度是列表最多能占多高，超过就滚动",
@@ -5400,6 +5477,37 @@ impl SettingsView {
                         window.refresh();
                         cx.notify();
                     }),
+                ),
+            ],
+        ));
+
+        rows.push(section(
+            "空输入时",
+            "",
+            vec![
+                toggle_row(
+                    "没输入也列出全部",
+                    "菜单项 / 收藏 / 最近 这三栏打开时就把整份列表摊开（Everything 不受影响）",
+                    quick.show_all_when_empty,
+                    cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        settings::update(cx, |settings| {
+                            settings.quick_search.show_all_when_empty =
+                                !settings.quick_search.show_all_when_empty
+                        });
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ),
+                self.slider(
+                    "qs-recent-limit",
+                    "「最近」最多列",
+                    quick.recent_limit as f32,
+                    1.0,
+                    60.0,
+                    1.0,
+                    "条",
+                    |settings, value| settings.quick_search.recent_limit = value as usize,
+                    cx,
                 ),
             ],
         ));
