@@ -3337,6 +3337,41 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     }
 
     /// 第 `index`（从 1 开始）块屏的工作区：`(x, y, w, h)`。
+    /// 把输入法的「组字窗 + 候选窗」钉到窗口里的某个点（物理像素的窗口坐标）。
+    ///
+    /// gpui 在 `WM_IME_STARTCOMPOSITION` 时会自己算一次位置，但它是按
+    /// `bounds_for_range` 推的；我们的搜索框外面还套了容器，某些时候算出来的位置
+    /// 会飘到窗口外面。这里在每次输入变化后再钉一次，作为兜底。
+    pub fn set_ime_position(hwnd: isize, x: i32, y: i32) {
+        use windows_sys::Win32::UI::Input::Ime::{
+            ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
+            CANDIDATEFORM, COMPOSITIONFORM, CFS_CANDIDATEPOS, CFS_POINT,
+        };
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let ctx = ImmGetContext(hwnd as _);
+            if ctx.is_null() {
+                return;
+            }
+            let composition = COMPOSITIONFORM {
+                dwStyle: CFS_POINT,
+                ptCurrentPos: POINT { x, y },
+                rcArea: std::mem::zeroed(),
+            };
+            let _ = ImmSetCompositionWindow(ctx, &composition);
+            let candidate = CANDIDATEFORM {
+                dwIndex: 0,
+                dwStyle: CFS_CANDIDATEPOS,
+                ptCurrentPos: POINT { x, y },
+                rcArea: std::mem::zeroed(),
+            };
+            let _ = ImmSetCandidateWindow(ctx, &candidate);
+            let _ = ImmReleaseContext(hwnd as _, ctx);
+        }
+    }
+
     /// 去掉窗口的「可调整大小」边框。
     ///
     /// 无边框窗口默认还带着 `WS_THICKFRAME`：鼠标贴到边上就会出现双箭头光标，
@@ -4396,7 +4431,7 @@ pub use imp::{
     watch_foreground, window_process_id,
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
-    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, kill_process, find_window,
+    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,

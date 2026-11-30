@@ -338,6 +338,10 @@ pub struct QuickSearch {
     moving: Option<(i32, i32, i32, i32, isize)>,
     /// 正在显示「搜索记录」下拉列表
     show_history: bool,
+    /// 输入序号：Everything 搜索有防抖，只有最后一次的结局才落地
+    epoch: u64,
+    /// 输入框内容变了 → 下一帧把输入法候选窗重新钉一下
+    ime_dirty: bool,
     _observe: Option<gpui::Subscription>,
 }
 
@@ -359,6 +363,7 @@ impl QuickSearch {
         });
         let input = cx.new(|cx| TextInput::new(initial, placeholder, 15.0, cx));
         let observe = cx.observe(&input, |this, _input, cx| {
+            this.ime_dirty = true;
             this.recompute(cx);
             cx.notify();
         });
@@ -376,6 +381,8 @@ impl QuickSearch {
             dragging: None,
             moving: None,
             show_history: false,
+            epoch: 0,
+            ime_dirty: true,
             _observe: Some(observe),
         };
         this.recompute(cx);
@@ -416,9 +423,40 @@ impl QuickSearch {
                 return;
             }
         }
+        // 「Everything」这一栏：**防抖**。它的查询是同步阻塞的（DLL 调用），
+        // 每敲一个字都查一次，打字就会一顿一顿的。150ms 内没有新输入才真的查。
+        if self.mode == QuickSearchMode::Files {
+            self.epoch += 1;
+            let epoch = self.epoch;
+            let debounce = query.trim().to_string();
+            // 太短不查：一个字就全盘搜，既慢又没意义
+            if debounce.chars().count() < 2 {
+                self.rows = Rc::new(Vec::new());
+                return;
+            }
+            cx.spawn(async move |_this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let _ = cx.update(|app| {
+                    if let Some(handle) = HOST.with(|slot| *slot.borrow()) {
+                        let _ = handle.update(app, |view: &mut QuickSearch, _window, cx| {
+                            if view.epoch != epoch {
+                                return; // 又敲了新的，这次作废
+                            }
+                            let rows = search_files(&debounce, limit);
+                            view.rows = Rc::new(rows);
+                            cx.notify();
+                        });
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         let rows = match self.mode {
             QuickSearchMode::Menu => search_menu(&query, limit),
-            QuickSearchMode::Files => search_files(&query, limit),
+            QuickSearchMode::Files => Vec::new(),
             QuickSearchMode::Favorites => search_menu_subset(&query, limit, Subset::Favorites),
             QuickSearchMode::Recent => {
                 let limit = settings::read(|settings| settings.quick_search.recent_limit).clamp(1, 100);
@@ -820,6 +858,18 @@ impl Render for QuickSearch {
         let index_highlight = self.index;
         let focus = self.input.read(cx).focus_handle(cx);
         let width = window_width();
+
+        // 输入内容变了：把输入法的组字窗 / 候选窗重新钉到输入框里
+        if self.ime_dirty {
+            self.ime_dirty = false;
+            if let Some(hwnd) = crate::win32::hwnd_of(window) {
+                let scale = window.scale_factor().max(0.01);
+                // 输入框里文字起点：左边距 + 内边距；纵向取输入框中线
+                let x = ((PAD + 8.0) * scale) as i32;
+                let y = ((PAD + HEADER_H + GAP + INPUT_H * 0.75) * scale) as i32;
+                crate::win32::set_ime_position(hwnd, x, y);
+            }
+        }
 
         // 高度 / 宽度按内容走：收起时只有输入框，有结果才展开
         let target = self.target_height();
