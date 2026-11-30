@@ -5482,6 +5482,22 @@ impl SettingsView {
         ));
 
         rows.push(section(
+            "搜索延迟",
+            "打字停下多久才真的开始搜（菜单搜索框、搜索框、Everything 都按它走）",
+            vec![self.slider(
+                "qs-search-delay",
+                "延迟",
+                quick.search_delay_ms as f32,
+                30.0,
+                800.0,
+                10.0,
+                "ms",
+                |settings, value| settings.quick_search.search_delay_ms = value as u32,
+                cx,
+            )],
+        ));
+
+        rows.push(section(
             "空输入时",
             "",
             vec![

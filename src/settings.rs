@@ -1413,6 +1413,9 @@ pub struct QuickSearchSettings {
     /// 菜单项 / 收藏 / 最近：没输入内容时要不要全都列出来
     #[serde(default)]
     pub show_all_when_empty: bool,
+    /// 输入到真正开始搜之间的延迟（毫秒）：所有搜索框共用
+    #[serde(default = "default_search_delay")]
+    pub search_delay_ms: u32,
     /// 顶部切换按钮的顺序（空 = 默认：菜单项 / Everything / 收藏 / 最近）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chips: Vec<QuickSearchMode>,
@@ -1426,6 +1429,10 @@ fn default_quick_search_limit() -> usize {
 
 fn default_quick_history_limit() -> usize {
     20
+}
+
+fn default_search_delay() -> u32 {
+    100
 }
 
 fn default_quick_recent_limit() -> usize {
@@ -1460,6 +1467,7 @@ impl Default for QuickSearchSettings {
             recent_limit: 10,
             show_all_when_empty: false,
             chips: Vec::new(),
+            search_delay_ms: 100,
             history: Vec::new(),
         }
     }

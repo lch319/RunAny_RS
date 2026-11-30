@@ -342,6 +342,9 @@ pub struct QuickSearch {
     epoch: u64,
     /// 输入框内容变了 → 下一帧把输入法候选窗重新钉一下
     ime_dirty: bool,
+    /// 焦点在结果列表上（↓ 进去 / ↑ 或 Esc 回到输入框）。
+    /// 回车只在**这里为真**时才执行 —— 中文输入法上屏按的回车不能算执行。
+    list_focus: bool,
     _observe: Option<gpui::Subscription>,
 }
 
@@ -383,6 +386,7 @@ impl QuickSearch {
             show_history: false,
             epoch: 0,
             ime_dirty: true,
+            list_focus: false,
             _observe: Some(observe),
         };
         this.recompute(cx);
@@ -434,9 +438,10 @@ impl QuickSearch {
                 self.rows = Rc::new(Vec::new());
                 return;
             }
+            let delay = settings::read(|settings| settings.quick_search.search_delay_ms).clamp(30, 2000);
             cx.spawn(async move |_this, cx| {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(150))
+                    .timer(std::time::Duration::from_millis(delay as u64))
                     .await;
                 let _ = cx.update(|app| {
                     if let Some(handle) = HOST.with(|slot| *slot.borrow()) {
@@ -835,26 +840,16 @@ fn row_icon(row: &Row) -> gpui::AnyElement {
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.mode;
-        // 下拉箭头打开时：列表换成搜索记录
-        let rows = if self.show_history {
-            let prefix = self.query(cx).trim().to_lowercase();
-            let list: Vec<Row> = settings::read(|settings| settings.quick_search.history.clone())
+        // 搜索记录是**浮层**，不动下面的结果列表（Everything 那种下拉）
+        let history: Vec<String> = if self.show_history {
+            settings::read(|settings| settings.quick_search.history.clone())
                 .into_iter()
-                .filter(|item| prefix.is_empty() || item.to_lowercase().contains(&prefix))
-                .take(200)
-                .map(|item| Row {
-                    title: item.clone(),
-                    hint: crate::i18n::t("搜索记录").to_string(),
-                    badge: "🕘".to_string(),
-                    icon_path: None,
-                    id: String::new(),
-                    path: String::new(),
-                })
-                .collect();
-            Rc::new(list)
+                .take(8)
+                .collect()
         } else {
-            self.rows.clone()
+            Vec::new()
         };
+        let rows = self.rows.clone();
         let index_highlight = self.index;
         let focus = self.input.read(cx).focus_handle(cx);
         let width = window_width();
@@ -1066,17 +1061,7 @@ impl Render for QuickSearch {
                 // 单击只选中，双击才执行
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     this.index = index;
-                    if this.show_history {
-                        // 历史条目：单击就把它填进输入框
-                        let text = row_title.clone();
-                        this.show_history = false;
-                        let input = this.input.clone();
-                        input.update(cx, |input, cx| input.set_text(&text, cx));
-                        this.last_query = String::from("\u{0}");
-                        this.recompute(cx);
-                        this.focus_input(window, cx);
-                        return;
-                    }
+                    this.list_focus = true;
                     if event.click_count() >= 2 {
                         this.activate(cx);
                     } else {
@@ -1127,6 +1112,7 @@ impl Render for QuickSearch {
             .when(scrollable, |area| area.child(bar));
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1172,10 +1158,38 @@ impl Render for QuickSearch {
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, _window, cx| {
                     match event.keystroke.key.as_str() {
-                        "escape" => close(cx),
-                        "enter" | "return" => this.activate(cx),
-                        "up" => this.move_by(-1, cx),
-                        "down" => this.move_by(1, cx),
+                        "escape" => {
+                            if this.list_focus {
+                                this.list_focus = false;
+                                cx.notify();
+                            } else {
+                                close(cx);
+                            }
+                        }
+                        "enter" | "return" => {
+                            // 输入法正在组字：这个回车是「把候选字打上屏」，不是执行
+                            if crate::win32::ime_composing() {
+                                return;
+                            }
+                            if this.list_focus {
+                                this.activate(cx);
+                            }
+                        }
+                        "up" => {
+                            if this.index == 0 {
+                                this.list_focus = false;
+                            } else {
+                                this.list_focus = true;
+                                this.move_by(-1, cx);
+                            }
+                            cx.notify();
+                        }
+                        "down" => {
+                            if !this.rows.is_empty() {
+                                this.list_focus = true;
+                                this.move_by(1, cx);
+                            }
+                        }
                         "tab" => this.switch_mode(cx),
                         _ => {}
                     }
@@ -1283,5 +1297,46 @@ impl Render for QuickSearch {
                     ),
             )
             .when(!rows.is_empty(), |card| card.child(list_area))
+            .when(!history.is_empty(), |card| {
+                let mut panel = div()
+                    .id("qs-history-panel")
+                    .absolute()
+                    .left(px(PAD))
+                    .right(px(PAD))
+                    .top(px(PAD + HEADER_H + GAP + INPUT_H + 2.0))
+                    .flex()
+                    .flex_col()
+                    .p(px(4.))
+                    .rounded(px(6.))
+                    .bg(theme::surface_elevated())
+                    .border_1()
+                    .border_color(theme::border_strong());
+                for entry in history {
+                    let text = entry.clone();
+                    panel = panel.child(
+                        div()
+                            .id(SharedString::from(format!("qs-hist-{text}")))
+                            .h(px(26.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .text_size(px(12.))
+                            .text_color(theme::text_primary())
+                            .hover(|style| style.bg(theme::surface_hover()))
+                            .child(text.clone())
+                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                                this.show_history = false;
+                                let input = this.input.clone();
+                                let text = text.clone();
+                                input.update(cx, |input, cx| input.set_text(&text, cx));
+                                this.last_query = String::from("\u{0}");
+                                this.recompute(cx);
+                                this.focus_input(window, cx);
+                            })),
+                    );
+                }
+                card.child(panel)
+            })
     }
 }

@@ -2605,20 +2605,44 @@ fn handle_key(key: &str, cx: &mut App) {
 ///
 /// 返回 `Some(())` = 这个键归搜索框了，别再去当加速键；
 /// `None` = 不归它（方向键、Enter、菜单没开搜索框时的普通键）。
+/// 输入的查询串先攒着，`search_delay_ms` 之后再真的过滤。
+///
+/// 每敲一个字就整棵树重建一次（`set_query`）会明显顿；这里只留最后一次。
+fn apply_query_later(state: &Entity<MenuState>, query: String, cx: &mut App) {
+    static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let epoch = EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let delay = settings::read(|settings| settings.quick_search.search_delay_ms).clamp(30, 2000);
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(delay as u64))
+            .await;
+        if EPOCH.load(std::sync::atomic::Ordering::SeqCst) != epoch {
+            return;
+        }
+        let _ = cx.update(|app| {
+            state.update(app, |state, cx| {
+                state.set_query(query);
+                cx.notify();
+            });
+            sync(app);
+        });
+    })
+    .detach();
+}
+
 fn search_key(state: &Entity<MenuState>, key: &str, cx: &mut App) -> Option<()> {
     match key {
         "backspace" | "delete" => {
-            let changed = state.update(cx, |state, cx| {
+            let mut next = None;
+            state.update(cx, |state, _cx| {
                 let mut query = state.query().to_string();
-                if !query.pop().is_some() {
-                    return false;
+                if query.pop().is_some() {
+                    next = Some(query);
                 }
-                state.set_query(query);
-                cx.notify();
-                true
             });
-            if changed {
-                sync(cx);
+            if let Some(query) = next {
+                apply_query_later(state, query, cx);
             }
             Some(())
         }
@@ -2637,13 +2661,12 @@ fn search_key(state: &Entity<MenuState>, key: &str, cx: &mut App) -> Option<()> 
         }
         other => {
             let ch = typed_char(other)?;
-            state.update(cx, |state, cx| {
-                let mut query = state.query().to_string();
-                query.push(ch);
-                state.set_query(query);
-                cx.notify();
+            let mut next = String::new();
+            state.update(cx, |state, _cx| {
+                next = state.query().to_string();
+                next.push(ch);
             });
-            sync(cx);
+            apply_query_later(state, next, cx);
             Some(())
         }
     }
