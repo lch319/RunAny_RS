@@ -546,16 +546,17 @@ impl QuickSearch {
     /// 这个窗口现在该有多高：没结果就一小条，有结果按行数长，最多 `max_height`。
     fn target_height(&self) -> f32 {
         // 搜索记录浮层：它贴在输入框下面，窗口得跟着长高，不然会被裁掉
-        let history_h = if self.show_history {
-            let count = settings::read(|settings| settings.quick_search.history.len().min(8)) as f32;
-            if count <= 0.0 {
-                0.0
-            } else {
-                count * 26.0 + 12.0
-            }
+        // 浮层要放得下，但只在「结果列表不够高」时才把窗口撑高：
+        // 结果本来就长的时候窗口不该因为开个下拉就变（用户报的「搜索框会拉长」）
+        let history_need = if self.show_history {
+            let count = settings::read(|settings| settings.quick_search.history.len().clamp(1, 8)) as f32;
+            count * 26.0 + 12.0
         } else {
             0.0
         };
+        let row_h = if self.mode == QuickSearchMode::Files { 40.0 } else { 30.0 };
+        let rows_h = self.rows.len() as f32 * row_h;
+        let history_h = (history_need - rows_h).max(0.0);
         if self.rows.is_empty() {
             return collapsed_height() + history_h;
         }
@@ -1322,14 +1323,10 @@ impl Render for QuickSearch {
                                     .child("▾")
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|_this, _: &gpui::MouseDownEvent, _w, cx| {
+                                        cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
                                             cx.stop_propagation();
-                                        }),
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _: &gpui::ClickEvent, _window, cx| {
                                             this.show_history = !this.show_history;
-                                            cx.notify();
+                                            this.focus_input(window, cx);
                                         },
                                     )),
                             )
@@ -1337,7 +1334,7 @@ impl Render for QuickSearch {
                     ),
             )
             .when(!rows.is_empty(), |card| card.child(list_area))
-            .when(!history.is_empty(), |card| {
+            .when(self.show_history, |card| {
                 let mut panel = div()
                     .id("qs-history-panel")
                     .absolute()
@@ -1351,6 +1348,18 @@ impl Render for QuickSearch {
                     .bg(theme::surface_elevated())
                     .border_1()
                     .border_color(theme::border_strong());
+                if history.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .h(px(26.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(crate::i18n::t("还没有搜索记录（执行过一次就会有）")),
+                    );
+                }
                 for entry in history {
                     let text = entry.clone();
                     panel = panel.child(
@@ -1367,11 +1376,8 @@ impl Render for QuickSearch {
                             .child(text.clone())
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|_this, _: &gpui::MouseDownEvent, _window, cx| {
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
                                 this.show_history = false;
                                 let input = this.input.clone();
                                 let text = text.clone();
