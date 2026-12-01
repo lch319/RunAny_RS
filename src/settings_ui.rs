@@ -7178,10 +7178,15 @@ impl SettingsView {
             return;
         }
         self.probe_task = true;
+        // 设置是 thread_local 的：后台线程要先装一份快照，
+        // 否则它读到的是默认设置（排序偏好=按修改时间、排除规则为空）
+        let snapshot = settings::snapshot();
         cx.spawn(async move |this, cx| {
             for name in missing {
+                let snapshot = snapshot.clone();
                 cx.background_executor()
                     .spawn(async move {
+                        settings::install_snapshot(snapshot);
                         crate::progindex::probe(&name);
                     })
                     .await;

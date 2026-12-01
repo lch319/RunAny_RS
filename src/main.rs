@@ -319,6 +319,26 @@ fn main() {
             cx.activate(true);
         }
 
+        // 调试用：`GPUI_MENU_DEBUG_PROG_BG=Everything` 模拟设置页的做法：
+        // 后台线程先装设置快照，再解析（验证线程间设置可见性）
+        if let Ok(name) = std::env::var("GPUI_MENU_DEBUG_PROG_BG") {
+            let snapshot = settings::snapshot();
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1200))
+                    .await;
+                let _ = cx
+                    .background_executor()
+                    .spawn(async move {
+                        settings::install_snapshot(snapshot);
+                        let probe = crate::progindex::probe(&name);
+                        eprintln!("[prog-bg] 解析 {name} -> {:?}", probe.resolved);
+                    })
+                    .await;
+            })
+            .detach();
+        }
+
         // 调试用：`GPUI_MENU_DEBUG_PROG=Everything` 打印同名候选的版本与排序结果
         if let Ok(name) = std::env::var("GPUI_MENU_DEBUG_PROG") {
             cx.spawn(async move |cx| {

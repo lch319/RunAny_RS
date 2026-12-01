@@ -4038,6 +4038,20 @@ pub fn current() -> MenuSettings {
 }
 
 /// 不克隆整个结构，只读一个字段。
+/// 跨线程用的整份快照。
+///
+/// 设置存在 **thread_local** 里：后台线程（比如设置页把「解析到哪」丢给线程池）
+/// 直接 `read()` 拿到的是 `default()` —— 排序偏好变成「按修改时间」、排除规则也空，
+/// 于是算出来的结果和用户在界面上选的不一样，还被缓存住。
+pub fn snapshot() -> MenuSettings {
+    read(|settings| settings.clone())
+}
+
+/// 把快照装到**当前线程**（后台线程开跑前先调一次）。
+pub fn install_snapshot(snapshot: MenuSettings) {
+    CURRENT.with(|slot| *slot.borrow_mut() = snapshot);
+}
+
 pub fn read<T>(f: impl FnOnce(&MenuSettings) -> T) -> T {
     CURRENT.with(|slot| f(&slot.borrow()))
 }
