@@ -624,10 +624,18 @@ pub mod run_opts {
         Close,
         /// 激活窗口，然后发一串按键（比如 `Ctrl+S`）
         Keys,
+        /// 已经在跑就什么都不做（不新开、不激活、不关闭）
+        Nothing,
     }
 
     impl OnRun {
-        pub const ALL: [OnRun; 4] = [OnRun::Again, OnRun::Toggle, OnRun::Close, OnRun::Keys];
+        pub const ALL: [OnRun; 5] = [
+            OnRun::Again,
+            OnRun::Toggle,
+            OnRun::Close,
+            OnRun::Keys,
+            OnRun::Nothing,
+        ];
 
         pub fn key(self) -> &'static str {
             match self {
@@ -635,6 +643,7 @@ pub mod run_opts {
                 OnRun::Toggle => "toggle",
                 OnRun::Close => "close",
                 OnRun::Keys => "keys",
+                OnRun::Nothing => "nothing",
             }
         }
 
@@ -643,6 +652,7 @@ pub mod run_opts {
                 "toggle" | "activate" => OnRun::Toggle,
                 "close" | "kill" => OnRun::Close,
                 "keys" | "send" => OnRun::Keys,
+                "nothing" | "none" | "skip" => OnRun::Nothing,
                 _ => OnRun::Again,
             }
         }
@@ -653,6 +663,7 @@ pub mod run_opts {
                 OnRun::Toggle => "激活 / 最小化窗口",
                 OnRun::Close => "关掉它",
                 OnRun::Keys => "激活后发送按键",
+                OnRun::Nothing => "不进行任何操作",
             })
         }
     }

@@ -172,9 +172,18 @@ pub fn lookup(name: &str, limit: usize) -> Vec<Hit> {
         attempts.push(stem.clone());
     }
 
+    // 排除规则是**直接写 Everything 的参数**：一行一条，拼在查询串后面。
+    // 比如 `!C://Windows*` / `!?:\$RECYCLE.BIN*`，交给 Everything 自己解析
+    // （以前是我们拿 `contains` 比对路径，通配符根本不生效）
+    let exclude = exclude_expression();
     let mut found: Vec<Hit> = Vec::new();
     for attempt in &attempts {
-        let hits = query(attempt, limit.max(60));
+        let full = if exclude.is_empty() {
+            attempt.clone()
+        } else {
+            format!("{attempt} {exclude}")
+        };
+        let hits = query(&full, limit.max(60));
         prog_log(&format!("lookup({name:?}) 试 {attempt:?} -> {} 条", hits.len()));
         if !hits.is_empty() {
             found = hits;
@@ -201,6 +210,20 @@ pub fn lookup(name: &str, limit: usize) -> Vec<Hit> {
     found
 }
 
+/// 排除规则的行 → 一条 Everything 查询表达式（空行丢掉，用空格连起来）。
+pub fn exclude_expression() -> String {
+    crate::settings::read(|settings| {
+        settings
+            .programs
+            .exclude
+            .lines()
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
 /// 按词模糊搜（文件名里包含这个词的都算）。
 ///
 /// 目前菜单用不到（「运行程序」只填裸文件名，走 `lookup` 就够），
@@ -214,13 +237,21 @@ pub fn search(keyword: &str, limit: usize) -> Vec<Hit> {
     }
     // 注意**不能加 `file:`**：那是「只搜文件」，文件夹永远搜不到（用户报的
     // 「搜索结果里没有文件夹」）。裸关键词 = 文件和文件夹都算。
-    let hits = query(&format!("{Q}{keyword}{Q}"), limit);
+    let exclude = exclude_expression();
+    let with_exclude = |base: String| {
+        if exclude.is_empty() {
+            base
+        } else {
+            format!("{base} {exclude}")
+        }
+    };
+    let hits = query(&with_exclude(format!("{Q}{keyword}{Q}")), limit);
     if !hits.is_empty() {
         return hits;
     }
     // 带扩展名查不到就退回主名（同 `lookup` 的理由）
     if let Some(stem) = keyword.split('.').next().filter(|stem| !stem.is_empty()) {
-        let hits = query(&format!("{Q}{stem}.*{Q}"), limit);
+        let hits = query(&with_exclude(format!("{Q}{stem}.*{Q}")), limit);
         if !hits.is_empty() {
             return hits;
         }

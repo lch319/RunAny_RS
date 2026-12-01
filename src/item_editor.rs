@@ -254,6 +254,10 @@ pub struct ItemEditor {
     id: String,
     /// 第几条动作在改「运行选项」（None = 面板没开）
     run_panel: Option<RunPanel>,
+    /// 「运行选项」面板被拖到的偏移（相对居中位置）
+    run_panel_offset: (f32, f32),
+    /// 正在拖面板：`(按下时光标 x, y, 按下时的偏移 x, y)`
+    run_panel_drag: Option<(f32, f32, f32, f32)>,
     chrome: Chrome,
     label: Entity<TextInput>,
     badge: Entity<TextInput>,
@@ -538,6 +542,8 @@ impl ItemEditor {
             }),
             id,
             run_panel: None,
+            run_panel_offset: (0.0, 0.0),
+            run_panel_drag: None,
             chrome: Chrome::new(hwnd),
             label: label_input,
             badge: badge_input,
@@ -1613,6 +1619,31 @@ impl ItemEditor {
     }
 
     /// 「运行选项」面板（浮在整个编辑窗口上面）。
+    /// 「运行选项」面板的确定：把参数写回当前动作并关闭面板。
+    fn submit_run_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.run_panel.take() else {
+            return;
+        };
+        let mut options = panel.options;
+        options.args = panel.args.read(cx).text();
+        options.workdir = Some(panel.workdir.read(cx).text())
+            .map(|dir| dir.trim().to_string())
+            .filter(|dir| !dir.is_empty());
+        options.on_run_keys = panel.keys.read(cx).text();
+        let index = panel.index;
+        self.apply_field(
+            move |item| {
+                if let Some(step) = item.actions.get_mut(index) {
+                    options.write(&mut step.params);
+                }
+            },
+            cx,
+        );
+        self.run_panel_drag = None;
+        window.refresh();
+        cx.notify();
+    }
+
     fn run_panel_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.run_panel.as_ref()?;
         let program = self
@@ -1734,6 +1765,8 @@ impl ItemEditor {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .ml(px(self.run_panel_offset.0))
+            .mt(px(self.run_panel_offset.1))
             .w(px(520.))
             .max_h(px(520.))
             .p(px(14.))
@@ -1750,9 +1783,20 @@ impl ItemEditor {
             )
             .child(
                 div()
+                    .id("run-title")
                     .flex()
                     .items_center()
                     .gap(px(6.))
+                    // 按住标题条可以拖这个面板（它是个浮层，不是独立窗口）
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            let (x, y) = (f32::from(window.mouse_position().x), f32::from(window.mouse_position().y));
+                            this.run_panel_drag =
+                                Some((x, y, this.run_panel_offset.0, this.run_panel_offset.1));
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1857,26 +1901,7 @@ impl ItemEditor {
         }
 
         let submit = cx.listener(|this, _: &ClickEvent, window, cx| {
-            let Some(panel) = this.run_panel.take() else {
-                return;
-            };
-            let mut options = panel.options;
-            options.args = panel.args.read(cx).text();
-            options.workdir = Some(panel.workdir.read(cx).text())
-                .map(|dir| dir.trim().to_string())
-                .filter(|dir| !dir.is_empty());
-            options.on_run_keys = panel.keys.read(cx).text();
-            let index = panel.index;
-            this.apply_field(
-                move |item| {
-                    if let Some(step) = item.actions.get_mut(index) {
-                        options.write(&mut step.params);
-                    }
-                },
-                cx,
-            );
-            window.refresh();
-            cx.notify();
+            this.submit_run_panel(window, cx);
         });
 
         card = card.child(
@@ -1908,15 +1933,36 @@ impl ItemEditor {
                         }),
                     ))
                 })
-                .child(ghost_button(
-                    crate::i18n::t("取消"),
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.run_panel = None;
-                        window.refresh();
-                        cx.notify();
-                    }),
-                ))
-                .child(primary_button(crate::i18n::t("确定"), submit)),
+                .child(
+                    div()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                this.run_panel = None;
+                                this.run_panel_drag = None;
+                                window.refresh();
+                                cx.notify();
+                            }),
+                        )
+                        .child(ghost_button(
+                            crate::i18n::t("取消"),
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.run_panel = None;
+                                window.refresh();
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                this.submit_run_panel(window, cx);
+                            }),
+                        )
+                        .child(primary_button(crate::i18n::t("确定"), submit)),
+                ),
         );
 
         Some(
@@ -1928,6 +1974,25 @@ impl ItemEditor {
                 .occlude()
                 .flex()
                 .items_center()
+                .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, window, cx| {
+                    let Some((sx, sy, ox, oy)) = this.run_panel_drag else {
+                        return;
+                    };
+                    let now = window.mouse_position();
+                    this.run_panel_offset = (
+                        ox + f32::from(now.x) - sx,
+                        oy + f32::from(now.y) - sy,
+                    );
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &gpui::MouseUpEvent, _window, cx| {
+                        if this.run_panel_drag.take().is_some() {
+                            cx.notify();
+                        }
+                    }),
+                )
                 .justify_center()
                 .bg(gpui::rgba(0x000000aa))
                 .on_mouse_down(

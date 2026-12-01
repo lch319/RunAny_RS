@@ -103,14 +103,10 @@ fn prefer() -> crate::settings::PreferProgram {
     crate::settings::read(|settings| settings.programs.prefer)
 }
 
-fn excluded(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    crate::settings::read(|settings| {
-        settings.programs.exclude.lines().any(|line| {
-            let pattern = line.trim().to_ascii_lowercase();
-            !pattern.is_empty() && lower.contains(&pattern)
-        })
-    })
+/// 排除规则现在**直接交给 Everything**（`!C://Windows*` 这种参数语法），
+/// 这里只留个恒 false 的壳：以前是按子串比路径，通配符不生效，白名单也误伤。
+fn excluded(_text: &str) -> bool {
+    false
 }
 
 /// 一个名字可能有几种写法：`code` 要能查到 `code.exe`。

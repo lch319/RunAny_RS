@@ -653,11 +653,43 @@ impl RuleEditor {
 
         let example = crate::autorule::current_example(&cond.var);
         if !example.is_empty() {
+            // 「当前值」旁边给个复制按钮：填条件时经常要把这台机器的值抄出来
+            let copy_text = example.clone();
             block = block.child(
                 div()
-                    .text_size(px(9.5))
-                    .text_color(theme::ui_text_tertiary())
-                    .child(example),
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(9.5))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(example),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("rule-copy-{index}")))
+                            .flex_none()
+                            .w(px(16.))
+                            .h(px(14.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .text_size(px(9.))
+                            .text_color(theme::ui_text_tertiary())
+                            .hover(|style| style.bg(theme::surface_hover()))
+                            .child("⧉")
+                            .on_click(cx.listener(move |_this, _: &gpui::ClickEvent, _window, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy_text.clone(),
+                                ));
+                            })),
+                    ),
             );
         }
         block.into_any_element()

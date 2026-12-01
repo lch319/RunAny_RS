@@ -196,6 +196,10 @@ pub fn execute(
                         }
                         return Ok(());
                     }
+                    OnRun::Nothing => {
+                        // 已经在跑：什么都不做（不新开一个，也不去动它）
+                        return Ok(());
+                    }
                     OnRun::Keys => {
                         let Some(hwnd) = windows.first() else {
                             return Err(if crate::i18n::is_english() {
