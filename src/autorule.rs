@@ -429,9 +429,20 @@ pub fn evaluate(rule: &settings::AutoRule) -> bool {
         return false;
     }
     if rule.any {
-        rule.conditions
-            .iter()
-            .any(|cond| condition_holds(&cond.var, &cond.op, &cond.value))
+        // 「任一满足」+ 个别条件标了「必须满足」：
+        //   (所有必须的) && (其余里至少一条)
+        // 全都没标必须时，就退化成纯「任一条成立」。
+        let holds = |cond: &settings::AutoCondition| condition_holds(&cond.var, &cond.op, &cond.value);
+        if !rule.conditions.iter().filter(|c| c.required).all(holds) {
+            return false;
+        }
+        let optional: Vec<&settings::AutoCondition> =
+            rule.conditions.iter().filter(|c| !c.required).collect();
+        if optional.is_empty() {
+            // 全是「必须」：那就等于「全部满足」
+            return true;
+        }
+        optional.into_iter().any(holds)
     } else {
         rule.conditions
             .iter()
@@ -679,6 +690,7 @@ pub fn text_to_rules(text: &str) -> Vec<settings::AutoRule> {
             "eq".to_string()
         };
         current.conditions.push(settings::AutoCondition {
+            required: false,
             var: var.to_string(),
             op,
             value,

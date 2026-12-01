@@ -123,6 +123,21 @@ impl AssetSource for Assets {
     }
 }
 
+/// 启动计时：`GPUI_MENU_DEBUG_STARTUP=1` 时打印每一段花了多久。
+fn boot_mark(label: &str) {
+    use std::sync::OnceLock;
+    static BOOT: OnceLock<std::time::Instant> = OnceLock::new();
+    static ON: OnceLock<bool> = OnceLock::new();
+    let boot = BOOT.get_or_init(std::time::Instant::now);
+    let on = *ON.get_or_init(|| std::env::var_os("GPUI_MENU_DEBUG_STARTUP").is_some());
+    if on {
+        eprintln!(
+            "[startup] {:>7.1} ms  {label}",
+            boot.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
 fn main() {
     // 单实例：再开一次 exe = **重启**（把老的关掉再接管）。
     // 不做这个的话托盘里会挂两个图标、热键互相抢，用户以为「没生效」。
@@ -135,13 +150,17 @@ fn main() {
         }
     }
 
+    boot_mark("进程入口");
+
     Application::new().with_assets(Assets).run(|cx: &mut App| {
+        boot_mark("app 起来了");
         // 主窗口要显示的「最近执行」
         let state = cx.new(|_| host::AppState::default());
         cx.set_global(host::AppStateHandle(state.clone()));
 
         // 设置要在菜单之前装好：窗口池预热时就要按菜单项算层数
         settings::install(cx);
+        boot_mark("设置解析完");
 
         // 「运行程序只填文件名」怎么变成完整路径：**全交给 Everything**。
         //
@@ -151,6 +170,7 @@ fn main() {
         // Everything 本来就在读 NTFS 的 MFT + USN 日志给整台机器建索引，
         // 我们只是借结果，自己这边零开销（见 `progindex` / `everything` 模块）。
         progindex::start();
+        boot_mark("progindex 启动");
 
         // 菜单图标的磁盘缓存（`Icon/`）：启动后在后台把当前这套菜单里
         // 「运行程序」的图标都抠一遍存成 png。
@@ -176,10 +196,13 @@ fn main() {
 
         // 清掉老版本留下的全盘索引缓存（可能几十 MB），不再使用
         everything::cleanup_legacy_index();
+        boot_mark("清理老索引缓存");
 
         // Everything 没在运行时随本程序一起启动（设置里勾了才动）。
         // 放在启动这一段做：等第一次查文件名时它已经在建索引了。
-        if everything::autostart_if_needed() {
+        let spawned = everything::autostart_if_needed();
+        boot_mark("Everything 拉起判断");
+        if spawned {
             println!("[everything] 已随本程序启动 Everything");
         }
 
@@ -245,15 +268,20 @@ fn main() {
 
         // 输入框右键菜单的状态（设置窗口和编辑窗口的根层都会观察它）
         text_menu::install(cx);
+        boot_mark("install: text_menu");
         // 「键盘」面板：点着键往快捷键 / 发送按键里填，Win 键和左右修饰键都认
         keypad::install(cx);
+        boot_mark("install: keypad");
         // 「生效条件」窗口（AHK 的 #If）：这条快捷键只在哪些窗口里生效
         when_ui::install(cx);
+        boot_mark("install: when_ui");
         // 「一键直达」的规则窗口：类型下拉、多行表达式、直接新建直达项
         magic_ui::install(cx);
+        boot_mark("install: magic_ui");
 
         // 设置窗口里那些输入框的按键（gpui 的自带示例也是这么绑的）
         bind_text_input_keys(cx);
+        boot_mark("bind_text_input_keys");
 
         // 「没点确定就关窗 = 不保存」的兜底。
         //
@@ -275,7 +303,9 @@ fn main() {
         std::mem::forget(sub);
 
         // 预热弹出菜单的窗口池（后台逐帧建，避免启动卡顿）
+        boot_mark("订阅 on_window_closed 之前");
         popup::init(cx);
+        boot_mark("popup 窗口池预热开始");
         // 悬停提示的窗口也提前建好（藏起来），第一次悬停才不用等建窗口
         tooltip::install(cx);
 
@@ -314,6 +344,7 @@ fn main() {
 
         // 托盘图标：左键弹菜单、右键弹托盘菜单
         tray::install(cx);
+        boot_mark("托盘图标装上");
 
         if show_main {
             cx.activate(true);
@@ -602,6 +633,7 @@ fn main() {
         // 全局快捷键：主菜单那一键 + 每个条目自己的触发键
         // （设完在「设置 → 热键」里改，改完当场重新注册）
         hotkey::install(cx);
+        boot_mark("全局快捷键就绪");
 
         // 热字符串：在别的程序里敲一串字就执行菜单项（AHK 的 hotstring）。
         // 钩子只在真的配了短语时才装 —— 一条都没配就零开销。

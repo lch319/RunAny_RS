@@ -573,6 +573,19 @@ pub fn example() -> MenuState {
     MenuState::new(sample_menu(true))
 }
 
+/// 启动时用的**占位**树：只有一条什么都不做的项。
+///
+/// `example()` 会走 `settings::menu_items_for()` 把整棵菜单建出来 —— 菜单项多的
+/// 用户要 3 秒出头，而那几秒主线程是卡住的（托盘图标、全局热键都排在后面，
+/// 表现就是「启动后好几秒托盘才出现、按快捷键没反应」）。
+/// 真正的树在 `popup::open_with` 里会无条件 `rebuild_with` 重建，占位只是为了
+/// 满足「状态里得有个非空树」这个前提。
+pub fn placeholder() -> MenuState {
+    MenuState::new(vec![MenuEntry::Item(
+        MenuItem::new("__placeholder__", "…").note("启动占位"),
+    )])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

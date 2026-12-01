@@ -230,7 +230,12 @@ pub fn set_pinned(pinned: bool, cx: &mut App) {
 
 /// 启动时调用一次：建好状态实体，并把窗口池预热起来。
 pub fn init(cx: &mut App) {
-    let state = cx.new(|_| crate::state::example());
+    // **不要**在这里摆一份示例菜单：`state::example()` 会走
+    // `settings::menu_items_for()` 把整棵树都建出来（菜单项多的用户要 3 秒多，
+    // 期间主线程卡死 —— 托盘图标和全局热键都排在它后面，表现就是
+    // 「启动后好几秒托盘才出现、按快捷键没反应」）。
+    // 真正的树在 `open_with` 里由 `rebuild_with` / `replace` 现建，这里留空即可。
+    let state = cx.new(|_| crate::state::placeholder());
     // 搜索框：一个真正的输入框实体。打字（含中文输入法）由它接，
     // 它一变就把词写进 `MenuState::query` 重新筛菜单。
     let search = cx.new(|cx| {

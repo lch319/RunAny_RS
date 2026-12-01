@@ -692,7 +692,7 @@ fn regex_check(pattern: &str) -> Result<(), String> {
 }
 
 impl Render for RuleUi {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let maximized = self.chrome.maximized();
         let header = self.header(maximized, cx);
 
@@ -878,6 +878,7 @@ impl Render for RuleUi {
             );
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -893,5 +894,6 @@ impl Render for RuleUi {
             .child(header)
             .child(body)
             .child(footer)
+            .children(crate::text_menu::layer(window, cx))
     }
 }

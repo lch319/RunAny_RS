@@ -1818,9 +1818,9 @@ fn default_true() -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PreferProgram {
     /// 修改时间最新
-    #[default]
     Newest,
-    /// 路径里认出来的版本号最高（认不出就比修改时间）
+    /// 版本号最高（读文件的版本资源；版本相同或都读不到就比修改时间）
+    #[default]
     Version,
     /// 路径最短（通常就是最外层那个）
     Shortest,
@@ -3803,6 +3803,10 @@ pub struct AutoCondition {
     /// 变量键（见 `crate::autorule::VARIABLES`）
     #[serde(default)]
     pub var: String,
+    /// 「必须满足」：在「任一满足」模式下，这一条不参与「或」，而是**必须成立**
+    /// （相当于 `(必须1 && 必须2) && (其它任意一条)`）
+    #[serde(default)]
+    pub required: bool,
     /// 比较方式键（见 `crate::autorule::OPS`）
     #[serde(default)]
     pub op: String,

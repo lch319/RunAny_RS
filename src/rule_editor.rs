@@ -401,6 +401,7 @@ impl Render for RuleEditor {
             crate::i18n::t("增加条件"),
             cx.listener(|this, _: &gpui::ClickEvent, _window, cx| {
                 this.draft.conditions.push(AutoCondition {
+                    required: false,
                     var: "wifi".to_string(),
                     op: "eq".to_string(),
                     value: String::new(),
@@ -585,6 +586,7 @@ impl Render for RuleEditor {
             ));
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -601,6 +603,8 @@ impl Render for RuleEditor {
                     .child(right),
             )
             .child(footer)
+            // 输入框的右键菜单（剪切 / 复制 / 粘贴 / 全选）画在这一层
+            .children(crate::text_menu::layer(window, cx))
             .into_any_element()
     }
 }
@@ -762,6 +766,51 @@ impl RuleEditor {
             }),
         ));
 
+        // 「任一满足」模式下，每条可以标「必须满足」：
+        // 必须的都成立，且其余至少一条成立，规则才命中
+        if self.draft.any {
+            let required = cond.required;
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("rule-required-{index}")))
+                    .flex_none()
+                    .h(px(20.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(9.5))
+                    .bg(if required {
+                        theme::accent_soft()
+                    } else {
+                        theme::surface()
+                    })
+                    .border_1()
+                    .border_color(if required {
+                        theme::accent()
+                    } else {
+                        theme::border()
+                    })
+                    .text_color(if required {
+                        theme::text_primary()
+                    } else {
+                        theme::ui_text_tertiary()
+                    })
+                    .child(if required {
+                        crate::i18n::t("必须")
+                    } else {
+                        crate::i18n::t("任一")
+                    })
+                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
+                        if let Some(cond) = this.draft.conditions.get_mut(index) {
+                            cond.required = !cond.required;
+                        }
+                        this.dirty = true;
+                        cx.notify();
+                    })),
+            );
+        }
         let value_block = self.value_block(index, &cond, cx);
         row = row.child(div().flex_1());
         row = row.child(

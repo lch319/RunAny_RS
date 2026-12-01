@@ -840,9 +840,26 @@ impl Render for TextInput {
             cx.on_blur(&handle, window, |this, window, cx| this.on_blur(window, cx))
                 .detach();
         }
+        // 右键：剪切 / 复制 / 粘贴 / 全选。
+        //
+        // 挂在这里而不是每个调用方自己接：设置页、编辑窗口、自动规则窗口里的输入框
+        // 几十个，逐个 `.on_mouse_down(Right, …)` 一定会漏（用户报的就是自动规则窗口没菜单）。
         div()
             .flex()
             .size_full()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    let entity = cx.entity();
+                    crate::text_menu::open(
+                        crate::text_menu::Target::Input(entity),
+                        window,
+                        event.position,
+                        cx,
+                    );
+                    this.focus_handle.focus(window);
+                }),
+            )
             // 长文本（比如图标的绝对路径）必须裁在框里，不然字形会画到框外面，
             // 把右边挨着的按钮整个盖掉
             .overflow_hidden()
