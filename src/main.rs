@@ -319,6 +319,26 @@ fn main() {
             cx.activate(true);
         }
 
+        // 调试用：`GPUI_MENU_DEBUG_PROG=Everything` 打印同名候选的版本与排序结果
+        if let Ok(name) = std::env::var("GPUI_MENU_DEBUG_PROG") {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(900))
+                    .await;
+                let _ = cx.update(|_app| {
+                    let probe = crate::progindex::probe(&name);
+                    eprintln!("[prog] 解析 {name} -> {:?}", probe.resolved);
+                    for cand in &probe.candidates {
+                        eprintln!(
+                            "[prog]   v={:>14} mtime={:>10} {}",
+                            cand.version, cand.mtime, cand.path
+                        );
+                    }
+                });
+            })
+            .detach();
+        }
+
         // 调试用：`GPUI_MENU_DEBUG_SHELLMENU_PATH=<路径>` 直接弹系统右键菜单
         if let Ok(path) = std::env::var("GPUI_MENU_DEBUG_SHELLMENU_PATH") {
             cx.spawn(async move |cx| {

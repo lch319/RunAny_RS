@@ -285,7 +285,14 @@ pub fn peek(name: &str) -> Option<Probe> {
 /// 菜单项一多就是「每帧几百次 IPC」，设置页会直接卡死。界面走这个缓存，
 /// 首次算的时候放在后台线程（见 `settings_ui::file_names_page`）。
 pub fn probe(name: &str) -> Probe {
-    let key = normalize(name);
+    // 缓存键把「排序偏好 + 排除规则」也算进去：用户改了「按版本号」之后，
+    // 旧缓存里还是按修改时间选的那个文件，界面就一直显示旧结果
+    let key = format!(
+        "{:?}|{}|{}",
+        crate::settings::read(|settings| settings.programs.prefer),
+        crate::everything::exclude_expression(),
+        normalize(name)
+    );
     if let Some(hit) = probes().lock().ok().and_then(|m| m.get(&key).cloned()) {
         return hit;
     }

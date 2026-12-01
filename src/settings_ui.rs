@@ -7334,6 +7334,8 @@ impl SettingsView {
                     })
                     .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
                         settings::update(cx, |settings| settings.programs.prefer = option);
+                        // 改了排序偏好：缓存里的「解析到哪」全部作废
+                        crate::progindex::clear_probes();
                         window.refresh();
                         cx.notify();
                     }))
