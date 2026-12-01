@@ -423,31 +423,44 @@ pub fn check(rule: &settings::AutoRule) -> Vec<(String, String, String, String, 
         .collect()
 }
 
+/// 条件组合的纯逻辑部分（拆出来方便单测）。
+///
+/// - 「全部满足」：所有条件都要成立；
+/// - 「任一满足」：标了「必须」的条件都要成立，其余**至少一条**成立；
+///   一条「必须」都没有时，就是纯「任一条成立」。
+pub fn combine(any: bool, pairs: &[(bool, bool)]) -> bool {
+    if pairs.is_empty() {
+        return false;
+    }
+    if !any {
+        return pairs.iter().all(|(_, holds)| *holds);
+    }
+    if !pairs.iter().filter(|(required, _)| *required).all(|(_, holds)| *holds) {
+        return false;
+    }
+    let optional: Vec<bool> = pairs
+        .iter()
+        .filter(|(required, _)| !*required)
+        .map(|(_, holds)| *holds)
+        .collect();
+    if optional.is_empty() {
+        // 全是「必须」：等价于「全部满足」
+        return true;
+    }
+    optional.into_iter().any(|holds| holds)
+}
+
 /// 一条规则的条件是否成立。
 pub fn evaluate(rule: &settings::AutoRule) -> bool {
     if rule.conditions.is_empty() {
         return false;
     }
-    if rule.any {
-        // 「任一满足」+ 个别条件标了「必须满足」：
-        //   (所有必须的) && (其余里至少一条)
-        // 全都没标必须时，就退化成纯「任一条成立」。
-        let holds = |cond: &settings::AutoCondition| condition_holds(&cond.var, &cond.op, &cond.value);
-        if !rule.conditions.iter().filter(|c| c.required).all(holds) {
-            return false;
-        }
-        let optional: Vec<&settings::AutoCondition> =
-            rule.conditions.iter().filter(|c| !c.required).collect();
-        if optional.is_empty() {
-            // 全是「必须」：那就等于「全部满足」
-            return true;
-        }
-        optional.into_iter().any(holds)
-    } else {
-        rule.conditions
-            .iter()
-            .all(|cond| condition_holds(&cond.var, &cond.op, &cond.value))
-    }
+    let pairs: Vec<(bool, bool)> = rule
+        .conditions
+        .iter()
+        .map(|cond| (cond.required, condition_holds(&cond.var, &cond.op, &cond.value)))
+        .collect();
+    combine(rule.any, &pairs)
 }
 
 /// 启动时调：每条规则按「轮次 × 间隔」自己跑，命中就执行菜单项。
@@ -703,6 +716,30 @@ pub fn text_to_rules(text: &str) -> Vec<settings::AutoRule> {
 
 #[cfg(test)]
 mod tests {
+    use super::combine;
+
+    /// 「任一满足」+「必须满足」的组合语义。
+    #[test]
+    fn required_conditions_must_hold_in_any_mode() {
+        // (required, holds)
+        // 必须的不成立 → 整体不成立（哪怕其它条成立）
+        assert!(!combine(true, &[(true, false), (false, true)]));
+        // 必须的成立，其余一条成立 → 成立
+        assert!(combine(true, &[(true, true), (false, true)]));
+        // 必须的成立，其余都不成立 → 不成立
+        assert!(!combine(true, &[(true, true), (false, false)]));
+        // 全标必须：等价「全部满足」
+        assert!(combine(true, &[(true, true), (true, true)]));
+        assert!(!combine(true, &[(true, true), (true, false)]));
+        // 一条必须都没有：纯「任一条」
+        assert!(combine(true, &[(false, false), (false, true)]));
+        assert!(!combine(true, &[(false, false), (false, false)]));
+        // 「全部满足」模式不看 required
+        assert!(combine(false, &[(false, true), (false, true)]));
+        assert!(!combine(false, &[(true, true), (false, false)]));
+        assert!(!combine(true, &[]));
+    }
+
     use super::*;
 
     #[test]

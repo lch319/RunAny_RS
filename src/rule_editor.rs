@@ -419,13 +419,9 @@ impl Render for RuleEditor {
             crate::i18n::t("测试条件"),
             cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
                 let rows = crate::autorule::check(&this.draft);
-                let ok = if this.draft.conditions.is_empty() {
-                    false
-                } else if this.draft.any {
-                    rows.iter().any(|row| row.4)
-                } else {
-                    rows.iter().all(|row| row.4)
-                };
+                // 用**和真正执行时同一套**判定：以前这里自己写了一遍 any/all，
+                // 「必须满足」被漏掉 —— 标了必须的条件不成立，测试结果还是「满足」。
+                let ok = crate::autorule::evaluate(&this.draft);
                 this.test = Some((ok, rows));
                 window.refresh();
                 cx.notify();
@@ -470,7 +466,13 @@ impl Render for RuleEditor {
                         .child(crate::i18n::t("一条条件都没有")),
                 );
             }
-            for (var, op, value, actual, passed) in rows {
+            let required_flags: Vec<bool> = self
+                .draft
+                .conditions
+                .iter()
+                .map(|cond| cond.required)
+                .collect();
+            for (index, (var, op, value, actual, passed)) in rows.into_iter().enumerate() {
                 box_ = box_.child(
                     div()
                         .flex()
@@ -483,9 +485,14 @@ impl Render for RuleEditor {
                             theme::danger()
                         })
                         .child(format!(
-                            "{} {} {var} {} {value}（实际：{actual}）",
+                            "{} {}{var} {} {value}（实际：{actual}）",
                             if passed { "✓" } else { "✗" },
-                            "",
+                            // 标了「必须」的条件在明细里也标出来，别让人以为是「任一」
+                            if required_flags.get(index).copied().unwrap_or(false) {
+                                "[必须] "
+                            } else {
+                                ""
+                            },
                             op
                         )),
                 );
