@@ -141,10 +141,11 @@ pub fn candidates(name: &str) -> Vec<Candidate> {
             if list.iter().any(|known: &Candidate| known.path == hit.path) {
                 continue;
             }
+            let version = version_text(&hit.path);
             list.push(Candidate {
                 path: hit.path,
                 mtime: hit.mtime,
-                version: String::new(),
+                version,
             });
         }
     }
@@ -161,6 +162,42 @@ pub fn candidates(name: &str) -> Vec<Candidate> {
     });
     list.sort_by(|a, b| compare(a, b, prefer()));
     list
+}
+
+/// 文件真实版本号（缓存住，排序时会问很多次）。
+fn real_version(path: &str) -> u64 {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
+    }
+    if let Some(hit) = CACHE.with(|cache| cache.borrow().get(path).copied()) {
+        return hit;
+    }
+    let value = crate::win32::file_version(path).unwrap_or(0);
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() > 4000 {
+            cache.clear();
+        }
+        cache.insert(path.to_string(), value);
+    });
+    value
+}
+
+/// 版本号 → `1.2.3.4` 这种给人看的样子。
+pub fn version_text(path: &str) -> String {
+    let raw = real_version(path);
+    if raw == 0 {
+        return String::new();
+    }
+    format!(
+        "{}.{}.{}.{}",
+        (raw >> 48) & 0xFFFF,
+        (raw >> 32) & 0xFFFF,
+        (raw >> 16) & 0xFFFF,
+        raw & 0xFFFF
+    )
 }
 
 fn version_key(version: &str) -> Vec<u32> {
@@ -199,6 +236,13 @@ fn compare(
     let primary = match prefer {
         PreferProgram::Newest => b.mtime.cmp(&a.mtime),
         PreferProgram::Version => {
+            // 以前比的是**路径里猜出来的**版本串（`version` 一直是空的），所以这个选项
+            // 等于没效果。现在读文件自己的版本资源（和 AHK FileGetVersion 同源）：
+            // 版本高的在前；版本相同（或都读不到）再比修改时间新。
+            let (version_a, version_b) = (real_version(&a.path), real_version(&b.path));
+            if version_a != version_b {
+                return version_b.cmp(&version_a);
+            }
             let (key_a, key_b) = (version_key(&a.version), version_key(&b.version));
             key_b.cmp(&key_a).then(b.mtime.cmp(&a.mtime))
         }
@@ -400,6 +444,25 @@ pub fn resolve_command(command: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// 真实版本号读得出来。用 explorer.exe 试：它一定带版本资源
+    /// （我们自己编出来的 exe 没嵌版本资源，不能用它当样本）。
+    #[test]
+    fn file_version_of_explorer_is_readable() {
+        let path = r"C://Windows//explorer.exe";
+        if !std::path::Path::new(path).exists() {
+            return;
+        }
+        let version = crate::win32::file_version(path).expect("explorer.exe 应该能读出 VS_FIXEDFILEINFO");
+        let text = format!(
+            "{}.{}.{}.{}",
+            (version >> 48) & 0xFFFF,
+            (version >> 32) & 0xFFFF,
+            (version >> 16) & 0xFFFF,
+            version & 0xFFFF
+        );
+        assert!(version > 0, "版本号应该大于 0，实际 {text}");
+    }
+
     use super::*;
 
     #[test]

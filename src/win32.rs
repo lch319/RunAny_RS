@@ -3337,6 +3337,75 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     }
 
     /// 第 `index`（从 1 开始）块屏的工作区：`(x, y, w, h)`。
+    /// 读文件的**真实版本号**（PE 的 VS_FIXEDFILEINFO，和 AHK 的 `FileGetVersion` 同源）。
+    ///
+    /// 返回 `(major << 48) | (minor << 32) | (build << 16) | (revision)`，
+    /// 直接按 u64 比大小就是「谁的版本新」。
+    pub fn file_version(path: &str) -> Option<u64> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+        };
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct FixedFileInfo {
+            signature: u32,
+            struct_version: u32,
+            file_version_ms: u32,
+            file_version_ls: u32,
+            product_version_ms: u32,
+            product_version_ls: u32,
+            file_flags_mask: u32,
+            file_flags: u32,
+            file_os: u32,
+            file_type: u32,
+            file_subtype: u32,
+            file_date_ms: u32,
+            file_date_ls: u32,
+        }
+
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let size = GetFileVersionInfoSizeW(wide.as_ptr(), std::ptr::null_mut());
+            if size == 0 {
+                return None;
+            }
+            let mut buffer = vec![0u8; size as usize];
+            if GetFileVersionInfoW(
+                wide.as_ptr(),
+                0,
+                size,
+                buffer.as_mut_ptr() as *mut _,
+            ) == 0
+            {
+                return None;
+            }
+            let mut block: *mut std::ffi::c_void = std::ptr::null_mut();
+            let mut len: u32 = 0;
+            let sub: Vec<u16> = "\\\u{0}".encode_utf16().collect();
+            if VerQueryValueW(
+                buffer.as_ptr() as *const _,
+                sub.as_ptr(),
+                &mut block,
+                &mut len,
+            ) == 0
+                || block.is_null()
+                || (len as usize) < std::mem::size_of::<FixedFileInfo>()
+            {
+                return None;
+            }
+            let info = &*(block as *const FixedFileInfo);
+            // 0xFEEF04BD 是固定签名，对不上说明拿到的不是这段结构
+            if info.signature != 0xFEEF_04BD {
+                return None;
+            }
+            Some(
+                ((info.file_version_ms as u64) << 32)
+                    | ((info.file_version_ls as u64) & 0xFFFF_FFFF),
+            )
+        }
+    }
+
     /// 把输入法的「组字窗 + 候选窗」钉到窗口里的某个点（物理像素的窗口坐标）。
     ///
     /// gpui 在 `WM_IME_STARTCOMPOSITION` 时会自己算一次位置，但它是按
@@ -4431,7 +4500,7 @@ pub use imp::{
     watch_foreground, window_process_id,
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
-    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, kill_process, find_window,
+    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
