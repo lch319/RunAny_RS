@@ -271,12 +271,21 @@ fn probes() -> &'static Mutex<HashMap<String, Probe>> {
     PROBES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 缓存键：**只有名字**。
+///
+/// 之前我把「排序偏好 + 排除规则」也拼进键里，结果 `peek()` 用的还是旧键，
+/// 界面永远命中不了缓存 —— 整页停在「计算中…」。
+/// 现在键保持简单，改设置时由调用方 `clear_probes()`（见设置页的偏好/排除规则）。
+fn cache_key(name: &str) -> String {
+    normalize(name)
+}
+
 /// 缓存里有没有算过（`None` = 还没算，界面显示「计算中」）。
 pub fn peek(name: &str) -> Option<Probe> {
     probes()
         .lock()
         .ok()
-        .and_then(|map| map.get(&normalize(name)).cloned())
+        .and_then(|map| map.get(&cache_key(name)).cloned())
 }
 
 /// 算一次并存进缓存（口径和 [`resolve`] 一样）。
@@ -285,14 +294,7 @@ pub fn peek(name: &str) -> Option<Probe> {
 /// 菜单项一多就是「每帧几百次 IPC」，设置页会直接卡死。界面走这个缓存，
 /// 首次算的时候放在后台线程（见 `settings_ui::file_names_page`）。
 pub fn probe(name: &str) -> Probe {
-    // 缓存键把「排序偏好 + 排除规则」也算进去：用户改了「按版本号」之后，
-    // 旧缓存里还是按修改时间选的那个文件，界面就一直显示旧结果
-    let key = format!(
-        "{:?}|{}|{}",
-        crate::settings::read(|settings| settings.programs.prefer),
-        crate::everything::exclude_expression(),
-        normalize(name)
-    );
+    let key = cache_key(name);
     if let Some(hit) = probes().lock().ok().and_then(|m| m.get(&key).cloned()) {
         return hit;
     }
@@ -451,6 +453,20 @@ pub fn resolve_command(command: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// `probe()` 存进去的，`peek()` 必须能读出来。
+    ///
+    /// 这两边以前用了不同的缓存键（一个带排序偏好、一个只带名字），
+    /// 结果界面永远命中不了缓存，整页停在「计算中…」。
+    #[test]
+    fn probe_and_peek_share_the_same_cache_key() {
+        let name = "__runany_cache_probe_test__.exe";
+        clear_probes();
+        assert!(peek(name).is_none(), "清空之后不该有缓存");
+        let _ = probe(name);
+        assert!(peek(name).is_some(), "probe() 之后 peek() 必须命中");
+        clear_probes();
+    }
+
     /// 真实版本号读得出来。用 explorer.exe 试：它一定带版本资源
     /// （我们自己编出来的 exe 没嵌版本资源，不能用它当样本）。
     #[test]

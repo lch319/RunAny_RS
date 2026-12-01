@@ -982,6 +982,8 @@ impl SettingsView {
             cx.observe(&prog_query, |_this, _input, cx| cx.notify()),            cx.observe(&prog_exclude, |this, _input, cx| {
                 let text = this.prog_exclude_text(cx);
                 settings::update(cx, |settings| settings.programs.exclude = text);
+                // 排除规则变了：「解析到哪」的缓存全部作废
+                crate::progindex::clear_probes();
                 cx.notify();
             }),
             cx.observe(&prog_extensions, |this, _input, cx| {
