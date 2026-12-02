@@ -621,6 +621,12 @@ pub mod run_opts {
     pub const WORKDIR: &str = "workdir";
     /// 窗口状态（见 [`WindowState`]）
     pub const WINDOW: &str = "window";
+    /// 没在运行时**先不带参数**起一次（有些程序要先跑起来，参数才生效）
+    pub const BOOT: &str = "boot";
+    /// 等程序出现最多多少毫秒
+    pub const BOOT_WAIT: &str = "boot_wait";
+    /// 程序出现之后再等多少毫秒
+    pub const BOOT_EXTRA: &str = "boot_extra";
 
     /// 程序已经在运行时怎么办。
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

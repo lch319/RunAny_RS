@@ -1437,7 +1437,7 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             let command = crate::progindex::resolve_command(&command);
             // 管理员 / 已在运行的处置 / 工作目录 / 窗口状态都在 `runopts` 里分叉，
             // 没有这些参数时还是走原来那条「交给 shell 起一个」的路
-            crate::runopts::execute(&command, &step.params, |line| {
+            crate::runopts::execute(cx, &command, &step.params, |line| {
                 spawn_command(line).map_err(|err| err.to_string())
             })
         }

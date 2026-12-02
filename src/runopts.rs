@@ -24,6 +24,12 @@ pub struct Options {
     pub on_run_keys: String,
     pub workdir: Option<String>,
     pub window: WindowState,
+    /// 没在运行时先不带参数起一次（有些程序必须先起来，后面的参数才有效）
+    pub boot_first: bool,
+    /// 等程序出现最多多少毫秒
+    pub boot_wait_ms: u32,
+    /// 程序出现之后再等多少毫秒才带参数执行
+    pub boot_extra_ms: u32,
 }
 
 impl Options {
@@ -43,6 +49,18 @@ impl Options {
             window: WindowState::from_key(
                 params.get(run_opts::WINDOW).map(String::as_str).unwrap_or(""),
             ),
+            boot_first: matches!(
+                params.get(run_opts::BOOT).map(String::as_str),
+                Some("1" | "true" | "on")
+            ),
+            boot_wait_ms: get(run_opts::BOOT_WAIT)
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(8000)
+                .clamp(500, 120_000),
+            boot_extra_ms: get(run_opts::BOOT_EXTRA)
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(500)
+                .clamp(0, 60_000),
         }
     }
 
@@ -54,6 +72,7 @@ impl Options {
             && self.on_run_keys.is_empty()
             && self.workdir.is_none()
             && self.window == WindowState::Normal
+            && !self.boot_first
     }
 
     /// 全清回「原样再启动一次」（面板上的「恢复默认」用）。
@@ -65,6 +84,9 @@ impl Options {
             on_run_keys: String::new(),
             workdir: None,
             window: WindowState::Normal,
+            boot_first: false,
+            boot_wait_ms: 8000,
+            boot_extra_ms: 500,
         };
     }
 
@@ -104,6 +126,19 @@ impl Options {
             run_opts::WINDOW,
             (self.window != WindowState::Normal).then(|| self.window.key().to_string()),
         );
+        set(run_opts::BOOT, self.boot_first.then(|| "1".to_string()));
+        set(
+            run_opts::BOOT_WAIT,
+            self.boot_first
+                .then(|| self.boot_wait_ms.to_string())
+                .filter(|value| value != "8000"),
+        );
+        set(
+            run_opts::BOOT_EXTRA,
+            self.boot_first
+                .then(|| self.boot_extra_ms.to_string())
+                .filter(|value| value != "500"),
+        );
     }
 
     /// 一行摘要（动作块底下那行小字）。
@@ -124,6 +159,9 @@ impl Options {
         }
         if self.window != WindowState::Normal {
             parts.push(self.window.label().to_string());
+        }
+        if self.boot_first {
+            parts.push(crate::i18n::t("先不带参数启动").to_string());
         }
         if self.on_run != OnRun::Again {
             parts.push(if crate::i18n::is_english() {
@@ -153,6 +191,76 @@ pub fn exe_name(command: &str) -> Option<String> {
 /// 没有要求管理员 / 工作目录 / 窗口状态时就还用它，`explorer .` 这类
 /// shell 写法才不会突然打不开。
 pub fn execute(
+    cx: &mut gpui::App,
+    command: &str,
+    params: &BTreeMap<String, String>,
+    spawn_normal: fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let options = Options::from_params(params);
+    if command.trim().is_empty() {
+        return Ok(());
+    }
+    // 「先不带参数启动」这一段要等、要弹提示，所以单独拎出来；真正的启动在 run_now 里
+    if options.boot_first {
+        if let Some(name) = exe_name(command) {
+            if crate::win32::process_ids(&name).is_empty() {
+                let bare = command.trim().to_string();
+                spawn_normal(&bare)?;
+                crate::hint::show_tip(
+                    cx,
+                    &if crate::i18n::is_english() {
+                        format!("{name} starting…")
+                    } else {
+                        format!("{name} 启动中…")
+                    },
+                );
+                let wait = options.boot_wait_ms;
+                let extra = options.boot_extra_ms;
+                let full = if options.args.trim().is_empty() {
+                    bare.clone()
+                } else {
+                    format!("{} {}", bare, options.args.trim())
+                };
+                let probe_name = name.clone();
+                cx.spawn(async move |cx| {
+                    let appeared = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let deadline = std::time::Instant::now()
+                                + std::time::Duration::from_millis(wait as u64);
+                            loop {
+                                if !crate::win32::process_ids(&probe_name).is_empty() {
+                                    return true;
+                                }
+                                if std::time::Instant::now() >= deadline {
+                                    return false;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(150));
+                            }
+                        })
+                        .await;
+                    if appeared && extra > 0 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(extra as u64))
+                            .await;
+                    }
+                    let _ = cx.update(move |_app| {
+                        crate::hint::hide();
+                        if appeared {
+                            let _ = spawn_normal(&full);
+                        }
+                    });
+                })
+                .detach();
+                return Ok(());
+            }
+        }
+    }
+    run_now(command, params, spawn_normal)
+}
+
+/// 真正的启动（管理员 / 已在运行 / 工作目录 / 窗口状态都在这儿分叉）。
+fn run_now(
     command: &str,
     params: &BTreeMap<String, String>,
     spawn_normal: impl Fn(&str) -> Result<(), String>,
@@ -261,6 +369,9 @@ mod tests {
     #[test]
     fn round_trips_through_params() {
         let wanted = Options {
+            boot_first: false,
+            boot_wait_ms: 8000,
+            boot_extra_ms: 500,
             as_admin: true,
             args: "-x 1".into(),
             on_run: OnRun::Keys,
@@ -305,7 +416,7 @@ mod tests {
     #[test]
     fn default_options_still_go_through_the_old_launcher() {
         let seen = std::cell::RefCell::new(Vec::new());
-        execute("notepad.exe", &BTreeMap::new(), |line| {
+        run_now("notepad.exe", &BTreeMap::new(), |line| {
             seen.borrow_mut().push(line.to_string());
             Ok(())
         })
@@ -317,7 +428,7 @@ mod tests {
     fn args_are_stuck_onto_the_command() {
         let seen = std::cell::RefCell::new(Vec::new());
         let map = params(&[(run_opts::ARGS, "--fast  -x")]);
-        execute("tool.exe", &map, |line| {
+        run_now("tool.exe", &map, |line| {
             seen.borrow_mut().push(line.to_string());
             Ok(())
         })
@@ -328,7 +439,7 @@ mod tests {
     #[test]
     fn an_empty_command_does_nothing() {
         let called = std::cell::Cell::new(false);
-        execute("   ", &BTreeMap::new(), |_| {
+        run_now("   ", &BTreeMap::new(), |_| {
             called.set(true);
             Ok(())
         })
@@ -339,6 +450,9 @@ mod tests {
     #[test]
     fn reset_goes_back_to_the_defaults() {
         let mut options = Options {
+            boot_first: false,
+            boot_wait_ms: 8000,
+            boot_extra_ms: 500,
             as_admin: true,
             args: "-x".into(),
             on_run: OnRun::Close,
@@ -348,5 +462,45 @@ mod tests {
         };
         options.reset();
         assert!(options.is_default(), "恢复默认之后要跟没配过一样");
+    }
+
+    /// 「先不带参数启动」这一组参数要能存进去再读回来。
+    #[test]
+    fn boot_options_round_trip() {
+        let mut params = std::collections::BTreeMap::new();
+        let defaults = Options::from_params(&params);
+        assert!(!defaults.boot_first);
+        assert_eq!(defaults.boot_wait_ms, 8000);
+        assert_eq!(defaults.boot_extra_ms, 500);
+
+        let mut options = defaults.clone();
+        options.boot_first = true;
+        options.boot_wait_ms = 3000;
+        options.boot_extra_ms = 200;
+        options.write(&mut params);
+
+        let back = Options::from_params(&params);
+        assert!(back.boot_first);
+        assert_eq!(back.boot_wait_ms, 3000);
+        assert_eq!(back.boot_extra_ms, 200);
+
+        let mut options = back;
+        options.boot_first = false;
+        options.write(&mut params);
+        assert!(!params.contains_key("boot"));
+        assert!(!params.contains_key("boot_wait"));
+        assert!(!params.contains_key("boot_extra"));
+    }
+
+    /// 时长填脏了要夹到合理区间。
+    #[test]
+    fn boot_wait_is_clamped() {
+        let mut params = std::collections::BTreeMap::new();
+        params.insert("boot".to_string(), "1".to_string());
+        params.insert("boot_wait".to_string(), "9999999".to_string());
+        params.insert("boot_extra".to_string(), "abc".to_string());
+        let options = Options::from_params(&params);
+        assert_eq!(options.boot_wait_ms, 120_000);
+        assert_eq!(options.boot_extra_ms, 500);
     }
 }

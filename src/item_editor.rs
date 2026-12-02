@@ -205,6 +205,9 @@ struct RunPanel {
     args: Entity<TextInput>,
     workdir: Entity<TextInput>,
     keys: Entity<TextInput>,
+    /// 「先不带参数启动」等的两个时长（毫秒，直接输数字）
+    boot_wait: Entity<TextInput>,
+    boot_extra: Entity<TextInput>,
 }
 
 /// 「发送文本」动作上的两个开关（每条动作独立）。
@@ -1611,12 +1614,30 @@ impl ItemEditor {
                 cx,
             )
         });
+        let boot_wait = cx.new(|cx| {
+            TextInput::new(
+                options.boot_wait_ms.to_string(),
+                crate::i18n::t("8000"),
+                11.5,
+                cx,
+            )
+        });
+        let boot_extra = cx.new(|cx| {
+            TextInput::new(
+                options.boot_extra_ms.to_string(),
+                crate::i18n::t("500"),
+                11.5,
+                cx,
+            )
+        });
         self.run_panel = Some(RunPanel {
             index,
             options,
             args,
             workdir,
             keys,
+            boot_wait,
+            boot_extra,
         });
         cx.notify();
     }
@@ -1633,6 +1654,22 @@ impl ItemEditor {
             .map(|dir| dir.trim().to_string())
             .filter(|dir| !dir.is_empty());
         options.on_run_keys = panel.keys.read(cx).text();
+        options.boot_wait_ms = panel
+            .boot_wait
+            .read(cx)
+            .text()
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(8000)
+            .clamp(500, 120_000);
+        options.boot_extra_ms = panel
+            .boot_extra
+            .read(cx)
+            .text()
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(500)
+            .clamp(0, 60_000);
         let index = panel.index;
         self.apply_field(
             move |item| {
@@ -1870,7 +1907,83 @@ impl ItemEditor {
                     .gap(px(3.))
                     .child(label_small("已经在运行时"))
                     .child(onrun_chips),
-            );
+            )
+            // 「先不带参数启动」：有些程序必须先起来，第二次带参数才有反应
+            .child(
+                div()
+                    .id("run-boot")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if let Some(panel) = this.run_panel.as_mut() {
+                            panel.options.boot_first = !panel.options.boot_first;
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_primary())
+                                    .child(crate::i18n::t("没在运行时先不带参数启动")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme::ui_text_tertiary())
+                                    .child(crate::i18n::t(
+                                        "先空跑起程序 → 等它出现 → 再带上参数执行（托盘类 / 单实例程序常见）",
+                                    )),
+                            ),
+                    )
+                    .child(switch(panel.options.boot_first)),
+            )
+            .when(panel.options.boot_first, |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .pl(px(2.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.5))
+                                .text_color(theme::ui_text_secondary())
+                                .child(crate::i18n::t("最多等")),
+                        )
+                        .child(div().w(px(64.)).h(px(24.)).flex().items_center().rounded(px(5.))
+                            .bg(theme::surface_sunken()).border_1().border_color(theme::border_strong())
+                            .px(px(5.))
+                            .child(panel.boot_wait.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.5))
+                                .text_color(theme::ui_text_secondary())
+                                .child(crate::i18n::t("ms 出现，再等")),
+                        )
+                        .child(div().w(px(64.)).h(px(24.)).flex().items_center().rounded(px(5.))
+                            .bg(theme::surface_sunken()).border_1().border_color(theme::border_strong())
+                            .px(px(5.))
+                            .child(panel.boot_extra.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.5))
+                                .text_color(theme::ui_text_tertiary())
+                                .child(crate::i18n::t("ms 后带参数执行")),
+                        ),
+                )
+            });
 
         if options.on_run == OnRun::Keys {
             card = card.child(
@@ -1931,6 +2044,12 @@ impl ItemEditor {
                             panel.args.update(cx, |input, cx| input.set_text("", cx));
                             panel.workdir.update(cx, |input, cx| input.set_text("", cx));
                             panel.keys.update(cx, |input, cx| input.set_text("", cx));
+                            panel
+                                .boot_wait
+                                .update(cx, |input, cx| input.set_text("8000", cx));
+                            panel
+                                .boot_extra
+                                .update(cx, |input, cx| input.set_text("500", cx));
                             window.refresh();
                             cx.notify();
                         }),
