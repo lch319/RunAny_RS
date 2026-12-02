@@ -7725,17 +7725,42 @@ impl SettingsView {
                     .child(option.label()),
             );
         }
-        toolbar = toolbar.child(div().flex_1()).child(
-            div()
-                .flex_none()
-                .text_size(px(10.))
-                .text_color(theme::ui_text_tertiary())
-                .child(if crate::i18n::is_english() {
-                    format!("{shown}/{total} names")
-                } else {
-                    format!("{shown} / {total} 个名字")
-                }),
-        );
+        toolbar = toolbar
+            .child(div().flex_1())
+            .child(
+                // 刷新：把「解析到哪」的缓存全丢掉重新算一遍
+                // （换了 Everything 索引 / 挪了程序位置之后要它）
+                div()
+                    .id("prog-refresh")
+                    .flex_none()
+                    .h(px(20.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(10.))
+                    .text_color(theme::ui_text_secondary())
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .child(crate::i18n::t("刷新"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        crate::progindex::clear_probes();
+                        this.probe_task = false;
+                        window.refresh();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(if crate::i18n::is_english() {
+                        format!("{shown}/{total} names")
+                    } else {
+                        format!("{shown} / {total} 个名字")
+                    }),
+            );
 
         let mut list = div()
             .w_full()

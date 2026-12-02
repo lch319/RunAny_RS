@@ -182,6 +182,20 @@ pub static BUILTINS: &[BuiltinDef] = &[
         params: NONE,
     },
     BuiltinDef {
+        id: "open-quick-search",
+        name: "打开极简搜索框",
+        desc: "和快捷键呼出的是同一个搜索窗（菜单项 / Everything / 收藏 / 最近）",
+        category: Category::Menu,
+        params: NONE,
+    },
+    BuiltinDef {
+        id: "toggle-theme",
+        name: "切换明暗主题",
+        desc: "浅色 ↔ 深色；跟随系统时按当前实际效果切到另一边",
+        category: Category::Menu,
+        params: NONE,
+    },
+    BuiltinDef {
         id: "copy-selection",
         name: "复制选中内容",
         desc: "把弹出菜单前抓到的选中内容写回剪贴板",

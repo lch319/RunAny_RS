@@ -256,6 +256,8 @@ pub struct ItemEditor {
     run_panel: Option<RunPanel>,
     /// 「运行选项」面板被拖到的偏移（相对居中位置）
     run_panel_offset: (f32, f32),
+    /// 哪一条动作在显示「最终命令」预览
+    cmd_preview: Option<usize>,
     /// 正在拖面板：`(按下时光标 x, y, 按下时的偏移 x, y)`
     run_panel_drag: Option<(f32, f32, f32, f32)>,
     chrome: Chrome,
@@ -543,6 +545,7 @@ impl ItemEditor {
             id,
             run_panel: None,
             run_panel_offset: (0.0, 0.0),
+            cmd_preview: None,
             run_panel_drag: None,
             chrome: Chrome::new(hwnd),
             label: label_input,
@@ -3417,6 +3420,154 @@ impl ItemEditor {
     /// 为什么是「文本」而不是「元素」：上一版返回一个 div 挂到动作块上，
     /// 实测那行死活不显示（`GPUI` 里 flex_col 的零高度子元素被吃掉了）。
     /// 改成拼进底下的提示行 —— 那一行本来就在渲染，一定看得见。
+    /// 动作的「最终命令」预览：原样 → 占位符展开 → 路径解析/加引号。
+    fn command_preview_box(
+        &self,
+        index: usize,
+        action: &settings::ActionStep,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let raw = self
+            .rows
+            .get(index)
+            .map(|row| row.value.read(cx).text().trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| action.value.trim().to_string());
+        let mut lines: Vec<(String, String, gpui::Rgba)> = Vec::new();
+        lines.push((
+            crate::i18n::t("填的内容").to_string(),
+            raw.clone(),
+            theme::ui_text_secondary(),
+        ));
+
+        match action.kind {
+            settings::ActionKind::Run => {
+                let expanded = crate::placeholders::expand(&raw);
+                if expanded != raw {
+                    lines.push((
+                        crate::i18n::t("占位符展开").to_string(),
+                        expanded.clone(),
+                        theme::ui_text_secondary(),
+                    ));
+                }
+                let final_command = crate::progindex::resolve_command(&expanded);
+                // 解析不出来时明确说一句：不然看着「没变化」会以为是预览坏了
+                if final_command == expanded
+                    && crate::progindex::split_program(&expanded)
+                        .map(|(program, _)| {
+                            !program.contains(['\\', '/', ':'])
+                                && !program.contains(['{', '%'])
+                        })
+                        .unwrap_or(false)
+                {
+                    lines.push((
+                        crate::i18n::t("提醒").to_string(),
+                        crate::i18n::t("这段裸文件名没解析到路径：交给 cmd 时按 PATH 找")
+                            .to_string(),
+                        theme::danger(),
+                    ));
+                }
+                let color = if final_command.contains('"') {
+                    theme::accent()
+                } else {
+                    theme::text_primary()
+                };
+                lines.push((
+                    crate::i18n::t("最终命令").to_string(),
+                    final_command,
+                    color,
+                ));
+            }
+            settings::ActionKind::Url => {
+                lines.push((
+                    crate::i18n::t("最终打开").to_string(),
+                    crate::placeholders::expand(&raw),
+                    theme::text_primary(),
+                ));
+            }
+            settings::ActionKind::Text => {
+                lines.push((
+                    crate::i18n::t("最终发送").to_string(),
+                    crate::placeholders::expand(&raw),
+                    theme::text_primary(),
+                ));
+            }
+            _ => {
+                lines.push((
+                    crate::i18n::t("最终内容").to_string(),
+                    crate::placeholders::expand(&raw),
+                    theme::text_primary(),
+                ));
+            }
+        }
+
+        let mut box_ = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .p(px(6.))
+            .rounded(px(theme::RADIUS_SMALL))
+            .bg(theme::surface_sunken())
+            .border_1()
+            .border_color(theme::border_strong());
+        for (label, text, color) in lines {
+            box_ = box_.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(64.))
+                            .text_size(px(9.5))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(9.5))
+                            .text_color(color)
+                            .child(text),
+                    ),
+            );
+        }
+        // 复制最终命令：方便直接粘到 cmd 里试
+        let final_text = self
+            .rows
+            .get(index)
+            .map(|row| crate::placeholders::expand(&row.value.read(cx).text()))
+            .map(|expanded| crate::progindex::resolve_command(&expanded))
+            .unwrap_or_default();
+        if !final_text.trim().is_empty() {
+            box_ = box_.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(div()
+                        .id(SharedString::from("copy-final-cmd"))
+                        .px(px(5.))
+                    .h(px(16.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .text_size(px(9.))
+                    .text_color(theme::ui_text_tertiary())
+                    .hover(|style| style.bg(theme::surface_hover()))
+                        .child(crate::i18n::t("复制最终命令"))
+                        .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(final_text.clone()));
+                        })),
+                    ),
+            );
+        }
+        box_.into_any_element()
+    }
+
     fn action_preview_text(
         &self,
         index: usize,
@@ -3443,12 +3594,22 @@ impl ItemEditor {
                 ))
             }
             settings::ActionKind::Run => {
-                let bare = !value.contains('\\')
-                    && !value.contains('/')
-                    && !value.contains('{')
-                    && !value.contains('%');
+                // **先拆出程序那一段再看**：`C://Program Files\x\a.exe --foo` 整串当路径
+                // 去 exists() 永远为假（用户报的「裸文件名后面加了参数就提示路径不存在」）。
+                let (program, _args) = match crate::progindex::split_program(value) {
+                    Some((program, rest)) => (program, rest),
+                    None => (value.to_string(), String::new()),
+                };
+                let program = program.trim_matches('"').trim().to_string();
+                if program.is_empty() {
+                    return None;
+                }
+                let bare = !program.contains('\\')
+                    && !program.contains('/')
+                    && !program.contains('{')
+                    && !program.contains('%');
                 if bare {
-                    return Some(match crate::progindex::resolve(value) {
+                    return Some(match crate::progindex::resolve(&program) {
                         Some(path) => (
                             format!("{} {path}", crate::i18n::t("解析到")),
                             theme::accent(),
@@ -3459,13 +3620,13 @@ impl ItemEditor {
                         ),
                     });
                 }
-                if value.contains('{') || value.contains('%') {
+                if program.contains('{') || program.contains('%') {
                     return Some((
                         crate::i18n::t("含占位符：运行时才知道最终路径").to_string(),
                         theme::ui_text_tertiary(),
                     ));
                 }
-                Some(if std::path::Path::new(value).exists() {
+                Some(if std::path::Path::new(&program).exists() {
                     (
                         crate::i18n::t("这个文件存在").to_string(),
                         theme::ui_text_secondary(),
@@ -4388,8 +4549,37 @@ impl ItemEditor {
                             .text_size(px(9.5))
                             .text_color(color)
                             .child(format!("· {text}"))
-                    })),
+                    }))
+                    // 预览「最终交给系统的命令行」：占位符展开成什么、引号加在哪、
+                    // 裸文件名解析到哪个路径 —— 光看输入框根本猜不出来
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("preview-cmd-{index}")))
+                            .flex_none()
+                            .px(px(5.))
+                            .h(px(15.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .text_size(px(9.))
+                            .text_color(if self.cmd_preview == Some(index) {
+                                theme::accent()
+                            } else {
+                                theme::ui_text_tertiary()
+                            })
+                            .hover(|style| style.bg(theme::surface_hover()))
+                            .child(crate::i18n::t("预览最终命令"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.cmd_preview =
+                                    if this.cmd_preview == Some(index) { None } else { Some(index) };
+                                cx.notify();
+                            })),
+                    ),
             )
+            .when(self.cmd_preview == Some(index), |block| {
+                block.child(self.command_preview_box(index, action, cx))
+            })
             .into_any_element()
     }
 

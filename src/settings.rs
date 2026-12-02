@@ -387,10 +387,14 @@ pub enum BuiltinAction {
     CopySelection,
     /// 弹出完整菜单（托盘右键菜单里那一项用它）
     OpenMenu,
+    /// 打开极简搜索框（和快捷键呼出的是同一个窗口）
+    OpenQuickSearch,
+    /// 明暗主题对调（固定浅 ↔ 固定深；跟随系统时按当前实际效果切）
+    ToggleTheme,
 }
 
 impl BuiltinAction {
-    pub const ALL: [BuiltinAction; 9] = [
+    pub const ALL: [BuiltinAction; 11] = [
         BuiltinAction::OpenSettings,
         BuiltinAction::OpenConfigDir,
         BuiltinAction::About,
@@ -400,6 +404,8 @@ impl BuiltinAction {
         BuiltinAction::Quit,
         BuiltinAction::CloseMenu,
         BuiltinAction::CopySelection,
+        BuiltinAction::OpenQuickSearch,
+        BuiltinAction::ToggleTheme,
     ];
 
     pub fn key(self) -> &'static str {
@@ -413,6 +419,8 @@ impl BuiltinAction {
             BuiltinAction::Quit => "quit",
             BuiltinAction::CloseMenu => "close-menu",
             BuiltinAction::CopySelection => "copy-selection",
+            BuiltinAction::OpenQuickSearch => "open-quick-search",
+            BuiltinAction::ToggleTheme => "toggle-theme",
         }
     }
 
@@ -428,6 +436,8 @@ impl BuiltinAction {
             BuiltinAction::Quit => "退出程序",
             BuiltinAction::CloseMenu => "只关闭菜单",
             BuiltinAction::CopySelection => "复制选中内容",
+            BuiltinAction::OpenQuickSearch => "打开极简搜索框",
+            BuiltinAction::ToggleTheme => "切换明暗主题",
         })
     }
 

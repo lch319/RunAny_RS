@@ -405,7 +405,10 @@ pub fn bare_name(command: &str) -> Option<String> {
 }
 
 /// 把命令拆成「程序」和「后面的参数」。
-fn split_program(command: &str) -> Option<(String, String)> {
+/// 把「程序 + 参数」拆开：`"C://a b//x.exe" --foo` → (`C://a b\x.exe`, `" --foo"`)。
+///
+/// 引号里的空格不算分隔；返回第二段**带前导分隔**（方便原样拼回去）。
+pub fn split_program(command: &str) -> Option<(String, String)> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return None;
@@ -413,6 +416,18 @@ fn split_program(command: &str) -> Option<(String, String)> {
     if let Some(rest) = trimmed.strip_prefix('"') {
         let end = rest.find('"')?;
         return Some((rest[..end].to_string(), rest[end + 1..].to_string()));
+    }
+    // 没引号但路径带空格（`C://Program Files\x\a.exe --foo`）：
+    // 按「第一个可执行后缀」切开，比按第一个空格切靠谱得多
+    let lower = trimmed.to_ascii_lowercase();
+    for extension in [".exe", ".com", ".bat", ".cmd", ".msi", ".lnk"] {
+        let Some(position) = lower.find(extension) else {
+            continue;
+        };
+        let end = position + extension.len();
+        if trimmed[end..].is_empty() || trimmed[end..].starts_with(' ') {
+            return Some((trimmed[..end].to_string(), trimmed[end..].to_string()));
+        }
     }
     match trimmed.find(' ') {
         Some(index) => Some((trimmed[..index].to_string(), trimmed[index..].to_string())),
@@ -453,6 +468,24 @@ pub fn resolve_command(command: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// 「程序 + 参数」要能拆开：路径校验/解析只看程序那一段。
+    #[test]
+    fn split_program_handles_args_and_quotes() {
+        // 带引号 + 带参数
+        let (program, rest) = split_program(r#""C://Program Files//VS Code//Code.exe" --new-window"#)
+            .expect("should split");
+        assert_eq!(program, r#"C://Program Files//VS Code//Code.exe"#);
+        assert_eq!(rest.trim(), "--new-window");
+        // 不带引号但路径有空格：按第一个可执行后缀切
+        let (program, rest) = split_program(r"C://Program Files//notepad.exe --x").expect("split");
+        assert_eq!(program, r"C://Program Files//notepad.exe");
+        assert_eq!(rest.trim(), "--x");
+        // 裸文件名 + 参数
+        let (program, rest) = split_program("code.exe --new-window").expect("split");
+        assert_eq!(program, "code.exe");
+        assert_eq!(rest.trim(), "--new-window");
+    }
+
     /// `probe()` 存进去的，`peek()` 必须能读出来。
     ///
     /// 这两边以前用了不同的缓存键（一个带排序偏好、一个只带名字），

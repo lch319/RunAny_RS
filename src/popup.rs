@@ -1490,6 +1490,33 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
 pub fn run_builtin_action(action: BuiltinAction, cx: &mut App) {
     match action {
         BuiltinAction::OpenSettings => crate::settings_ui::open(cx),
+        // 极简搜索框：和全局快捷键是同一条路径（已经开着就收起）
+        BuiltinAction::OpenQuickSearch => {
+            // 已经开着就收起，没开就打开（同一个快捷键那种手感）
+            crate::quick_search::toggle(cx);
+        }
+        BuiltinAction::ToggleTheme => {
+            // 跟随系统时要按「现在实际是深还是浅」来决定切到哪一边
+            let dark_now = settings::read(|settings| {
+                match settings.theme_mode {
+                    settings::ThemeMode::Dark => true,
+                    settings::ThemeMode::Light => false,
+                    settings::ThemeMode::FollowSystem => {
+                        matches!(
+                            cx.window_appearance(),
+                            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                        )
+                    }
+                }
+            });
+            let next = if dark_now {
+                settings::ThemeMode::Light
+            } else {
+                settings::ThemeMode::Dark
+            };
+            settings::update(cx, |settings| settings.theme_mode = next);
+            crate::settings_ui::repaint_trees(cx);
+        }
         BuiltinAction::OpenConfigDir => {
             if let Some(path) = settings::config_path_display().and_then(|path| {
                 std::path::Path::new(&path)
