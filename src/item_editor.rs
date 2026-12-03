@@ -1113,6 +1113,14 @@ impl ItemEditor {
                             .child(text.clone())
                             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                                 this.set_action_param(index, &key, text.clone(), cx);
+                                // 输入框自己存着一份文本：不同步就「点了没反应」
+                                if let Some(input) =
+                                    this.param_inputs.get(&(index, key.clone())).cloned()
+                                {
+                                    input.update(cx, |input, cx| {
+                                        input.set_text(&text, cx);
+                                    });
+                                }
                                 window.refresh();
                                 cx.notify();
                             })),

@@ -3611,21 +3611,73 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     }
 
     /// 打开一个文件夹：配了第三方文件管理器就用它，否则交给资源管理器。
+    /// 把一行命令拆成「程序 + 参数」。引号里的空格不算分隔。
+    ///
+    /// `"D:////软件////Directory Opus////dopusrt.exe" /acmd go path="C:////a b"` →
+    /// (`D:////软件////Directory Opus\\dopusrt.exe`, [`/acmd`, `go`, `path=C:////a b`])
+    pub fn split_command_line(line: &str) -> Option<(String, Vec<String>)> {
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        let mut chars = line.chars().peekable();
+        let mut program = String::new();
+        if line.starts_with('"') {
+            chars.next();
+            for ch in chars.by_ref() {
+                if ch == '"' {
+                    break;
+                }
+                program.push(ch);
+            }
+        } else {
+            // 没有引号：遇到第一个能执行的后缀为止（路径里可能有空格）
+            let lower = line.to_ascii_lowercase();
+            let mut cut = None;
+            for extension in [".exe", ".com", ".bat", ".cmd", ".msi", ".lnk"] {
+                if let Some(position) = lower.find(extension) {
+                    let end = position + extension.len();
+                    if line[end..].is_empty() || line[end..].starts_with(' ') {
+                        cut = Some(end);
+                        break;
+                    }
+                }
+            }
+            let cut = cut.or_else(|| line.find(' ')).unwrap_or(line.len());
+            program = line[..cut].to_string();
+            chars = line[cut..].chars().peekable();
+        }
+        let rest: String = chars.collect();
+        let mut args: Vec<String> = Vec::new();
+        let mut current = String::new();
+        let mut in_quote = false;
+        for ch in rest.chars() {
+            match ch {
+                '"' => in_quote = !in_quote,
+                ' ' | '\t' if !in_quote => {
+                    if !current.is_empty() {
+                        args.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(ch),
+            }
+        }
+        if !current.is_empty() {
+            args.push(current);
+        }
+        Some((program.trim().to_string(), args))
+    }
+
     /// 跑一条自定义命令行（`win.open-folder` 的第三方文件管理器就靠它）。
     pub fn run_command(line: &str) -> Result<(), String> {
-        let mut parts = line.trim().splitn(2, ' ');
-        let program = parts.next().unwrap_or("").trim();
+        let Some((program, args)) = split_command_line(line) else {
+            return Err("命令是空的".into());
+        };
         if program.is_empty() {
             return Err("命令是空的".into());
         }
-        let args = parts.next().unwrap_or("").trim();
-        use std::os::windows::process::CommandExt;
-        let mut command = std::process::Command::new(program);
-        if !args.is_empty() {
-            // 参数里可能有引号包着的路径：按空白切会被切坏，整串交给系统解析
-            command.raw_arg(args);
-        }
-        command
+        std::process::Command::new(&program)
+            .args(&args)
             .spawn()
             .map(|_| ())
             .map_err(|err| format!("启动失败：{err}"))
@@ -4522,7 +4574,7 @@ pub use imp::{
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
-    sibling_processes, open_file_location, open_folder, open_url, run_command, enable_window, set_no_activate,
+    sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
     install_input_hooks, set_key_gate, set_mouse_gate, numlock_on, press_numlock,
@@ -5189,3 +5241,41 @@ mod tests {
         assert_eq!(super::parse_wide_text(b""), "");
     }
 }
+
+#[cfg(test)]
+mod command_line_tests {
+    use super::{run_command, split_command_line};
+
+    /// 带引号的程序路径（用户实际写的那条 dopusrt 命令）。
+    #[test]
+    fn quoted_program_and_spaced_argument() {
+        let line = r#""D:\软件\安装版\Directory Opus\dopusrt.exe" /acmd go OPENCONTAINER NEWTAB=findexisting path="C:\a b\c""#;
+        let (program, args) = split_command_line(line).expect("应该能拆");
+        assert_eq!(program, r"D:\软件\安装版\Directory Opus\dopusrt.exe");
+        assert_eq!(
+            args,
+            vec![
+                "/acmd".to_string(),
+                "go".to_string(),
+                "OPENCONTAINER".to_string(),
+                "NEWTAB=findexisting".to_string(),
+                r"path=C:\a b\c".to_string(),
+            ]
+        );
+    }
+
+    /// 不带引号但路径里有空格：按可执行后缀切。
+    #[test]
+    fn unquoted_program_with_spaces() {
+        let (program, args) = split_command_line(r"C:\Program Files\Notepad++\notepad++.exe -n5").expect("拆");
+        assert_eq!(program, r"C:\Program Files\Notepad++\notepad++.exe");
+        assert_eq!(args, vec!["-n5".to_string()]);
+    }
+
+    /// 真的能起一个进程（whoami 只打印用户名，不碰用户任何程序）。
+    #[test]
+    fn spawns_a_process() {
+        assert!(run_command("whoami.exe").is_ok());
+    }
+}
+
