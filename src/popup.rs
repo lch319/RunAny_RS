@@ -501,6 +501,9 @@ fn open_with(cx: &mut App, source: Source) {
         Source::All { .. } | Source::Submenu(_)
     ));
     let t0 = std::time::Instant::now();
+    if std::env::var_os("GPUI_MENU_DEBUG_LAYOUT").is_some() {
+        eprintln!("[open] 进入 open_with {source:?}");
+    }
     // 「跟随系统」模式下，每次弹出前问一次系统明暗
     settings::set_system_dark(matches!(
         cx.window_appearance(),
@@ -521,6 +524,9 @@ fn open_with(cx: &mut App, source: Source) {
     if matches!(source, Source::All { capture: true, .. } | Source::Submenu(_)) && !keep {
         crate::selection::capture();
         timing!(t0, "抓选中内容完成");
+        if std::env::var_os("GPUI_MENU_DEBUG_LAYOUT").is_some() {
+            eprintln!("[open] 抓取返回");
+        }
     } else if matches!(source, Source::All { capture: false, .. }) && !keep {
         // 「不抓选中内容」那一颗：把上一次抓到的清掉，否则 `{selection}` 里
         // 会躺着上一次的旧内容，用户以为这次也抓到了
@@ -586,6 +592,9 @@ fn open_with(cx: &mut App, source: Source) {
         cx.notify();
         state.entries(0).is_empty()
     });
+    if std::env::var_os("GPUI_MENU_DEBUG_LAYOUT").is_some() {
+        eprintln!("[open] 重建完成 entries={} empty={empty}", state.read(cx).entries(0).len());
+    }
     if empty {
         // 菜单项全被关掉 / 删光了：弹一张空卡片没意义，提示一句就算了
         if !scope_kind.is_empty() {
@@ -596,6 +605,9 @@ fn open_with(cx: &mut App, source: Source) {
         return;
     }
     timing!(t0, "重建菜单树完成");
+    if std::env::var_os("GPUI_MENU_DEBUG_LAYOUT").is_some() {
+        eprintln!("[open] 到第 3 步（算锚点）");
+    }
 
     // 3) 算锚点（记住刚才那个前台窗口，关菜单时把焦点还给它）
     let (cursor_pos, screen, scale) = cursor::anchor(cx);
@@ -2204,6 +2216,21 @@ fn place(
     };
     // 尺寸没变也要重画的情况：菜单树换了一版（「显示全部菜单」/ 搜索筛过 / 重建）
     let stale = slot.revision != revision;
+    let debug_layout = std::env::var_os("GPUI_MENU_DEBUG_LAYOUT").is_some();
+    if debug_layout {
+        let client = slot.hwnd.and_then(win32::client_size);
+        let viewport = slot
+            .handle
+            .update(cx, |_, window, _| {
+                let size = window.viewport_size();
+                (f32::from(size.width), f32::from(size.height))
+            })
+            .ok();
+        let hidden = !slot.on_screen;
+        eprintln!(
+            "[layout] want={width:.0}x{height:.0} client={client:?} viewport={viewport:?} resized={resized} stale={stale} hidden={hidden}",
+        );
+    }
     let moved = (slot.x - x).abs() > 0.5 || (slot.y - y).abs() > 0.5;
     let was_hidden = !slot.on_screen;
     if let Some(hwnd) = slot.hwnd {
@@ -2228,6 +2255,16 @@ fn place(
         // `SetWindowPos`，WM_SIZE 走的是它认得的那条路，viewport 会跟着改。
         if was_hidden {
             win32::fit_client_size(hwnd, width, height, scale);
+            // 让 GPUI 自己的 viewport 也跟着对上，**必须在显示之前**：
+            // 窗口刚建出来时 viewport 还是「整块屏幕」（实测 1424×751），
+            // 而真实客户区只有 210×180 —— 直接显示，第一帧就按 1424×751 排版，
+            // 画到框外面的那段被系统裁掉，就是用户说的「菜单显示不全，
+            // 鼠标移上去（触发重画）才全」。
+            slot.handle
+                .update(cx, |_, window, _| {
+                    window.resize(size(px(width), px(height)));
+                })
+                .ok();
         }
         if was_hidden {
             win32::set_window_opacity(hwnd, 0.0);
