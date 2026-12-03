@@ -59,6 +59,8 @@ pub struct TextInput {
     history: crate::undo::History,
     /// 已经挂过「失焦」监听（`cx.on_blur` 只能在有 window 的地方挂，所以拖到第一次渲染）
     blur_hooked: bool,
+    /// 横向滚动量（像素）：文本比输入框宽时，光标要始终留在可视范围里
+    scroll: f32,
 }
 
 impl TextInput {
@@ -84,6 +86,7 @@ impl TextInput {
             font_size,
             history: crate::undo::History::default(),
             blur_hooked: false,
+            scroll: 0.0,
         }
     }
 
@@ -397,6 +400,36 @@ impl TextInput {
         }
     }
 
+    /// 光标挪出可视范围时把文本滚回来（否则按键走到后面看不见内容）。
+    fn ensure_visible(&mut self, window: &Window) {
+        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
+        else {
+            return;
+        };
+        // 元素宽度有时候是「被撑开的」布局宽度（比真正看得见的框宽）：
+        // 拿窗口宽度兜一次底，免得算出来永远不需要滚动
+        let viewport = f32::from(window.viewport_size().width);
+        let width = f32::from(bounds.size.width).min(viewport) - 24.0;
+        if width <= 0.0 {
+            return;
+        }
+        let cursor_x = f32::from(line.x_for_index(self.cursor_offset()));
+        if cursor_x - self.scroll > width {
+            self.scroll = cursor_x - width;
+        } else if cursor_x < self.scroll {
+            self.scroll = cursor_x;
+        }
+        if self.scroll < 0.0 {
+            self.scroll = 0.0;
+        }
+        if std::env::var_os("GPUI_MENU_DEBUG_SCROLL").is_some() {
+            eprintln!(
+                "[scroll] cursor_x={cursor_x} width={width} scroll={}",
+                self.scroll
+            );
+        }
+    }
+
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         cx.notify()
@@ -424,7 +457,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        line.closest_index_for_x(position.x - bounds.left() + px(self.scroll))
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -710,6 +743,7 @@ impl Element for TextElement {
         let content = input.content.clone();
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
+        let input_scroll_before = input.scroll;
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
@@ -758,13 +792,29 @@ impl Element for TextElement {
             .text_system()
             .shape_line(display_text, font_size, &runs, None);
 
+        // 横向滚动：文本/光标/选区整体左移 scroll 像素（外面 overflow_hidden 负责裁掉）。
+        // 滚动量在这里就先算好，光标和选区才不会比文字慢一帧。
+        let viewport = f32::from(window.viewport_size().width);
+        let visible = f32::from(bounds.size.width).min(viewport) - 24.0;
+        let cursor_x = f32::from(line.x_for_index(cursor));
+        let mut wanted = input.scroll;
+        if visible > 0.0 {
+            if cursor_x - wanted > visible {
+                wanted = cursor_x - visible;
+            } else if cursor_x < wanted {
+                wanted = cursor_x;
+            }
+            wanted = wanted.max(0.0);
+        }
+        let scroll = px(wanted);
+        let paint_left = bounds.left() - scroll;
         let cursor_pos = line.x_for_index(cursor);
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
+                        point(paint_left + cursor_pos, bounds.top()),
                         size(px(1.5), bounds.bottom() - bounds.top()),
                     ),
                     theme::accent(),
@@ -775,11 +825,11 @@ impl Element for TextElement {
                 Some(fill(
                     Bounds::from_corners(
                         point(
-                            bounds.left() + line.x_for_index(selected_range.start),
+                            paint_left + line.x_for_index(selected_range.start),
                             bounds.top(),
                         ),
                         point(
-                            bounds.left() + line.x_for_index(selected_range.end),
+                            paint_left + line.x_for_index(selected_range.end),
                             bounds.bottom(),
                         ),
                     ),
@@ -788,6 +838,10 @@ impl Element for TextElement {
                 None,
             )
         };
+        // 上面 `input` 的借用到此为止：把算好的滚动量写回去
+        if (wanted - input_scroll_before).abs() > 0.5 {
+            self.input.update(cx, |input, _cx| input.scroll = wanted);
+        }
         PrepaintState {
             line: Some(line),
             cursor,
@@ -815,8 +869,34 @@ impl Element for TextElement {
             window.paint_quad(selection)
         }
         let line = prepaint.line.take().unwrap();
-        line.paint(bounds.origin, window.line_height(), window, cx)
-            .unwrap();
+        // 滚动量在这一帧就地算：只靠 render 里那次（用的是上一帧的布局）永远慢一拍，
+        // 文本刚变长时算出来还是 0。
+        let (cursor_index, current_scroll) = {
+            let input = self.input.read(cx);
+            (input.cursor_offset(), input.scroll)
+        };
+        let viewport = f32::from(window.viewport_size().width);
+        let width = f32::from(bounds.size.width).min(viewport) - 24.0;
+        let cursor_x = f32::from(line.x_for_index(cursor_index));
+        let mut scroll = current_scroll;
+        if width > 0.0 {
+            if cursor_x - scroll > width {
+                scroll = cursor_x - width;
+            } else if cursor_x < scroll {
+                scroll = cursor_x;
+            }
+            scroll = scroll.max(0.0);
+        }
+        if (scroll - current_scroll).abs() > 0.5 {
+            self.input.update(cx, |input, _cx| input.scroll = scroll);
+        }
+        line.paint(
+            bounds.origin - point(px(scroll), px(0.)),
+            window.line_height(),
+            window,
+            cx,
+        )
+        .unwrap();
 
         if focus_handle.is_focused(window) {
             if let Some(cursor) = prepaint.cursor.take() {
@@ -824,15 +904,54 @@ impl Element for TextElement {
             }
         }
 
-        self.input.update(cx, |input, _cx| {
+        // 布局/边界是**这一帧**才拿到的：在这里再算一次滚动量，
+        // 变了就再排一帧 —— 只靠 render 里的那一次用的是上一帧的布局，
+        // 文本刚变长时永远算不出需要滚动。
+        let scroll_before = self.input.read(cx).scroll;
+        let window_ref: &Window = window;
+        self.input.update(cx, |input, cx| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
+            input.ensure_visible(window_ref);
+            if (input.scroll - scroll_before).abs() > 0.5 {
+                cx.notify();
+            }
         });
+
+        // 拖选越过输入框边界时，元素上的 `on_mouse_move` 就收不到了（指针不在它上面）。
+        // 这里挂一层**窗口级**监听：只在正在拖选时生效，事件离开元素范围也照收。
+        // gpui 的窗口监听是「注册后只管下一帧」，所以放在 paint 里每帧重挂。
+        if self.input.read(cx).is_selecting {
+            window.on_mouse_event({
+                let input = self.input.clone();
+                move |event: &MouseMoveEvent, phase, _window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble {
+                        return;
+                    }
+                    input.update(cx, |input, cx| {
+                        if input.is_selecting {
+                            let offset = input.index_for_mouse_position(event.position);
+                            input.select_to(offset, cx);
+                        }
+                    });
+                }
+            });
+            window.on_mouse_event({
+                let input = self.input.clone();
+                move |_: &MouseUpEvent, phase, _window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble {
+                        return;
+                    }
+                    input.update(cx, |input, _cx| input.is_selecting = false);
+                }
+            });
+        }
     }
 }
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_visible(window);
         // 失焦监听只能在这里挂（要有 window）。挂一次就够，用标志位记着。
         if !self.blur_hooked {
             self.blur_hooked = true;
