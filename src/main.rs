@@ -139,7 +139,21 @@ fn boot_mark(label: &str) {
     }
 }
 
+/// 调试：把自己收到的参数原样写进文件（验证 `run_command` 的引号保真度）。
+///
+/// `RunAny_RS.exe --echo-args <输出文件> 任意 参数 串`
+fn echo_args_to_file(path: &str) {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let _ = std::fs::write(path, args.join("\n"));
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--echo-args") {
+        if let Some(path) = std::env::args().nth(2) {
+            echo_args_to_file(&path);
+        }
+        return;
+    }
     // 单实例：再开一次 exe = **重启**（把老的关掉再接管）。
     // 不做这个的话托盘里会挂两个图标、热键互相抢，用户以为「没生效」。
     {

@@ -3668,16 +3668,50 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         Some((program.trim().to_string(), args))
     }
 
+    /// 拆出「程序」和**原样的参数串**（引号、`path=` 这些都保持用户写的形状）。
+    pub fn split_command_raw(line: &str) -> Option<(String, String)> {
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        if let Some(rest) = line.strip_prefix('"') {
+            let end = rest.find('"')?;
+            return Some((rest[..end].to_string(), rest[end + 1..].to_string()));
+        }
+        let lower = line.to_ascii_lowercase();
+        for extension in [".exe", ".com", ".bat", ".cmd", ".msi", ".lnk"] {
+            if let Some(position) = lower.find(extension) {
+                let end = position + extension.len();
+                if line[end..].is_empty() || line[end..].starts_with(' ') {
+                    return Some((line[..end].to_string(), line[end..].to_string()));
+                }
+            }
+        }
+        match line.find(' ') {
+            Some(index) => Some((line[..index].to_string(), line[index..].to_string())),
+            None => Some((line.to_string(), String::new())),
+        }
+    }
+
     /// 跑一条自定义命令行（`win.open-folder` 的第三方文件管理器就靠它）。
+    ///
+    /// 参数部分**原样**交给系统（`raw_arg`），不做 argv 拆分：
+    /// Directory Opus 的 `/acmd go … path="C://a b"` 是它自己解析的语法，
+    /// 拆成 argv 再拼回去时 `path=` 会被当成「相对路径」，Opus 就去解析
+    /// `它自己目录\path=C://…`（用户实测的错）。原样传就和在 cmd 里跑一致。
     pub fn run_command(line: &str) -> Result<(), String> {
-        let Some((program, args)) = split_command_line(line) else {
+        let Some((program, rest)) = split_command_raw(line) else {
             return Err("命令是空的".into());
         };
-        if program.is_empty() {
+        if program.trim().is_empty() {
             return Err("命令是空的".into());
         }
-        std::process::Command::new(&program)
-            .args(&args)
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new(program.trim());
+        if !rest.trim().is_empty() {
+            command.raw_arg(rest.trim_start());
+        }
+        command
             .spawn()
             .map(|_| ())
             .map_err(|err| format!("启动失败：{err}"))
@@ -4574,7 +4608,8 @@ pub use imp::{
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
-    sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line, enable_window, set_no_activate,
+    sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
+    split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
     install_input_hooks, set_key_gate, set_mouse_gate, numlock_on, press_numlock,
@@ -5270,6 +5305,18 @@ mod command_line_tests {
         let (program, args) = split_command_line(r"C:\Program Files\Notepad++\notepad++.exe -n5").expect("拆");
         assert_eq!(program, r"C:\Program Files\Notepad++\notepad++.exe");
         assert_eq!(args, vec!["-n5".to_string()]);
+    }
+
+
+    /// `run_command` 现在把参数**原样**交给系统：程序和参数必须分得干净。
+    #[test]
+    fn split_command_raw_keeps_arguments_verbatim() {
+        let line = r#""D:\软件\安装版\Directory Opus\dopusrt.exe" /acmd go OPENCONTAINER NEWTAB=findexisting path="D:\软件\绿色版2\FPilot\FP ilot.exe""#;
+        let (program, rest) = super::split_command_raw(line).expect("拆");
+        assert_eq!(program, r"D:\软件\安装版\Directory Opus\dopusrt.exe");
+        assert_eq!(rest, r#" /acmd go OPENCONTAINER NEWTAB=findexisting path="D:\软件\绿色版2\FPilot\FP ilot.exe""#);
+        // 参数里那对引号必须还在（Opus 靠它认出 path= 后面的整段）
+        assert!(rest.contains("path=\""));
     }
 
     /// 真的能起一个进程（whoami 只打印用户名，不碰用户任何程序）。
