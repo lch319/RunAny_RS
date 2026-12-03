@@ -871,8 +871,14 @@ fn spawn_key_script(cx: &mut App) {
 pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, cx: &mut App) {
     // 右键菜单里那几条不是普通动作：id 前缀认出来交给专门的处理器
     if let Some(rest) = id.strip_prefix("__ctx:") {
-        // **只**执行那条命令，不要把主菜单（置顶的那个）一起关掉
+        // 先把这个右键菜单收掉：
+        // · 主菜单开着时它是 quick_menu 那扇小窗 → close
+        // · 主菜单没开时（设置-菜单项的右键）它就是 popup 自己 → close_all
+        // 以前只关 quick_menu，设置页里点完一条菜单就赖在屏幕上不消失。
         crate::quick_menu::close(cx);
+        if is_open(cx) && !is_pinned(cx) {
+            close_all(cx);
+        }
         run_context_action(rest, cx);
         return;
     }
@@ -886,35 +892,9 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         eprintln!("[finish] id={id}");
     }
     if id.as_ref() == "__show_all__" {
-        // 「显示全部菜单」：**原地**换成不筛的完整菜单。
-        //
-        // 关键在 `set_full_menu(true)`：版式要从「筛选菜单」切回完整菜单
-        // （搜索框 / 快捷栏 / 高度基准都跟着变）。少了它，换完树窗口还是
-        // 筛选时那套尺寸 —— 也就是「菜单还是原来那么小」。
-        crate::layout::set_full_menu(true);
-        let state = cx.global::<MenuHost>().state.clone();
-        state.update(cx, |state, cx| {
-            state.rebuild_with(false, true);
-            state.reset();
-            cx.notify();
-        });
-        // 搜索框清空（否则内容全了、框里还留着上一轮的词）
-        let input = cx.global::<MenuHost>().search.clone();
-        input.update(cx, |input, cx| input.set_text("", cx));
-        // 旧的可视高度、以及每列「上次画的是哪版树」全部作废：
-        // 不清的话，新树恰好一样高时那一列不会重画（屏幕上留着旧内容），
-        // 键盘翻页也还按旧高度算
-        cx.update_global(|host: &mut MenuHost, _app: &mut App| {
-            if let Some(live) = host.live.as_mut() {
-                live.heights.clear();
-            }
-            for slot in host.slots.iter_mut() {
-                slot.revision = 0;
-                slot.height = -1.0;   // 逼 place() 重新 resize（它拿这个和算出来的比）
-                slot.width = -1.0;
-            }
-        });
-        sync(cx);
+        // 换树 + 重排窗口池放到**这一拍之后**：在点击回调里直接做，
+        // 等于在菜单自己的事件处理中途重建窗口，偶发卡死/半截菜单（甚至崩）。
+        cx.defer(apply_show_all);
         return;
     }
     println!("[popup-menu] 触发菜单项: {label} ({id})");
@@ -933,6 +913,18 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
     }
     let append = crate::settings::appends_selection(&id);
     run_actions(actions, append, None, false, cx);
+}
+
+/// 交给 `start` 的网址：空格换成 `%20`、去掉引号/换行。
+///
+/// 不处理的话，选中内容带空格时 `start "" https://…?q=Disney in`
+/// 会被 cmd 当成两个参数 —— 只搜到第一个词。
+fn url_for_shell(value: &str) -> String {
+    value
+        .trim()
+        .trim_matches('"')
+        .replace(' ', "%20")
+        .replace(['\r', '\n', '\t'], "")
 }
 
 /// 菜单项右键菜单里那几条（`__ctx:` 后面那半截）。
@@ -1445,7 +1437,11 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             if value.is_empty() {
                 return Ok(());
             }
-            spawn_command(&format!("start \"\" {value}")).map_err(|err| err.to_string())
+            // 选中内容里带空格时，`start "" https://…?q=Disney in` 会被 cmd 拆成两条：
+            // 只搜到 "Disney"。空格换成 %20 再整体加引号，`&` 之类的也不会被当成
+            // 命令分隔符。
+            let url = url_for_shell(value);
+            spawn_command(&format!("start \"\" \"{url}\"")).map_err(|err| err.to_string())
         }
         ActionKind::Keys => {
             if value.is_empty() {
@@ -1613,6 +1609,51 @@ fn spawn_shell(args: &[&str]) -> std::io::Result<()> {
 ///
 /// 走的就是「显示全部菜单」那一条代码路径 —— 手上没有选中内容时，
 /// 正常途径弹出来的本来就是完整菜单，压根没有那条入口可点。
+/// 「显示全部菜单」：**原地**换成不筛的完整菜单。
+///
+/// 在 `finish` 里用 `cx.defer` 调：换树 + 重排窗口池会动窗口，
+/// 在菜单自己的点击回调中途做，偶发卡死 / 半截菜单。
+fn apply_show_all(cx: &mut App) {
+    // 延迟这一拍之间菜单可能已经被关了（点了外面 / Esc）：那就什么都不做
+    if cx.global::<MenuHost>().live.is_none() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    // 关键在 `set_full_menu(true)`：版式要从「筛选菜单」切回完整菜单
+    // （搜索框 / 快捷栏 / 高度基准都跟着变）。少了它，换完树窗口还是
+    // 筛选时那套尺寸 —— 也就是「菜单还是原来那么小」。
+    crate::layout::set_full_menu(true);
+    let state = cx.global::<MenuHost>().state.clone();
+    state.update(cx, |state, cx| {
+        state.rebuild_with(false, true);
+        state.reset();
+        cx.notify();
+    });
+    // 搜索框清空（否则内容全了、框里还留着上一轮的词）
+    let input = cx.global::<MenuHost>().search.clone();
+    input.update(cx, |input, cx| input.set_text("", cx));
+    // 旧的可视高度、以及每列「上次画的是哪版树」全部作废：
+    // 不清的话，新树恰好一样高时那一列不会重画（屏幕上留着旧内容），
+    // 键盘翻页也还按旧高度算
+    cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+        if let Some(live) = host.live.as_mut() {
+            live.heights.clear();
+        }
+        for slot in host.slots.iter_mut() {
+            slot.revision = 0;
+            slot.height = -1.0; // 逼 place() 重新 resize（它拿这个和算出来的比）
+            slot.width = -1.0;
+        }
+    });
+    sync(cx);
+    if std::env::var_os("GPUI_MENU_DEBUG_SHOWALL").is_some() {
+        eprintln!(
+            "[showall] 换完完整菜单用了 {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
 pub fn show_all_now(cx: &mut App) {
     if cx.global::<MenuHost>().live.is_none() {
         return;
@@ -3263,5 +3304,21 @@ mod tests {
             assert_eq!(apply_key(&mut state, key, CARD), KeyOutcome::Idle);
         }
         assert_eq!(state.path, vec![0]);
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::url_for_shell;
+
+    /// 选中内容带空格时不能把 URL 拆成两条参数。
+    #[test]
+    fn spaces_in_url_become_percent20() {
+        assert_eq!(
+            url_for_shell("https://search.douban.com/movie/subject_search?search_text=Disney in"),
+            "https://search.douban.com/movie/subject_search?search_text=Disney%20in"
+        );
+        assert_eq!(url_for_shell("\"https://a.b/c d\""), "https://a.b/c%20d");
+        assert_eq!(url_for_shell("https://a.b/c\n"), "https://a.b/c");
     }
 }
