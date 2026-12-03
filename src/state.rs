@@ -101,7 +101,15 @@ impl MenuState {
     /// 不算完整（托盘菜单 / 只弹一支）时也会补一条「显示全部菜单」，
     /// 让任何「看不到全部」的形态都有出口。
     pub fn rebuild_with(&mut self, filter: bool, full: bool) {
+        let t0 = std::time::Instant::now();
         self.base = sample_menu_ex(filter, !full);
+        if std::env::var_os("GPUI_MENU_TIMING").is_some() {
+            println!(
+                "[state] 建树 {} 项，用 {}ms（filter={filter} full={full}）",
+                self.base.len(),
+                t0.elapsed().as_millis()
+            );
+        }
         self.menu = self.base.clone();
         self.revision = settings::revision();
         // 重新弹菜单时搜索框是空的，但状态里可能还留着上一轮搜过的词

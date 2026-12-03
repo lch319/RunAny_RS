@@ -522,7 +522,44 @@ fn open_with(cx: &mut App, source: Source) {
     // 一键直达已经抓过一遍：这一次直接用那份内容
     let keep = KEEP_SELECTION.with(|flag| flag.replace(false));
     if matches!(source, Source::All { capture: true, .. } | Source::Submenu(_)) && !keep {
-        crate::selection::capture();
+        // **先只试一次**：抓不到就立刻把菜单弹出来，别让用户干等。
+        //
+        // 以前是「最多试 3 次」（每次 300ms 上下），目标程序不理你的 Ctrl+C 时
+        // 光这一步就要一秒多，加上后面的实时生成，用户体感是「按了没反应」。
+        let captured = crate::selection::capture_quick();
+        if captured.is_none() {
+            // 后台再补两次；真抓到了就把菜单原地换成「按选中内容筛」那一版。
+            // 只在菜单还开着、用户还没开始打字的时候换，不然会打断操作。
+            let state = cx.global::<MenuHost>().state.clone();
+            cx.spawn(async move |cx| {
+                let found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        std::thread::sleep(std::time::Duration::from_millis(140));
+                        // `Rc<Selection>` 不能跨线程：只把纯数据带回来，主线程再装
+                        crate::selection::capture_plain(2)
+                    })
+                    .await;
+                let Some(found) = found else {
+                    return;
+                };
+                let _ = cx.update(|app| {
+                    if !is_open(app) {
+                        return;
+                    }
+                    crate::selection::install_plain(found);
+                    state.update(app, |state, cx| {
+                        if !state.query().is_empty() {
+                            return;
+                        }
+                        state.rebuild_with(true, false);
+                        cx.notify();
+                    });
+                    sync(app);
+                });
+            })
+            .detach();
+        }
         timing!(t0, "抓选中内容完成");
         if std::env::var_os("GPUI_MENU_DEBUG_LAYOUT").is_some() {
             eprintln!("[open] 抓取返回");

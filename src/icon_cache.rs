@@ -100,6 +100,15 @@ fn key_of(value: &str) -> String {
 /// **只记「有图标」的**，不记「查过没有」：本地程序索引第一次可能还没建好，
 /// 这时候问「WeChat.exe 在哪」会答不上来，记成「没有」就永远画不出图标了。
 pub fn badge_for(value: &str) -> Option<String> {
+    badge_for_inner(value, false)
+}
+
+/// 后台预热专用：允许现算（解路径 + 抠图标 + 存盘），慢也没关系。
+pub fn badge_for_warm(value: &str) -> Option<String> {
+    badge_for_inner(value, true)
+}
+
+fn badge_for_inner(value: &str, allow_build: bool) -> Option<String> {
     let key = key_of(value);
     if key.is_empty() {
         return None;
@@ -109,6 +118,10 @@ pub fn badge_for(value: &str) -> Option<String> {
     }
     let found = match lookup(&key) {
         Some(icon) => icon,
+        // **现算很贵**：解析程序路径（可能要问 Everything）+ 抠图标 + 存盘，
+        // 实测一条 100~200ms。菜单里 20 多项就是 4 秒 —— 用户体感「按了没反应」。
+        // 这里直接放弃，让启动时的后台 `warm` 慢慢补；补完会重画设置页和菜单。
+        None if !allow_build => return None,
         None => build(&key),
     };
     SEEN.with(|seen| seen.borrow_mut().insert(key, found.clone()));
@@ -166,7 +179,7 @@ pub fn warm(items: &[crate::settings::ItemSetting], auto_icons: bool) {
                     .iter()
                     .find(|step| step.kind == crate::settings::ActionKind::Run)
                 {
-                    let _ = badge_for(&step.value);
+                    let _ = badge_for_warm(&step.value);
                 }
             }
             walk(&item.children, auto_icons);

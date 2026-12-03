@@ -711,6 +711,44 @@ pub fn capture_quick() -> Option<Rc<Selection>> {
     capture_trying(1)
 }
 
+/// 跨线程搬运用的纯数据（`Rc<Selection>` 不能 Send）。
+///
+/// 抓取要发按键、要等剪贴板，只能在**后台线程**做；但选中内容是 thread_local 的，
+/// 所以后台抓完把这份数据交回主线程，由 [`install_snapshot`] 装进去。
+#[derive(Clone, Debug, Default)]
+pub struct PlainSelection {
+    pub kinds: Vec<SelectionKind>,
+    pub text: String,
+    pub files: Vec<String>,
+    pub image: Option<(u32, u32)>,
+}
+
+/// 后台线程：抓一次（或几次），只把纯数据带回来。
+pub fn capture_plain(attempts: usize) -> Option<PlainSelection> {
+    capture_trying(attempts).map(|selection| PlainSelection {
+        kinds: selection.kinds.clone(),
+        text: selection.text.clone(),
+        files: selection.files.clone(),
+        image: selection.image,
+    })
+}
+
+/// 主线程：把后台抓到的内容装进当前线程的选中状态。
+pub fn install_plain(plain: PlainSelection) {
+    set(Some(Rc::new(Selection {
+        kinds: plain.kinds,
+        text: plain.text,
+        files: plain.files,
+        image: plain.image,
+        snapshot: None,
+    })));
+}
+
+/// 后台补抓用：`attempts` 次机会（和 [`capture`] 同一套，只是数字可控）。
+pub fn capture_retrying(attempts: usize) -> Option<Rc<Selection>> {
+    capture_trying(attempts)
+}
+
 fn capture_trying(attempts: usize) -> Option<Rc<Selection>> {
     // 单元测试里**绝对不能**真的去抓：那会往测试控制台发 Ctrl+C、还要读剪贴板，
     // 轻则污染测试输出，重则直接 ACCESS_VIOLATION（0xc0000005）。
