@@ -31,6 +31,16 @@ image = "0.25"
 [target.'cfg(windows)'.dependencies]
 # 从 gpui 的窗口拿到原生 HWND（取消输入法组字要用它）
 raw-window-handle = "0.6"
+# 音量（WASAPI）/ 亮度（DDC-CI）走强类型绑定：手写 vtable 太容易错
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Devices_Display",
+    "Win32_Graphics_Gdi",
+] }
+
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",

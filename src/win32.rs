@@ -3611,6 +3611,26 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     }
 
     /// 打开一个文件夹：配了第三方文件管理器就用它，否则交给资源管理器。
+    /// 跑一条自定义命令行（`win.open-folder` 的第三方文件管理器就靠它）。
+    pub fn run_command(line: &str) -> Result<(), String> {
+        let mut parts = line.trim().splitn(2, ' ');
+        let program = parts.next().unwrap_or("").trim();
+        if program.is_empty() {
+            return Err("命令是空的".into());
+        }
+        let args = parts.next().unwrap_or("").trim();
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new(program);
+        if !args.is_empty() {
+            // 参数里可能有引号包着的路径：按空白切会被切坏，整串交给系统解析
+            command.raw_arg(args);
+        }
+        command
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("启动失败：{err}"))
+    }
+
     pub fn open_folder(path: &str) {
         let template = crate::settings::read(|settings| settings.folder_opener.clone());
         let template = template.trim().to_string();
@@ -4502,7 +4522,7 @@ pub use imp::{
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
-    sibling_processes, open_file_location, open_folder, open_url, enable_window, set_no_activate,
+    sibling_processes, open_file_location, open_folder, open_url, run_command, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
     install_input_hooks, set_key_gate, set_mouse_gate, numlock_on, press_numlock,

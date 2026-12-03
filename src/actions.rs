@@ -303,31 +303,22 @@ pub static BUILTINS: &[BuiltinDef] = &[
     BuiltinDef {
         id: "sys.volume",
         name: "调节音量",
-        desc: "音量加 / 减 / 静音（走系统媒体键）",
+        desc: "按百分比加 / 减 / 直接设到某个值；可以只改当前程序（WASAPI，不走媒体键）",
         category: Category::Media,
         params: &[
             ParamDef {
-                key: "action",
-                label: "做什么",
-                kind: ParamKind::Choice(&[
-                    ("up", "调大"),
-                    ("down", "调小"),
-                    ("mute", "静音开关"),
-                ]),
-                default: "mute",
-                hint: "「静音开关」是按一下切换",
+                key: "value",
+                label: "怎么调",
+                kind: ParamKind::Text,
+                default: "+2",
+                hint: "+2 加 2% · -2 减 2% · 30 设到 30% · mute / unmute 静音开关",
             },
             ParamDef {
-                key: "steps",
-                label: "按几下",
-                kind: ParamKind::Int {
-                    min: 1,
-                    max: 50,
-                    step: 1,
-                    unit: "下",
-                },
-                default: "2",
-                hint: "每下 2%，按 25 下就是从 0 到满",
+                key: "target",
+                label: "调谁的",
+                kind: ParamKind::Choice(&[("system", "系统总音量"), ("app", "当前应用")]),
+                default: "system",
+                hint: "「当前应用」= 前台窗口那个程序，别的程序音量不受影响",
             },
         ],
     },
@@ -352,20 +343,29 @@ pub static BUILTINS: &[BuiltinDef] = &[
     BuiltinDef {
         id: "sys.brightness",
         name: "调节屏幕亮度",
-        desc: "设置内屏亮度（0-100），走 WMI",
+        desc: "DDC/CI 直接控显示器（台式机外接屏也有效）",
         category: Category::Media,
-        params: &[ParamDef {
-            key: "level",
-            label: "亮度",
-            kind: ParamKind::Int {
-                min: 0,
-                max: 100,
-                step: 5,
-                unit: "%",
+        params: &[
+            ParamDef {
+                key: "value",
+                label: "怎么调",
+                kind: ParamKind::Text,
+                default: "+10",
+                hint: "+10 加 10 · -10 减 10 · 50 设到 50%",
             },
-            default: "60",
-            hint: "多数笔记本有效；外接显示器一般无效（那要用 DDC/CI）",
-        }],
+            ParamDef {
+                key: "display",
+                label: "哪台显示器",
+                kind: ParamKind::Choice(&[
+                    ("all", "全部"),
+                    ("cursor", "鼠标所在"),
+                    ("1", "显示器 1"),
+                    ("2", "显示器 2"),
+                ]),
+                default: "all",
+                hint: "多屏时可选；DDC/CI 不被支持的屏会跳过",
+            },
+        ],
     },
     // ---------------- 窗口 ----------------
     BuiltinDef {
@@ -559,7 +559,7 @@ pub static BUILTINS: &[BuiltinDef] = &[
             ParamDef {
                 key: "percent",
                 label: "比例",
-                kind: ParamKind::Int { min: 20, max: 300, step: 10, unit: "%" },
+                kind: ParamKind::Int { min: 20, max: 300, step: 1, unit: "%" },
                 default: "120",
                 hint: "中心保持不变，四周按比例伸缩",
             },
@@ -636,32 +636,21 @@ pub static BUILTINS: &[BuiltinDef] = &[
     BuiltinDef {
         id: "win.open-folder",
         name: "打开窗口所在目录",
-        desc: "在资源管理器里打开目标程序所在文件夹并选中它",
+        desc: "打开目标程序所在文件夹；可以换成第三方文件管理器（Directory Opus 等）",
         category: Category::Window,
-        params: &[P_TARGET, P_MATCH],
+        params: &[
+            P_TARGET,
+            P_MATCH,
+            ParamDef {
+                key: "command",
+                label: "用什么打开",
+                kind: ParamKind::Text,
+                default: "",
+                hint: "留空 = 资源管理器。可用 {path}（文件夹）/ {file}（程序本身），例如 dopusrt.exe /acmd go OPENCONTAINER NEWTAB=findexisting path={path}",
+            },
+        ],
     },
     // ---------------- 剪贴板 ----------------
-    BuiltinDef {
-        id: "clip.copy",
-        name: "复制",
-        desc: "给前台窗口发 Ctrl+C",
-        category: Category::Clipboard,
-        params: NONE,
-    },
-    BuiltinDef {
-        id: "clip.cut",
-        name: "剪切",
-        desc: "给前台窗口发 Ctrl+X",
-        category: Category::Clipboard,
-        params: NONE,
-    },
-    BuiltinDef {
-        id: "clip.paste",
-        name: "粘贴",
-        desc: "给前台窗口发 Ctrl+V",
-        category: Category::Clipboard,
-        params: NONE,
-    },
     BuiltinDef {
         id: "clip.clear",
         name: "清空剪贴板",
@@ -804,19 +793,6 @@ pub static BUILTINS: &[BuiltinDef] = &[
         desc: "把当前 IPv4 地址写进剪贴板",
         category: Category::Net,
         params: NONE,
-    },
-    BuiltinDef {
-        id: "net.open-url",
-        name: "打开网址",
-        desc: "用默认浏览器打开一个网址",
-        category: Category::Net,
-        params: &[ParamDef {
-            key: "url",
-            label: "网址",
-            kind: ParamKind::Text,
-            default: "https://",
-            hint: "不写 https:// 也能开",
-        }],
     },
 ];
 
@@ -1071,11 +1047,35 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
 
         // ---- 声音与屏幕 ----
         "sys.volume" => {
-            let times = values.int("steps", 2).clamp(1, 50) as usize;
-            match values.text("action", "mute").as_str() {
-                "up" => repeat_key(0xAF, times),
-                "down" => repeat_key(0xAE, times),
-                _ => repeat_key(0xAD, 1),
+            let pid = if values.text("target", "system") == "app" {
+                let hwnd = crate::win32::foreground_window();
+                crate::win32::window_process_id(hwnd)
+            } else {
+                0
+            };
+            let raw = values.text("value", "+2");
+            let Some(step) = crate::audiovol::parse_volume_step(&raw) else {
+                return Err(if crate::i18n::is_english() {
+                    format!("Can't understand \"{raw}\": use +2 / -2 / 30 / mute")
+                } else {
+                    format!("看不懂「{raw}」：可以写 +2 / -2 / 30 / mute")
+                });
+            };
+            match crate::audiovol::apply_volume(pid, &step) {
+                Some(value) => {
+                    eprintln!("[volume] 现在 {:.0}%", value * 100.0);
+                    Ok(())
+                }
+                None if pid != 0 => Err(if crate::i18n::is_english() {
+                    "This program has no audio session right now".into()
+                } else {
+                    "这个程序现在没有声音会话（没在放声音？）".into()
+                }),
+                None => Err(if crate::i18n::is_english() {
+                    "No default playback device".into()
+                } else {
+                    "找不到默认播放设备".into()
+                }),
             }
         }
         "sys.media" => {
@@ -1088,7 +1088,62 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
             repeat_key(vk, 1)
         }
         "sys.brightness" => {
-            let level = values.int("level", 60).clamp(0, 100);
+            let raw = values.text("value", "+10");
+            let Some((relative, amount)) = crate::audiovol::parse_brightness_step(&raw) else {
+                return Err(if crate::i18n::is_english() {
+                    format!("Can't understand \"{raw}\": use +10 / -10 / 50")
+                } else {
+                    format!("看不懂「{raw}」：可以写 +10 / -10 / 50")
+                });
+            };
+            let monitors = crate::audiovol::monitors();
+            if monitors.is_empty() {
+                return Err("没找到显示器".into());
+            }
+            let choice = values.text("display", "all");
+            let mut targets: Vec<&crate::audiovol::Monitor> = Vec::new();
+            match choice.as_str() {
+                "cursor" => {
+                    let (x, y) = crate::win32::cursor_position();
+                    if let Some(found) = monitors.iter().find(|monitor| {
+                        let (left, top, right, bottom) = monitor.rect;
+                        x >= left && x < right && y >= top && y < bottom
+                    }) {
+                        targets.push(found);
+                    }
+                }
+                "1" | "2" | "3" | "4" => {
+                    let index = choice.parse::<usize>().unwrap_or(1) - 1;
+                    if let Some(found) = monitors.get(index) {
+                        targets.push(found);
+                    }
+                }
+                _ => targets.extend(monitors.iter()),
+            }
+            if targets.is_empty() {
+                targets.extend(monitors.iter());
+            }
+            let mut changed = 0usize;
+            for monitor in targets {
+                let current = crate::audiovol::brightness_of(monitor.handle).unwrap_or(50) as i32;
+                let next = if relative {
+                    (current + amount).clamp(0, 100) as u32
+                } else {
+                    amount.clamp(0, 100) as u32
+                };
+                if crate::audiovol::set_brightness(monitor.handle, next) {
+                    changed += 1;
+                }
+            }
+            if changed > 0 {
+                return Ok(());
+            }
+            // DDC/CI 不通（笔记本内屏常见）：退回 WMI 那条老路
+            let level = if relative {
+                amount.clamp(0, 100)
+            } else {
+                amount.clamp(0, 100)
+            };
             let script = format!(
                 "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods).WmiSetBrightness(1,{level})"
             );
@@ -1425,14 +1480,28 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
                 let hwnd = target_window(&values)?;
                 let path = crate::win32::process_path_of_window(hwnd)
                     .ok_or("读不到这个窗口对应的程序路径")?;
-                crate::win32::open_folder(
-                    std::path::Path::new(&path)
-                        .parent()
-                        .map(|dir| dir.display().to_string())
-                        .unwrap_or(path)
-                        .as_str(),
-                );
-                Ok(())
+                let folder = std::path::Path::new(&path)
+                    .parent()
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_else(|| path.clone());
+                let custom = values.text("command", "");
+                if custom.trim().is_empty() {
+                    crate::win32::open_folder(&folder);
+                    return Ok(());
+                }
+                // `{path}` = 文件夹，`{file}` = 程序本身；带空格的会自动加引号
+                let quote = |text: &str| {
+                    if text.contains(' ') {
+                        format!("\"{text}\"")
+                    } else {
+                        text.to_string()
+                    }
+                };
+                let line = custom
+                    .replace("{path}", &quote(&folder))
+                    .replace("{folder}", &quote(&folder))
+                    .replace("{file}", &quote(&path));
+                crate::win32::run_command(&line)
             }
             #[cfg(not(windows))]
             {
@@ -2168,8 +2237,8 @@ mod tests {
     fn defaults_fill_every_param_with_a_default() {
         let def = find("sys.volume").unwrap();
         let values = defaults(def);
-        assert_eq!(values.get("action").map(String::as_str), Some("mute"));
-        assert_eq!(values.get("steps").map(String::as_str), Some("2"));
+        assert_eq!(values.get("value").map(String::as_str), Some("+2"));
+        assert_eq!(values.get("target").map(String::as_str), Some("system"));
     }
 
     /// `Plugins\ahkv1` 里的脚本能按文件名找到，并且认出它属于 v1。

@@ -7,6 +7,7 @@
 // release 不要控制台窗口；debug 保留，方便看 `println!` 的日志。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audiovol;
 mod autofill_runtime;
 mod autostart;
 mod backup;
@@ -348,6 +349,35 @@ fn main() {
 
         if show_main {
             cx.activate(true);
+        }
+
+        // 调试用：`GPUI_MENU_DEBUG_VOL=50` 直接设系统音量并回读（验 WASAPI 通不通）
+        if let Ok(value) = std::env::var("GPUI_MENU_DEBUG_VOL") {
+            if let Some(step) = crate::audiovol::parse_volume_step(&value) {
+                let before = crate::audiovol::read_volume(0);
+                let after = crate::audiovol::apply_volume(0, &step);
+                eprintln!("[vol] {value} before={before:?} after={after:?}");
+            }
+        }
+
+        // 调试用：`GPUI_MENU_DEBUG_BRIGHT=+5` 直接改亮度并回读
+        if let Ok(value) = std::env::var("GPUI_MENU_DEBUG_BRIGHT") {
+            if let Some((relative, amount)) = crate::audiovol::parse_brightness_step(&value) {
+                for monitor in crate::audiovol::monitors() {
+                    let before = crate::audiovol::brightness_of(monitor.handle);
+                    let next = match before {
+                        Some(current) if relative => (current as i32 + amount).clamp(0, 100) as u32,
+                        Some(_) => amount.clamp(0, 100) as u32,
+                        None => 50,
+                    };
+                    let ok = crate::audiovol::set_brightness(monitor.handle, next);
+                    eprintln!(
+                        "[bright] {} before={before:?} set={next} ok={ok} after={:?}",
+                        monitor.name,
+                        crate::audiovol::brightness_of(monitor.handle)
+                    );
+                }
+            }
         }
 
         // 调试用：`GPUI_MENU_DEBUG_PROG_BG=Everything` 模拟设置页的做法：
