@@ -1084,7 +1084,44 @@ impl ItemEditor {
             column = column.child(self.action_picker(index, &action.value, cx));
         } else if let Some(def) = crate::actions::find(&action.value) {
             for param in def.params {
-                column = column.child(self.param_control(index, param, action, cx));
+                let control = self.param_control(index, param, action, cx);
+                let quick = crate::actions::quick_values(&action.value, param.key);
+                if quick.is_empty() {
+                    column = column.child(control);
+                    continue;
+                }
+                // 快捷值：点一下直接填进输入框
+                let mut row = div().flex().items_center().gap(px(4.)).child(control);
+                for value in quick {
+                    let key = param.key.to_string();
+                    let text = value.to_string();
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("quick-{index}-{key}-{text}")))
+                            .h(px(20.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(9.5))
+                            .bg(theme::surface())
+                            .border_1()
+                            .border_color(theme::border())
+                            .text_color(theme::ui_text_secondary())
+                            .hover(|style| style.bg(theme::surface_hover()))
+                            .child(text.clone())
+                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                                this.set_action_param(index, &key, text.clone(), cx);
+                                window.refresh();
+                                cx.notify();
+                            })),
+                    );
+                }
+                column = column.child(row);
+            }
+            if action.value == "sys.brightness" {
+                column = column.child(self.brightness_preview());
             }
         }
         column.into_any_element()
@@ -1309,6 +1346,62 @@ impl ItemEditor {
             .into_any_element()
     }
 
+    /// 「调节屏幕亮度」下面那几行：每台显示器的名字、分辨率、当前亮度、可调范围。
+    fn brightness_preview(&self) -> AnyElement {
+        let monitors = crate::audiovol::monitors();
+        if monitors.is_empty() {
+            return div()
+                .text_size(px(9.5))
+                .text_color(theme::ui_text_tertiary())
+                .child(crate::i18n::t("没枚举到显示器"))
+                .into_any_element();
+        }
+        let mut box_ = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .p(px(5.))
+            .rounded(px(4.))
+            .bg(theme::surface_sunken());
+        for (order, monitor) in monitors.iter().enumerate() {
+            let current = crate::audiovol::brightness_of(monitor.handle);
+            let (width, height) = (
+                monitor.rect.2 - monitor.rect.0,
+                monitor.rect.3 - monitor.rect.1,
+            );
+            let detail = match current {
+                Some(value) => format!(
+                    "{}. {} · {}×{}{} · 亮度 {}（0-100）",
+                    order + 1,
+                    monitor.name,
+                    width,
+                    height,
+                    if monitor.primary { " · 主屏" } else { "" },
+                    value
+                ),
+                None => format!(
+                    "{}. {} · {}×{}{} · 不支持 DDC/CI",
+                    order + 1,
+                    monitor.name,
+                    width,
+                    height,
+                    if monitor.primary { " · 主屏" } else { "" }
+                ),
+            };
+            box_ = box_.child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(if current.is_some() {
+                        theme::ui_text_secondary()
+                    } else {
+                        theme::ui_text_tertiary()
+                    })
+                    .child(detail),
+            );
+        }
+        box_.into_any_element()
+    }
+
     /// 一个参数的控件：文本 / 数字 / 单选 / 开关。
     fn param_control(
         &self,
@@ -1325,8 +1418,12 @@ impl ItemEditor {
 
         let control = match &param.kind {
             crate::actions::ParamKind::Text => {
+                // 有快捷按钮的参数（音量 / 亮度的「怎么调」）输入框收窄，
+                // 右边那排按钮更好点
+                let quick = crate::actions::quick_values(&action.value, param.key);
+                let width = if quick.is_empty() { 0. } else { 92. };
                 match self.param_inputs.get(&(index, param.key.to_string())) {
-                    Some(input) => text_box(input, 0.),
+                    Some(input) => text_box(input, width),
                     None => div().into_any_element(),
                 }
             }

@@ -646,7 +646,7 @@ pub static BUILTINS: &[BuiltinDef] = &[
                 label: "用什么打开",
                 kind: ParamKind::Text,
                 default: "",
-                hint: "留空 = 资源管理器。可用 {path}（文件夹）/ {file}（程序本身），例如 dopusrt.exe /acmd go OPENCONTAINER NEWTAB=findexisting path={path}",
+                hint: "留空 = 资源管理器。动作自己提供 {target.folder}（文件夹）和 {target.exe}（程序路径），例如 dopusrt.exe /acmd go OPENCONTAINER NEWTAB=findexisting path={target.folder}；全局占位符（{selection} 等）在这里也能用",
             },
         ],
     },
@@ -795,6 +795,18 @@ pub static BUILTINS: &[BuiltinDef] = &[
         params: NONE,
     },
 ];
+
+/// 「怎么调」这类参数旁边的快捷按钮（值直接填进输入框）。
+///
+/// 之所以不放进 `ParamDef`：那是全静态表，40 多个字面量都得跟着加字段，
+/// 而真正需要快捷值的就这几条。
+pub fn quick_values(id: &str, key: &str) -> &'static [&'static str] {
+    match (id, key) {
+        ("sys.volume", "value") => &["-10", "-2", "+2", "+10", "mute"],
+        ("sys.brightness", "value") => &["-10", "+10", "50", "100"],
+        _ => &[],
+    }
+}
 
 /// 按 id 找一条动作。
 pub fn find(id: &str) -> Option<&'static BuiltinDef> {
@@ -982,7 +994,20 @@ fn work_area_of(hwnd: isize) -> (i32, i32, i32, i32) {
 /// 旧的 9 个「内置动作」枚举（`open-settings` / `quit` …）也走这里，
 /// 所以老配置不用迁移。
 pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String> {
-    let values = Values::new(params);
+    // 参数里的全局占位符（{selection} / {clipboard} / {date} …）在这个统一展开：
+    // 以前只有动作的 `value` 会展开，参数里写了也原样发出去。
+    let expanded: BTreeMap<String, String> = params
+        .iter()
+        .map(|(key, value)| {
+            let expanded = if value.contains('{') {
+                crate::placeholders::expand(value)
+            } else {
+                value.clone()
+            };
+            (key.clone(), expanded)
+        })
+        .collect();
+    let values = Values::new(&expanded);
     let id = id.trim();
 
     // 原版 RunAny 插件：**功能还没实现**。
@@ -1497,7 +1522,12 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
                         text.to_string()
                     }
                 };
+                // `{target.folder}` / `{target.exe}` 是**本动作**的占位符：
+                // 全局那个 `{path:名字}` 已经被占用了，同名会互相打架（用户报的坑）。
+                // 老的 `{path}/{folder}/{file}` 继续认，免得已有配置失效。
                 let line = custom
+                    .replace("{target.folder}", &quote(&folder))
+                    .replace("{target.exe}", &quote(&path))
                     .replace("{path}", &quote(&folder))
                     .replace("{folder}", &quote(&folder))
                     .replace("{file}", &quote(&path));
@@ -2239,6 +2269,17 @@ mod tests {
         let values = defaults(def);
         assert_eq!(values.get("value").map(String::as_str), Some("+2"));
         assert_eq!(values.get("target").map(String::as_str), Some("system"));
+    }
+
+    /// 动作自带的占位符不能和全局占位符同名（用户踩过：`{path}` 两边撞车）。
+    #[test]
+    fn action_local_placeholders_do_not_collide_with_global_ones() {
+        for name in ["target.folder", "target.exe"] {
+            assert!(
+                !crate::placeholders::is_global(name),
+                "{name} 和全局占位符重名了，换个前缀"
+            );
+        }
     }
 
     /// `Plugins\ahkv1` 里的脚本能按文件名找到，并且认出它属于 v1。

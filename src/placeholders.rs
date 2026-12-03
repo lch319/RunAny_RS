@@ -147,6 +147,11 @@ fn expand_braces(input: &str) -> String {
     out
 }
 
+/// 这个名字是不是**全局**占位符（动作自己造的占位符不能跟它同名）。
+pub fn is_global(name: &str) -> bool {
+    value(name).is_some()
+}
+
 /// 单个变量的值；名字不认识返回 `None`（占位符原样保留）。
 pub fn value(name: &str) -> Option<String> {
     let text = match name.trim() {
