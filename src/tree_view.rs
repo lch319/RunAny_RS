@@ -274,7 +274,14 @@ impl TreeView {
         });
         let mut subs = Vec::new();
         subs.push(cx.observe(&search, |this: &mut Self, input, cx| {
+            let previous = std::mem::take(&mut this.query);
             this.query = input.read(cx).text();
+            // 搜索清空了：把选中项的祖先都展开，别让用户「选中了却找不到在哪」
+            if previous.trim().is_empty() == false && this.query.trim().is_empty() {
+                if let Some(id) = this.selected_id.clone() {
+                    this.expand_ancestors(&id);
+                }
+            }
             cx.notify();
         }));
         let mut expanded = HashSet::new();
@@ -423,6 +430,38 @@ impl TreeView {
     ///
     /// 没筛选时按 `expanded` 决定铺到多深；筛选时**忽略展开状态**（匹配到就铺出来），
     /// 并且把命中项的祖先也留着 —— 否则匹配结果孤零零的，看不出它在哪一层。
+    /// 把某个菜单项的所有祖先展开（搜索清空后定位选中项用）。
+    fn expand_ancestors(&mut self, id: &str) {
+        let settings = settings::current();
+        fn walk(
+            items: &[settings::ItemSetting],
+            id: &str,
+            stack: &mut Vec<settings::ItemSetting>,
+            found: &mut Option<Vec<settings::ItemSetting>>,
+        ) {
+            for item in items {
+                if item.id == id {
+                    *found = Some(stack.clone());
+                    return;
+                }
+                stack.push(item.clone());
+                walk(&item.children, id, stack, found);
+                stack.pop();
+                if found.is_some() {
+                    return;
+                }
+            }
+        }
+        let mut found = None;
+        let mut stack = Vec::new();
+        walk(&settings.items, id, &mut stack, &mut found);
+        if let Some(ancestors) = found {
+            for ancestor in ancestors {
+                self.expanded.insert(ancestor.id);
+            }
+        }
+    }
+
     fn rows(&self) -> Vec<Row> {
         let items = self.root_items();
         let base = self.base_path();
@@ -1825,7 +1864,13 @@ fn add_button(
             // 顺手展开，省得刚建出来看不见里面的占位子项
             this.expanded.insert(id.clone());
         }
-        this.selected_id = Some(id);
+        this.select_only(&id);
+        let open_id = id.clone();
+        // 建完直接把编辑窗口打开：新建的项用户十有八九就是要马上填内容
+        cx.spawn(async move |_this, cx| {
+            let _ = cx.update(|app| crate::item_editor::open(&open_id, app));
+        })
+        .detach();
         window.refresh();
         cx.notify();
     });

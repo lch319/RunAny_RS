@@ -156,6 +156,8 @@ pub enum VolumeStep {
     Absolute(u8),
     Mute,
     Unmute,
+    /// 静音 ↔ 取消静音（看当前状态翻）
+    ToggleMute,
 }
 
 pub fn parse_volume_step(text: &str) -> Option<VolumeStep> {
@@ -166,7 +168,8 @@ pub fn parse_volume_step(text: &str) -> Option<VolumeStep> {
     let lower = text.to_ascii_lowercase();
     match lower.as_str() {
         "mute" | "静音" => return Some(VolumeStep::Mute),
-        "unmute" | "取消静音" => return Some(VolumeStep::Unmute),
+        "unmute" | "取消静音" | "非静音" => return Some(VolumeStep::Unmute),
+        "toggle" | "静音切换" | "切换静音" => return Some(VolumeStep::ToggleMute),
         _ => {}
     }
     let cleaned = lower.trim_end_matches('%').trim();
@@ -188,6 +191,11 @@ pub fn apply_volume(pid: u32, step: &VolumeStep) -> Option<f32> {
         }
         VolumeStep::Unmute => {
             write_mute(pid, false);
+            read_volume(pid)
+        }
+        VolumeStep::ToggleMute => {
+            let now = read_mute(pid).unwrap_or(false);
+            write_mute(pid, !now);
             read_volume(pid)
         }
         VolumeStep::Absolute(percent) => {
@@ -342,6 +350,8 @@ mod tests {
         assert_eq!(parse_volume_step("50%"), Some(VolumeStep::Absolute(50)));
         assert_eq!(parse_volume_step("mute"), Some(VolumeStep::Mute));
         assert_eq!(parse_volume_step("静音"), Some(VolumeStep::Mute));
+        assert_eq!(parse_volume_step("unmute"), Some(VolumeStep::Unmute));
+        assert_eq!(parse_volume_step("toggle"), Some(VolumeStep::ToggleMute));
         assert_eq!(parse_volume_step("abc"), None);
     }
 

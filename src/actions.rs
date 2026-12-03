@@ -796,13 +796,49 @@ pub static BUILTINS: &[BuiltinDef] = &[
     },
 ];
 
+/// 把「用什么打开」模板里的占位符换成实际路径。
+///
+/// 模板自己带引号的（`path="{target.exe}"`）**不再套一层** —— 之前直接
+/// `replace("{target.exe}", "\"C:////a b////x.exe//"")` 会得到
+/// `path=""C:////a b////x.exe""`，参数拆分时断在空格上（用户报的坑）。
+/// 模板不带引号时，路径里有空格才补引号。
+fn open_folder_command(template: &str, folder: &str, exe: &str) -> String {
+    let quote = |text: &str| {
+        if text.contains(' ') {
+            format!("\"{text}\"")
+        } else {
+            text.to_string()
+        }
+    };
+    let mut line = template.to_string();
+    for (token, value) in [
+        ("{target.folder}", folder),
+        ("{target.exe}", exe),
+        ("{path}", folder),
+        ("{folder}", folder),
+        ("{file}", exe),
+    ] {
+        let quoted_token = format!("\"{token}\"");
+        if line.contains(&quoted_token) {
+            // 模板里已经有引号：把值放进引号里，别把它们拆掉
+            line = line.replace(&quoted_token, &format!("\"{value}\""));
+        } else {
+            line = line.replace(token, &quote(value));
+        }
+    }
+    while line.contains("\"\"") {
+        line = line.replace("\"\"", "\"");
+    }
+    line
+}
+
 /// 「怎么调」这类参数旁边的快捷按钮（值直接填进输入框）。
 ///
 /// 之所以不放进 `ParamDef`：那是全静态表，40 多个字面量都得跟着加字段，
 /// 而真正需要快捷值的就这几条。
 pub fn quick_values(id: &str, key: &str) -> &'static [&'static str] {
     match (id, key) {
-        ("sys.volume", "value") => &["-10", "-2", "+2", "+10", "mute"],
+        ("sys.volume", "value") => &["-10", "-2", "+2", "+10", "mute", "unmute", "toggle"],
         ("sys.brightness", "value") => &["-10", "+10", "50", "100"],
         _ => &[],
     }
@@ -1525,12 +1561,7 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
                 // `{target.folder}` / `{target.exe}` 是**本动作**的占位符：
                 // 全局那个 `{path:名字}` 已经被占用了，同名会互相打架（用户报的坑）。
                 // 老的 `{path}/{folder}/{file}` 继续认，免得已有配置失效。
-                let line = custom
-                    .replace("{target.folder}", &quote(&folder))
-                    .replace("{target.exe}", &quote(&path))
-                    .replace("{path}", &quote(&folder))
-                    .replace("{folder}", &quote(&folder))
-                    .replace("{file}", &quote(&path));
+                let line = open_folder_command(&custom, &folder, &path);
                 crate::win32::run_command(&line)
             }
             #[cfg(not(windows))]
@@ -2269,6 +2300,24 @@ mod tests {
         let values = defaults(def);
         assert_eq!(values.get("value").map(String::as_str), Some("+2"));
         assert_eq!(values.get("target").map(String::as_str), Some("system"));
+    }
+
+
+    /// 用户那条 dopusrt 模板（`{path:dopusrt.exe}` 已被全局展开成带引号的路径）：
+    /// `path="{target.exe}"` 周围的引号要保留，值塞进引号里。
+    #[test]
+    fn open_folder_command_keeps_template_quotes() {
+        let template = r#""D:\软件\安装版\Directory Opus\dopusrt.exe" /acmd go OPENCONTAINER NEWTAB=findexisting path="{target.exe}""#;
+        let line = open_folder_command(template, r"D:\软件\绿色版2\FPilot", r"D:\软件\绿色版2\FPilot\FP ilot.exe");
+        assert!(!line.contains("\"\""), "不该出现连续引号：{line}");
+        assert!(line.ends_with(r#"path="D:\软件\绿色版2\FPilot\FP ilot.exe""#), "实际：{line}");
+        // 再拆一次：带空格的路径必须还是一个参数
+        let (program, args) = crate::win32::split_command_line(&line).expect("拆");
+        assert!(program.ends_with("dopusrt.exe"), "程序：{program}");
+        assert!(
+            args.iter().any(|arg| arg == r"path=D:\软件\绿色版2\FPilot\FP ilot.exe"),
+            "参数：{args:?}"
+        );
     }
 
     /// 动作自带的占位符不能和全局占位符同名（用户踩过：`{path}` 两边撞车）。
