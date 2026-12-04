@@ -1058,8 +1058,8 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
         if call.trim().is_empty() {
             return Err(crate::i18n::t("插件调用是空的：把原版那一串填进参数里").to_string());
         }
-        eprintln!("[popup-menu] 原版插件调用还没接上，先跳过：{call}");
-        return Ok(());
+        // 走 COM 去调那个**已经跑起来**的插件脚本（和原版一样）
+        return crate::runany_plugin::execute(&call);
     }
 
     // 「打开设置 / 退出程序」这几条要操作本进程（需要 `App`），所以在

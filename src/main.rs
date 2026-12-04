@@ -28,6 +28,7 @@ mod actions;
 mod autorule;
 mod icon;
 mod icon_cache;
+mod runany_plugin;
 mod item_editor;
 mod keypad;
 mod layout;
@@ -148,6 +149,17 @@ fn echo_args_to_file(path: &str) {
 }
 
 fn main() {
+    // 调试：`GPUI_MENU_DEBUG_PLUGIN="TestPlugin[Ping](a,b,c)"` 直接调一次插件并退出
+    if let Ok(call) = std::env::var("GPUI_MENU_DEBUG_PLUGIN") {
+        let started = runany_plugin::autostart_plugins();
+        eprintln!("[plugin] autostart={started}");
+        match runany_plugin::execute(&call) {
+            Ok(()) => eprintln!("[plugin] ok: {call}"),
+            Err(err) => eprintln!("[plugin] err: {err}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--echo-args") {
         if let Some(path) = std::env::args().nth(2) {
             echo_args_to_file(&path);
@@ -678,6 +690,16 @@ fn main() {
         // （设完在「设置 → 热键」里改，改完当场重新注册）
         hotkey::install(cx);
         boot_mark("全局快捷键就绪");
+
+        // 原版 RunAny 的插件脚本：把没在跑的那几个拉起来（它们靠 COM 注册表被调用）
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    crate::runany_plugin::autostart_plugins();
+                })
+                .await;
+        })
+        .detach();
 
         // 热字符串：在别的程序里敲一串字就执行菜单项（AHK 的 hotstring）。
         // 钩子只在真的配了短语时才装 —— 一条都没配就零开销。
