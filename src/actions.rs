@@ -1035,7 +1035,11 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
     let expanded: BTreeMap<String, String> = params
         .iter()
         .map(|(key, value)| {
-            let expanded = if value.contains('{') {
+            // 插件调用**不能**在这里展开：那一串是 `名字[函数](参数)` 的语法，
+            // 多选/多行内容塞进来之后，逗号和右括号会把参数切坏。
+            // 它的参数由 `runany_plugin` 在拆分之后逐个展开。
+            let skip = id == "runany-plugin" && key == "call";
+            let expanded = if !skip && value.contains('{') {
                 crate::placeholders::expand(value)
             } else {
                 value.clone()

@@ -263,6 +263,7 @@ fn page_from_key(key: &str) -> Option<Page> {
         "magic" | "一键直达" | "直达" | "正则直达" => Some(Page::Magic),
         "auto" | "自动规则" | "自动" | "规则" => Some(Page::Auto),
         "config" | "配置" | "配置备份" | "备份" => Some(Page::Config),
+        "plugins" | "plugin" | "插件" | "ahk插件" => Some(Page::Plugins),
         "about" | "关于" => Some(Page::About),
         _ => None,
     }
@@ -284,11 +285,12 @@ enum Page {
     Auto,
     Behavior,
     Config,
+    Plugins,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 15] = [
+    const ALL: [Page; 16] = [
         // 常规排最前：换机器、改开机启动这些是刚装完就要碰的
         Page::General,
         Page::Items,
@@ -304,6 +306,7 @@ impl Page {
         Page::Auto,
         Page::Behavior,
         Page::Config,
+        Page::Plugins,
         Page::About,
     ];
 
@@ -333,6 +336,7 @@ impl Page {
             Page::Auto => "自动规则",
             Page::Behavior => "行为与占位符",
             Page::Config => "配置与备份",
+            Page::Plugins => "AHK 插件",
             Page::About => "关于",
         }
     }
@@ -359,6 +363,7 @@ impl Page {
             Page::Auto => "自动规则",
             Page::Behavior => "行为",
             Page::Search => "搜索",
+            Page::Plugins => "AHK 插件",
             Page::Config => "配置",
             Page::About => "关于",
         }
@@ -384,6 +389,7 @@ impl Page {
             Page::Magic => "选中内容 + 一个快捷键 → 按规则表从上往下问，第一条命中就直接跑它，不弹菜单",
             Page::Behavior => "弹出前抓取选中内容；动作参数里的内置变量",
             Page::Config => "换菜单配置、备份与恢复、配置文件在哪",
+            Page::Plugins => "原版 RunAny 的插件脚本（Plugins\\RunPlugins）：哪些随本程序自启",
             Page::About => "快捷键与操作说明",
         }
     }
@@ -2511,6 +2517,7 @@ impl Render for SettingsView {
             Page::FileNames => self.file_names_page(&settings, cx),
             Page::Hotstrings => self.hotstrings_page(&settings, cx),
             Page::Auto => self.auto_page(&settings, cx),
+            Page::Plugins => self.plugins_page(&settings, cx),
             Page::Config => self.config_page(&settings, cx),
             Page::About => self.about_page(&settings, cx),
         };
@@ -7637,6 +7644,178 @@ impl SettingsView {
     /// 1. 菜单里用到的裸文件名 —— 每一行点「选文件」就**先展开所有同名候选**（点「用这个」钉住），
     ///    实在没有想要的，再点「打开文件对话框…」去系统里挑；
     /// 2. 查名字 —— 输入框里随便打一个文件名，列出索引里所有同名的完整路径。
+    /// AHK 插件页：列出 `Plugins\RunPlugins` 里的脚本，勾选哪些随本程序自启。
+    ///
+    /// 和原版「插件管理」对应，但只做这件事：原版那套「下载 / 删除 / 更新 / 权限」
+    /// 是给插件仓库用的，我们这边插件是用户自己拷进来的文件夹。
+    fn plugins_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let dir = crate::runany_plugin::plugins_dir();
+        let plugins = crate::runany_plugin::list_plugins();
+        let disabled: Vec<String> = settings.plugin_disabled.clone();
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(10.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(match &dir {
+                            Some(dir) => format!("{}（{} 个脚本）", dir.display(), plugins.len()),
+                            None => "找不到插件目录".to_string(),
+                        }),
+                )
+                .child(ghost_button(
+                    "打开插件目录",
+                    cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        if let Some(dir) = crate::runany_plugin::plugins_dir() {
+                            crate::win32::open_folder(&dir.display().to_string());
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ))
+                .child(ghost_button(
+                    "全部启动",
+                    cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        for plugin in crate::runany_plugin::list_plugins() {
+                            if plugin.registered {
+                                let _ = crate::runany_plugin::start_plugin(&plugin.name);
+                            }
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+
+        if plugins.is_empty() {
+            rows.push(
+                div()
+                    .px(px(9.))
+                    .py(px(14.))
+                    .text_size(px(11.))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(
+                        "还没有插件：把原版 RunAny 的 RunPlugins 文件夹拷到 Plugins/RunPlugins 下",
+                    )
+                    .into_any_element(),
+            );
+            return rows;
+        }
+
+        for plugin in plugins {
+            let name = plugin.name.clone();
+            let enabled = !disabled.iter().any(|item| item == &name);
+            let toggle_name = name.clone();
+            let start_name = name.clone();
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(9.))
+                    .h(px(26.))
+                    .rounded(px(5.))
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    // 自启开关：点名字前面的方框
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("plug-toggle-{name}")))
+                            .flex_none()
+                            .w(px(16.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .text_color(if enabled {
+                                theme::accent()
+                            } else {
+                                theme::ui_text_tertiary()
+                            })
+                            .child(if enabled { "☑" } else { "☐" })
+                            .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                                let toggle = toggle_name.clone();
+                                crate::settings::update(cx, |settings| {
+                                    if let Some(index) =
+                                        settings.plugin_disabled.iter().position(|item| item == &toggle)
+                                    {
+                                        settings.plugin_disabled.remove(index);
+                                    } else {
+                                        settings.plugin_disabled.push(toggle.clone());
+                                    }
+                                });
+                                window.refresh();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(190.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .child(format!("{name}.ahk")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(58.))
+                            .text_size(px(10.))
+                            .text_color(if plugin.registered {
+                                theme::ui_text_secondary()
+                            } else {
+                                theme::danger()
+                            })
+                            .child(if plugin.registered { "已注册" } else { "未注册" }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_tertiary())
+                            // 说明来自 RunAny_ObjReg.ini 的 [name] 段；
+                            // 精简版的 ini 里可能只有 [objreg]，那就显示版本或占位
+                            .child(if !plugin.desc.is_empty() {
+                                plugin.desc.clone()
+                            } else if !plugin.version.is_empty() {
+                                format!("版本 {}", plugin.version)
+                            } else {
+                                "—".to_string()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("plug-start-{name}")))
+                            .flex_none()
+                            .h(px(18.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_secondary())
+                            .hover(|style| style.bg(theme::surface()))
+                            .child("启动")
+                            .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                                let _ = crate::runany_plugin::start_plugin(&start_name);
+                                window.refresh();
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
     fn file_names_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let cfg = &settings.programs;
 

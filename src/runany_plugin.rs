@@ -109,7 +109,115 @@ fn split_args(text: &str) -> Vec<String> {
 /// `RunPlugins` 目录（跟 exe 放一起，和原版一样）。
 pub fn plugins_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join("RunPlugins"))
+    let root = exe.parent()?;
+    // 新约定：`Plugins\RunPlugins`（和 ahkv1/ahkv2 那些脚本放一起）；
+    // 老位置 `RunPlugins`（直接贴 exe 旁边）继续认，免得已有用户突然失效
+    let nested = root.join("Plugins").join("RunPlugins");
+    if nested.is_dir() {
+        return Some(nested);
+    }
+    let legacy = root.join("RunPlugins");
+    if legacy.is_dir() {
+        return Some(legacy);
+    }
+    Some(nested)
+}
+
+/// 插件脚本清单：`(名字, 脚本路径, 描述, 版本)`，按名字排序。
+pub struct PluginInfo {
+    pub name: String,
+    pub path: PathBuf,
+    pub desc: String,
+    pub version: String,
+    pub registered: bool,
+}
+
+pub fn list_plugins() -> Vec<PluginInfo> {
+    let Some(dir) = plugins_dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let ini = std::fs::read(dir.join("RunAny_ObjReg.ini"))
+        .ok()
+        .map(|bytes| match String::from_utf8(bytes.clone()) {
+            Ok(text) => text,
+            Err(_) => crate::win32::decode_ansi(&bytes).unwrap_or_default(),
+        })
+        .unwrap_or_default();
+    let sections = parse_sections(&ini);
+    // 原版 ini 的键大小写不统一（`huizz_System.ahk` vs `huiZz_System.ahk`），
+    // 统一转小写再查，否则一半插件的说明是空的
+    let lower = |section: &str| -> BTreeMap<String, String> {
+        sections
+            .get(section)
+            .map(|map| {
+                map.iter()
+                    .map(|(key, value)| (key.to_lowercase(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let names = lower("name");
+    let versions = lower("version");
+    let registered = registry();
+    let mut list: Vec<PluginInfo> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| !ext.eq_ignore_ascii_case("ahk"))
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let Some(stem) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let file = format!("{stem}.ahk");
+        let lookup = file.to_lowercase();
+        list.push(PluginInfo {
+            desc: names.get(&lookup).cloned().unwrap_or_default(),
+            version: versions.get(&lookup).cloned().unwrap_or_default(),
+            registered: registered.contains_key(&stem),
+            name: stem,
+            path,
+        });
+    }
+    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    list
+}
+
+/// ini 的所有段：段名 → (键 → 值)。
+fn parse_sections(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            current = line[1..line.len() - 1].trim().to_lowercase();
+            out.entry(current.clone()).or_default();
+            continue;
+        }
+        if current.is_empty() {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            out.entry(current.clone())
+                .or_default()
+                .insert(key.trim().to_string(), value.trim().to_string());
+        }
+    }
+    out
 }
 
 /// 读 `RunAny_ObjReg.ini` 的 `[objreg]` 段：插件名 → GUID。
@@ -349,10 +457,15 @@ fn prepare_arg(arg: &str) -> String {
             return path;
         }
     }
-    // 引号包着的原样去掉引号（AHK 那边按字符串收，不要带壳）
+    // 整串就是一个带引号的值时才剥引号（`"C://a b//x.exe"`）。
+    // 多选文件是 `"a b" c` 这种：只有第一段有引号，整串剥掉会把后面的引号
+    // 也吃掉（`C://a b\x" "C://c y`），插件那边就认不出两个路径了。
     let trimmed = expanded.trim();
     if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        return trimmed[1..trimmed.len() - 1].to_string();
+        let inner = &trimmed[1..trimmed.len() - 1];
+        if !inner.contains('"') {
+            return inner.to_string();
+        }
     }
     expanded
 }
@@ -376,36 +489,26 @@ fn any_ahk_running() -> bool {
 ///
 /// 返回启动了几个。
 pub fn autostart_plugins() -> usize {
-    let Some(dir) = plugins_dir() else {
+    // 已经有 AHK 在跑了（原版 RunAny 拉起来的）：一个都别动，
+    // 重复启动会触发插件的 #SingleInstance 把原来那份杀掉
+    if any_ahk_running() {
         return 0;
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return 0;
-    };
-    let known = registry();
+    }
     let Some(ahk) = crate::actions::ahk_path(crate::actions::ScriptLang::V1) else {
         return 0;
     };
+    let disabled = crate::settings::read(|settings| settings.plugin_disabled.clone());
     let mut started = 0usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.eq_ignore_ascii_case("ahk")) != Some(true) {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
+    for plugin in list_plugins() {
         // 没在 ini 里登记的（比如 ObjReg 工具本身）不自启：它不是「可调用的插件」
-        if !known.contains_key(stem) {
+        if !plugin.registered || disabled.iter().any(|name| name == &plugin.name) {
             continue;
         }
-        // 已经有 AHK 在跑了（原版 RunAny 拉起来的）：一个都别动，
-        // 重复启动会触发插件的 #SingleInstance 把原来那份杀掉
-        if any_ahk_running() {
-            return 0;
-        }
-        let spawned = std::process::Command::new(&ahk).arg(&path).spawn();
-        if spawned.is_ok() {
+        if std::process::Command::new(&ahk)
+            .arg(&plugin.path)
+            .spawn()
+            .is_ok()
+        {
             started += 1;
         }
     }
@@ -415,6 +518,21 @@ pub fn autostart_plugins() -> usize {
         std::thread::sleep(std::time::Duration::from_millis(600));
     }
     started
+}
+
+/// 启动单个插件脚本（插件管理窗口的「启动」按钮）。
+pub fn start_plugin(name: &str) -> Result<(), String> {
+    let Some(ahk) = crate::actions::ahk_path(crate::actions::ScriptLang::V1) else {
+        return Err("找不到 AutoHotkey v1".to_string());
+    };
+    let Some(plugin) = list_plugins().into_iter().find(|plugin| plugin.name == name) else {
+        return Err(format!("没有 {name}.ahk"));
+    };
+    std::process::Command::new(ahk)
+        .arg(&plugin.path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("启动失败：{err}"))
 }
 
 #[cfg(test)]

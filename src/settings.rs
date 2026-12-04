@@ -1567,6 +1567,15 @@ pub struct MenuSettings {
     /// 「打开文件夹」「打开文件所在位置」这些动作和设置页里的按钮都走它。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub folder_opener: String,
+    /// 原版 RunAny 插件（`Plugins\RunPlugins\*.ahk`）里哪些要随本程序自启。
+    ///
+    /// 存的是不带 `.ahk` 的名字。**空表 = 全部自启**（老用户从原版搬过来时
+    /// 不用挨个勾）；用户在插件管理里取消勾选之后才会写成具体名单。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_autostart: Vec<String>,
+    /// 用户在插件管理里**显式关掉**的那些（空表 = 全开）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_disabled: Vec<String>,
     /// 自动规则总开关
     #[serde(default = "default_true")]
     pub auto_enabled: bool,
@@ -2297,6 +2306,8 @@ impl MenuSettings {
             quick_search: QuickSearchSettings::default(),
             favorites: Vec::new(),
             folder_opener: String::new(),
+            plugin_autostart: Vec::new(),
+            plugin_disabled: Vec::new(),
             auto_enabled: true,
             auto_notice: true,
             auto_rules: Vec::new(),
