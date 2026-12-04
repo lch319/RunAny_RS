@@ -362,23 +362,17 @@ impl Selection {
         if self.files.is_empty() {
             return String::new();
         }
-        // 多选文件：**一行一个**（`\r\n`），不是空格拼成一行。
+        // 多选文件：**一行一个原始路径，不加引号**。
         //
-        // 原版 `%getZz%` 就是这个形状：插件里普遍写成
-        // `Loop, parse, getZz, `n, `r { … }` 一行一个路径来处理
-        // （交换文件名、批量改名这类）。空格拼一行的话插件只能拿到一团字符串，
-        // 路径里本身还带空格，根本切不开 —— 用户多选两个文件「没效果」就是这个。
-        self.files
-            .iter()
-            .map(|path| {
-                if path.contains(' ') {
-                    format!("\"{path}\"")
-                } else {
-                    path.clone()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\r\n")
+        // 这就是资源管理器正常复制出来的样子（CF_HDROP 的文本形态）：
+        //
+        //     C://a b\一.txt
+        //     C://二.txt
+        //
+        // 插件里普遍写成 `Loop, parse, getZz, `n, `r { … }` 一行一个来处理
+        // （交换文件名、批量改名这类），加引号反而要它自己再削一遍。
+        // 需要引号的是「接在命令行后面」那条路（见 `append_arg`），不是这里。
+        self.files.join("\r\n")
     }
 
     /// 菜单第一项长什么样：(图标位, 文字)。
@@ -1123,10 +1117,10 @@ mod tests {
             image: None,
             snapshot: None,
         };
-        // 带空格的路径自己加引号；多个文件一行一个（插件按 Loop, parse, `n 处理）
+        // 一行一个原始路径，不加引号（和资源管理器复制出来的一致）
         assert_eq!(
             selection.placeholder_text(),
-            "\"C:\\a b\\一.txt\"\r\nC:\\二.txt"
+            "C:\\a b\\一.txt\r\nC:\\二.txt"
         );
         let (badge, label) = selection.headline();
         assert_eq!(badge, "📄");
