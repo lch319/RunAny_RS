@@ -679,8 +679,10 @@ pub struct SettingsView {
     expanded_names: std::collections::HashSet<String>,
     /// 「文件名」页那一列的排序方式（按名字 / 按路径，正序 / 倒序）
     prog_sort: ProgSort,
-    /// 「AHK 插件」页的排序方式（点表头那行按钮循环切换）
+    /// 「AHK 插件」页的排序：列号（0 名称 / 1 运行状态 / 2 自启 / 3 描述）
     plugin_sort: u8,
+    /// 同一列再点一次就倒序
+    plugin_sort_desc: bool,
     /// 「文件名」页：只过滤「菜单里用到的裸文件名」那一列
     prog_name_filter: Entity<TextInput>,
     /// 上面那个输入框的订阅（要留住，掉了就不跟着改了）
@@ -1140,6 +1142,7 @@ impl SettingsView {
             expanded_names: std::collections::HashSet::new(),
             prog_sort: ProgSort::NameAsc,
             plugin_sort: 0,
+            plugin_sort_desc: false,
             prog_name_filter,
             _prog_name_sub: prog_name_sub,
             hs_after,
@@ -7647,24 +7650,33 @@ impl SettingsView {
     /// 1. 菜单里用到的裸文件名 —— 每一行点「选文件」就**先展开所有同名候选**（点「用这个」钉住），
     ///    实在没有想要的，再点「打开文件对话框…」去系统里挑；
     /// 2. 查名字 —— 输入框里随便打一个文件名，列出索引里所有同名的完整路径。
-    /// AHK 插件页：列出 `Plugins\RunPlugins` 里的脚本，勾选哪些随本程序自启。
+    /// AHK 插件页：列出插件脚本，勾选自启、启动/关闭/挂起、按列排序。
     ///
-    /// 和原版「插件管理」对应，但只做这件事：原版那套「下载 / 删除 / 更新 / 权限」
-    /// 是给插件仓库用的，我们这边插件是用户自己拷进来的文件夹。
+    /// 对应原版「插件管理」：两组（RunAny 插件脚本 / 独立插件脚本），
+    /// 列 = 名称、运行状态、自动启动、描述，点列头切换正序 / 倒序。
     fn plugins_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let dir = crate::runany_plugin::plugins_dir();
         let mut plugins = crate::runany_plugin::list_plugins();
         let disabled: Vec<String> = settings.plugin_disabled.clone();
-        // 排序：0 按名字 / 1 已注册优先 / 2 运行中优先（同组里还是按名字）
-        match self.plugin_sort % 3 {
-            1 => plugins.sort_by(|a, b| b.registered.cmp(&a.registered)),
-            2 => plugins.sort_by(|a, b| {
-                let left = crate::runany_plugin::running_pid(&a.name).is_some();
-                let right = crate::runany_plugin::running_pid(&b.name).is_some();
-                right.cmp(&left)
-            }),
-            _ => {}
-        }
+        let running_now = crate::runany_plugin::running_names();
+
+        // 排序：先按分组（RunAny 插件在前），再按选中的列
+        let column = self.plugin_sort % 4;
+        let desc = self.plugin_sort_desc;
+        plugins.sort_by(|a, b| {
+            let left_running = running_now.contains(&a.name);
+            let right_running = running_now.contains(&b.name);
+            let left_auto = !disabled.iter().any(|item| item == &a.name);
+            let right_auto = !disabled.iter().any(|item| item == &b.name);
+            let order = match column {
+                1 => right_running.cmp(&left_running),
+                2 => right_auto.cmp(&left_auto),
+                3 => a.desc.to_lowercase().cmp(&b.desc.to_lowercase()),
+                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            };
+            let order = if desc { order.reverse() } else { order };
+            order.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
 
         let mut rows: Vec<AnyElement> = Vec::new();
 
@@ -7694,18 +7706,6 @@ impl SettingsView {
                     }),
                 ))
                 .child(ghost_button(
-                    match self.plugin_sort % 3 {
-                        1 => "排序：已注册优先",
-                        2 => "排序：运行中优先",
-                        _ => "排序：按名称",
-                    },
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.plugin_sort = (this.plugin_sort + 1) % 3;
-                        window.refresh();
-                        cx.notify();
-                    }),
-                ))
-                .child(ghost_button(
                     "全部启动",
                     cx.listener(|_this, _: &ClickEvent, window, cx| {
                         for plugin in crate::runany_plugin::list_plugins() {
@@ -7720,6 +7720,68 @@ impl SettingsView {
                 .into_any_element(),
         );
 
+        // 列头：点一下换排序列，同一列再点切正序 / 倒序
+        let headers: [(u8, &'static str); 4] = [
+            (0, "名称"),
+            (1, "运行状态"),
+            (2, "自动启动"),
+            (3, "插件描述"),
+        ];
+        let mut head = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(9.))
+            .h(px(22.))
+            .text_size(px(10.))
+            .text_color(theme::ui_text_secondary())
+            .border_b_1()
+            .border_color(theme::border())
+            // 勾选列的空位
+            .child(div().w(px(16.)).flex_none());
+        for (index, label) in headers {
+            let arrow = if column == index {
+                if desc {
+                    " ▼"
+                } else {
+                    " ▲"
+                }
+            } else {
+                ""
+            };
+            let active = column == index;
+            head = head.child(
+                div()
+                    .id(SharedString::from(format!("plug-head-{index}")))
+                    .flex_none()
+                    .w(px(match index {
+                        0 => 190.,
+                        1 => 62.,
+                        2 => 62.,
+                        _ => 120.,
+                    }))
+                    .cursor_pointer()
+                    .text_color(if active {
+                        theme::accent()
+                    } else {
+                        theme::ui_text_secondary()
+                    })
+                    .hover(|style| style.text_color(theme::text_primary()))
+                    .child(format!("{label}{arrow}"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if this.plugin_sort % 4 == index {
+                            this.plugin_sort_desc = !this.plugin_sort_desc;
+                        } else {
+                            this.plugin_sort = index;
+                            this.plugin_sort_desc = false;
+                        }
+                        window.refresh();
+                        cx.notify();
+                    })),
+            );
+        }
+        rows.push(head.into_any_element());
+
         if plugins.is_empty() {
             rows.push(
                 div()
@@ -7727,20 +7789,32 @@ impl SettingsView {
                     .py(px(14.))
                     .text_size(px(11.))
                     .text_color(theme::ui_text_tertiary())
-                    .child(
-                        "还没有插件：把原版 RunAny 的 RunPlugins 文件夹拷到 Plugins/RunPlugins 下",
-                    )
+                    .child("还没有插件：把原版 RunAny 的 RunPlugins 文件夹拷到 Plugins/RunPlugins 下")
                     .into_any_element(),
             );
             return rows;
         }
 
+        let mut last_group = String::new();
         for plugin in plugins {
+            // 分组小标题（原版也是这么分的）
+            if plugin.group != last_group {
+                last_group = plugin.group.clone();
+                rows.push(
+                    div()
+                        .px(px(9.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .text_size(px(10.))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(last_group.clone())
+                        .into_any_element(),
+                );
+            }
             let name = plugin.name.clone();
             let enabled = !disabled.iter().any(|item| item == &name);
-            let running = crate::runany_plugin::running_pid(&name).is_some();
+            let running = running_now.contains(&name);
             let suspended = crate::runany_plugin::is_suspended(&name);
-            // 子目录里的脚本显示成 `RunAny_SearchBar\RunAny_SearchBar.ahk`
             let shown_path = dir
                 .as_ref()
                 .and_then(|root| plugin.path.strip_prefix(root).ok())
@@ -7752,12 +7826,11 @@ impl SettingsView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .px(px(9.))
-                    .h(px(26.))
+                    .h(px(24.))
                     .rounded(px(5.))
                     .hover(|style| style.bg(theme::surface_hover()))
-                    // 自启开关：点名字前面的方框
                     .child(
                         div()
                             .id(SharedString::from(format!("plug-toggle-{name}")))
@@ -7797,26 +7870,28 @@ impl SettingsView {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(58.))
-                            .text_size(px(10.))
-                            .text_color(if plugin.registered {
-                                theme::ui_text_secondary()
-                            } else {
-                                theme::danger()
-                            })
-                            .child(if plugin.registered { "已注册" } else { "未注册" }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(52.))
+                            .w(px(62.))
                             .text_size(px(10.))
                             .text_color(if running {
                                 theme::accent()
                             } else {
                                 theme::ui_text_tertiary()
                             })
-                            .child(if running { "运行中" } else { "未启动" }),
+                            .child(if suspended {
+                                "已挂起"
+                            } else if running {
+                                "运行中"
+                            } else {
+                                "未启动"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(62.))
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_secondary())
+                            .child(if enabled { "自启" } else { "不启" }),
                     )
                     .child(
                         div()
@@ -7825,14 +7900,12 @@ impl SettingsView {
                             .truncate()
                             .text_size(px(10.))
                             .text_color(theme::ui_text_tertiary())
-                            // 说明来自 RunAny_ObjReg.ini 的 [name] 段；
-                            // 精简版的 ini 里可能只有 [objreg]，那就显示版本或占位
                             .child(if !plugin.desc.is_empty() {
                                 plugin.desc.clone()
-                            } else if !plugin.version.is_empty() {
-                                format!("版本 {}", plugin.version)
-                            } else {
+                            } else if plugin.registered {
                                 "—".to_string()
+                            } else {
+                                "未注册（没有 GUID，菜单项调不到）".to_string()
                             }),
                     )
                     .child(
@@ -7889,7 +7962,6 @@ impl SettingsView {
                             .rounded(px(4.))
                             .cursor_pointer()
                             .text_size(px(10.))
-                            // 没在跑就挂个灰的：点了也没意义
                             .opacity(if running { 1.0 } else { 0.35 })
                             .text_color(if suspended {
                                 theme::accent()

@@ -77,8 +77,16 @@ fn split_args(text: &str) -> Vec<String> {
     let mut current = String::new();
     let mut in_quote = false;
     let mut depth = 0usize;
-    for ch in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
+            // AHK 的转义字符是反引号：`` `, `` 是一个逗号，不是参数分隔符
+            '`' => {
+                current.push(ch);
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            }
             '"' => {
                 in_quote = !in_quote;
                 current.push(ch);
@@ -98,10 +106,43 @@ fn split_args(text: &str) -> Vec<String> {
             _ => current.push(ch),
         }
     }
-    // 结尾那个（可能是空串）也要留着：`f(a,)` 是「两个参数，第二个是空」
     out.push(current.trim().to_string());
     if out.len() == 1 && out[0].is_empty() {
         return Vec::new();
+    }
+    // 切完再把 AHK 转义序列还原成真实字符：插件拿到的是「真逗号 / 真换行」，
+    // 而不是两个字面字符（原版也是这个意思，见它 ``, 换成 Chr(3) 再还原）。
+    out.into_iter().map(|arg| unescape_ahk(&arg)).collect()
+}
+
+/// 还原 AHK v1 的转义序列（反引号 + 字符）。
+///
+/// 规则表见 AHK 文档「转义序列」：
+/// ``, → ,`` `` `` ` `` → ` `` `n → 换行 `` `r → 回车 `` `t → Tab
+/// `` `% → % `` `; → ; `` `a/`b/`f/`v → 响铃/退格/换页/垂直 Tab
+fn unescape_ahk(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '`' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some(next) => match next {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'a' => out.push('\u{7}'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'v' => out.push('\u{b}'),
+                // `, `% `; `" 和 `` `` ``：去掉反引号，留下字符本身
+                other => out.push(other),
+            },
+            // 结尾孤零零一个反引号：原样留着
+            None => out.push('`'),
+        }
     }
     out
 }
@@ -127,6 +168,8 @@ pub fn plugins_dir() -> Option<PathBuf> {
 pub struct PluginInfo {
     pub name: String,
     pub path: PathBuf,
+    /// 分组：`RunAny插件脚本`（RunPlugins 目录）/ `独立插件脚本`（Plugins\ahkv*）
+    pub group: String,
     pub desc: String,
     pub version: String,
     pub registered: bool,
@@ -139,7 +182,7 @@ pub fn list_plugins() -> Vec<PluginInfo> {
     // **递归**扫子目录：`RunPlugins\RunAny_SearchBar\RunAny_SearchBar.ahk` 这种
     // 「脚本放在和自己同名的文件夹里」的插件很常见，只看一层会漏掉。
     let mut found: Vec<PathBuf> = Vec::new();
-    collect_scripts(&dir, 0, &mut found);
+    collect_scripts(&dir, &mut found);
     let ini = std::fs::read(dir.join("RunAny_ObjReg.ini"))
         .ok()
         .map(|bytes| match String::from_utf8(bytes.clone()) {
@@ -183,6 +226,7 @@ pub fn list_plugins() -> Vec<PluginInfo> {
         let file = format!("{stem}.ahk");
         let lookup = file.to_lowercase();
         list.push(PluginInfo {
+            group: "RunAny插件脚本".to_string(),
             desc: names.get(&lookup).cloned().unwrap_or_default(),
             version: versions.get(&lookup).cloned().unwrap_or_default(),
             registered: registered.contains_key(&stem),
@@ -190,27 +234,82 @@ pub fn list_plugins() -> Vec<PluginInfo> {
             path,
         });
     }
+    // 独立插件脚本：`Plugins\ahkv1|ahkv2` 下的 .ahk（原版也分这两组）
+    for lang in ["ahkv1", "ahkv2"] {
+        let Some(root) = plugins_dir() else { break };
+        let Some(base) = root.parent().map(|dir| dir.join(lang)) else {
+            break;
+        };
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let is_ahk = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("ahk"))
+                .unwrap_or(false);
+            if !is_ahk {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            list.push(PluginInfo {
+                name: stem.to_string(),
+                path,
+                group: "独立插件脚本".to_string(),
+                desc: String::new(),
+                version: String::new(),
+                registered: false,
+            });
+        }
+    }
     list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     list
 }
 
-/// 收集目录下所有 .ahk（最多往下钻 3 层，跳过 Lib 之类的公共库目录）。
-fn collect_scripts(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 3 {
-        return;
-    }
+/// 收集插件脚本。
+///
+/// 规则（跟原版一致）：
+/// - **根目录**下的 `*.ahk` 全算；
+/// - **第一层子目录**里，只认「文件名和目录名完全一样」的那个
+///   （`RunAny_SearchBar\RunAny_SearchBar.ahk` ✓，`XiaoYao_局部热键\历史版本\…` ✗）；
+/// - 再往下的子目录**不看**（历史版本、备份这类不该出现在插件列表里）。
+fn collect_scripts(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+            let folder = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
             // `Lib` 是插件之间的公共函数库（JSON.ahk 之类），不是可调用的插件
-            if name.eq_ignore_ascii_case("Lib") || name.starts_with('.') {
+            if folder.eq_ignore_ascii_case("Lib") || folder.starts_with('.') {
                 continue;
             }
-            collect_scripts(&path, depth + 1, out);
+            let want = format!("{folder}.ahk").to_lowercase();
+            let Ok(inner) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for item in inner.flatten() {
+                let candidate = item.path();
+                if !candidate.is_file() {
+                    continue;
+                }
+                let file = candidate
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if file == want {
+                    out.push(candidate);
+                }
+            }
             continue;
         }
         let is_ahk = path
@@ -638,6 +737,35 @@ fn pid_file(name: &str) -> Option<PathBuf> {
     Some(dir.join(format!("{name}.pid")))
 }
 
+/// 正在运行的插件脚本名（含手动双击启动的）。
+///
+/// 两条来源取并集：
+/// 1. AHK 脚本的隐藏主窗口标题（原版就是这么看的，手动启动的也算）；
+/// 2. 我们自己记的 pid 文件（用于「关闭」按钮）。
+pub fn running_names() -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    for title in crate::win32::ahk_window_scripts() {
+        // AHK v1 的窗口标题形如 `huiZz_Text.ahk - AutoHotkey v1.1.33`，
+        // 也可能是纯脚本名（`XiaoYao_plus`）。先把「 - AutoHotkey …」尾巴削掉。
+        let head = title
+            .split(" - AutoHotkey")
+            .next()
+            .unwrap_or(&title)
+            .trim()
+            .to_string();
+        let path = std::path::PathBuf::from(&head);
+        if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+            names.insert(stem.to_string());
+        }
+    }
+    for plugin in list_plugins() {
+        if running_pid(&plugin.name).is_some() {
+            names.insert(plugin.name);
+        }
+    }
+    names
+}
+
 /// 这个插件现在是不是我们启动的那一份（进程还活着）。
 pub fn running_pid(name: &str) -> Option<u32> {
     let path = pid_file(name)?;
@@ -789,5 +917,20 @@ mod tests {
             split_args(r#""C:/a, b.exe","x","f(a,b)""#),
             vec![r#""C:/a, b.exe""#, "\"x\"", "\"f(a,b)\""]
         );
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    /// AHK 转义：``,`` 不当分隔符、``n`` 变真换行、`` `` 变反引号。
+    #[test]
+    fn ahk_escapes_are_decoded() {
+        let bt = char::from(96);
+        let call = format!("p[f](a{bt},b,c{bt}n,{bt}{bt})");
+        let parsed = super::parse(&call).expect("解析");
+        assert_eq!(parsed.args.len(), 3, "{:?}", parsed.args);
+        assert_eq!(parsed.args[0], "a,b");
+        assert_eq!(parsed.args[1], "c\n");
+        assert_eq!(parsed.args[2], bt.to_string());
     }
 }

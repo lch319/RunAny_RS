@@ -149,6 +149,15 @@ fn echo_args_to_file(path: &str) {
 }
 
 fn main() {
+    if std::env::var_os("GPUI_MENU_DEBUG_PLUGINS").is_some() {
+        let dir = runany_plugin::plugins_dir();
+        eprintln!("[plugins] dir={dir:?}");
+        for plugin in runany_plugin::list_plugins() {
+            eprintln!("[plugins] {} | {} | {}", plugin.group, plugin.path.display(), plugin.name);
+        }
+        eprintln!("[plugins] running={:?}", runany_plugin::running_names());
+        return;
+    }
     // 调试：`GPUI_MENU_DEBUG_PLUGIN="TestPlugin[Ping](a,b,c)"` 直接调一次插件并退出
     if let Ok(call) = std::env::var("GPUI_MENU_DEBUG_PLUGIN") {
         let started = runany_plugin::autostart_plugins();
