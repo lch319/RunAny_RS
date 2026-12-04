@@ -297,6 +297,8 @@ pub struct ItemEditor {
     autofill_msg: Option<String>,
     /// 上一次「测试执行」的结果（动作区底部那行小字）
     test_msg: Option<String>,
+    /// 「打开窗口所在目录」的十字按钮抓到的东西：`(所在目录, 程序完整路径)`
+    window_probe: Option<(String, String)>,
     /// 自动生成：文件夹（多行，一行一个）
     autofill_dirs: Entity<crate::text_area::TextArea>,
     /// 自动生成：后缀（推荐 `mp4|mkv`；老的空格 / 逗号写法也认）
@@ -571,6 +573,7 @@ impl ItemEditor {
             autofill_open,
             autofill_msg: None,
             test_msg: None,
+            window_probe: None,
             autofill_dirs,
             autofill_exts,
             autofill_limit,
@@ -1430,9 +1433,80 @@ impl ItemEditor {
                 // 右边那排按钮更好点
                 let quick = crate::actions::quick_values(&action.value, param.key);
                 let width = if quick.is_empty() { 0. } else { 92. };
-                match self.param_inputs.get(&(index, param.key.to_string())) {
+                let field = match self.param_inputs.get(&(index, param.key.to_string())) {
                     Some(input) => text_box(input, width),
                     None => div().into_any_element(),
+                };
+                // 「打开窗口所在目录」这类要填路径的命令：给个十字准星。
+                // 按下去之后把鼠标放到目标窗口上，1.2 秒后自动取它的目录和程序路径。
+                if action.value == "win.open-folder" && param.key == "command" {
+                    let mut row = div().flex().items_center().gap(px(4.)).child(field);
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("probe-window-{index}")))
+                            .h(px(24.))
+                            .w(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .bg(theme::surface_sunken())
+                            .border_1()
+                            .border_color(theme::border_strong())
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(theme::ui_text_secondary())
+                            .hover(|style| style.bg(theme::surface_hover()))
+                            .child("✛")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.window_probe =
+                                    Some((crate::i18n::t("1.2 秒内把鼠标移到目标窗口上…").to_string(), String::new()));
+                                window.refresh();
+                                cx.notify();
+                                // 给用户时间把鼠标移过去，再取鼠标下的窗口
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(1200))
+                                        .await;
+                                    let hwnd = crate::win32::window_at_cursor();
+                                    let exe =
+                                        crate::win32::process_path_of_window(hwnd).unwrap_or_default();
+                                    let folder = std::path::Path::new(&exe)
+                                        .parent()
+                                        .map(|dir| dir.display().to_string())
+                                        .unwrap_or_default();
+                                    let _ = this.update(cx, |view, cx| {
+                                        view.window_probe = Some((
+                                            if folder.is_empty() {
+                                                crate::i18n::t("没取到（这个窗口没有对应程序）")
+                                                    .to_string()
+                                            } else {
+                                                folder
+                                            },
+                                            exe,
+                                        ));
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            })),
+                    );
+                    let mut column = div().flex().flex_col().gap(px(2.)).child(row);
+                    if let Some((folder, exe)) = self.window_probe.clone() {
+                        column = column.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .text_size(px(9.5))
+                                .text_color(theme::ui_text_tertiary())
+                                .child(format!("{} {folder}", crate::i18n::t("目录")))
+                                .child(format!("{} {exe}", crate::i18n::t("程序"))),
+                        );
+                    }
+                    column.into_any_element()
+                } else {
+                    field
                 }
             }
             crate::actions::ParamKind::Int {

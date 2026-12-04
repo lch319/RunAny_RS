@@ -136,9 +136,10 @@ pub fn list_plugins() -> Vec<PluginInfo> {
     let Some(dir) = plugins_dir() else {
         return Vec::new();
     };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
+    // **递归**扫子目录：`RunPlugins\RunAny_SearchBar\RunAny_SearchBar.ahk` 这种
+    // 「脚本放在和自己同名的文件夹里」的插件很常见，只看一层会漏掉。
+    let mut found: Vec<PathBuf> = Vec::new();
+    collect_scripts(&dir, 0, &mut found);
     let ini = std::fs::read(dir.join("RunAny_ObjReg.ini"))
         .ok()
         .map(|bytes| match String::from_utf8(bytes.clone()) {
@@ -163,8 +164,7 @@ pub fn list_plugins() -> Vec<PluginInfo> {
     let versions = lower("version");
     let registered = registry();
     let mut list: Vec<PluginInfo> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for path in found {
         if path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -192,6 +192,36 @@ pub fn list_plugins() -> Vec<PluginInfo> {
     }
     list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     list
+}
+
+/// 收集目录下所有 .ahk（最多往下钻 3 层，跳过 Lib 之类的公共库目录）。
+fn collect_scripts(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+            // `Lib` 是插件之间的公共函数库（JSON.ahk 之类），不是可调用的插件
+            if name.eq_ignore_ascii_case("Lib") || name.starts_with('.') {
+                continue;
+            }
+            collect_scripts(&path, depth + 1, out);
+            continue;
+        }
+        let is_ahk = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("ahk"))
+            .unwrap_or(false);
+        if is_ahk {
+            out.push(path);
+        }
+    }
 }
 
 /// ini 的所有段：段名 → (键 → 值)。
@@ -635,6 +665,41 @@ pub fn start_plugin(name: &str) -> Result<(), String> {
         let _ = std::fs::write(path, child.id().to_string());
     }
     Ok(())
+}
+
+/// 挂起 / 恢复（AHK 的托盘菜单「Suspend」，命令 id 65305）。
+///
+/// 只对我们自己启动的那份有效：挂起是往那个 AHK 进程的隐藏主窗口发 WM_COMMAND，
+/// 原版拉起的进程我们不知道 pid。
+pub fn toggle_suspend(name: &str) -> Result<bool, String> {
+    let Some(pid) = running_pid(name) else {
+        return Err("这个插件不是本程序启动的（可能是原版拉起的）".to_string());
+    };
+    let Some(hwnd) = crate::win32::window_of_pid(pid) else {
+        return Err("找不到这个插件的窗口（可能没在跑）".to_string());
+    };
+    crate::win32::post_wm_command(hwnd, 65305);
+    let now = !SUSPENDED.with(|set| set.borrow().contains(&name.to_string()));
+    SUSPENDED.with(|set| {
+        let mut set = set.borrow_mut();
+        if now {
+            set.insert(name.to_string());
+        } else {
+            set.remove(name);
+        }
+    });
+    Ok(now)
+}
+
+/// 哪些插件被我们挂起了（只记在本进程里，界面显示用）。
+thread_local! {
+    static SUSPENDED: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// 这个插件是不是被我们挂起了。
+pub fn is_suspended(name: &str) -> bool {
+    SUSPENDED.with(|set| set.borrow().contains(name))
 }
 
 /// 关掉我们自己启动的那一份。

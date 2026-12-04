@@ -3494,6 +3494,34 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     }
 
     /// 结束某个进程。`force` = 强杀（不给它保存的机会）。
+    /// 找属于这个 pid 的**顶层窗口**（隐藏的也算）—— 给 AHK 脚本发托盘菜单命令用。
+    pub fn window_of_pid(pid: u32) -> Option<isize> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
+        unsafe extern "system" fn walk(hwnd: *mut core::ffi::c_void, data: isize) -> i32 {
+            let (target, out) = &mut *(data as *mut (u32, Option<isize>));
+            let mut owner = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut owner);
+            if owner == *target && out.is_none() {
+                *out = Some(hwnd as isize);
+                return 0; // 找到一个就够
+            }
+            1
+        }
+        let mut pair: (u32, Option<isize>) = (pid, None);
+        unsafe {
+            EnumWindows(Some(walk), &mut pair as *mut _ as isize);
+        }
+        pair.1
+    }
+
+    /// 往窗口发一条 `WM_COMMAND`（AHK 的托盘菜单命令就是这么发的）。
+    pub fn post_wm_command(hwnd: isize, id: usize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_COMMAND};
+        unsafe {
+            PostMessageW(hwnd as *mut core::ffi::c_void, WM_COMMAND, id, 0);
+        }
+    }
+
     /// 这个 pid 还活着吗（插件管理里判断「我们启动的那份还在不在」）。
     pub fn process_alive(pid: u32) -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
@@ -4627,7 +4655,7 @@ pub use imp::{
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
-    process_alive,
+    process_alive, window_of_pid, post_wm_command,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

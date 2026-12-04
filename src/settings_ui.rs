@@ -679,6 +679,8 @@ pub struct SettingsView {
     expanded_names: std::collections::HashSet<String>,
     /// 「文件名」页那一列的排序方式（按名字 / 按路径，正序 / 倒序）
     prog_sort: ProgSort,
+    /// 「AHK 插件」页的排序方式（点表头那行按钮循环切换）
+    plugin_sort: u8,
     /// 「文件名」页：只过滤「菜单里用到的裸文件名」那一列
     prog_name_filter: Entity<TextInput>,
     /// 上面那个输入框的订阅（要留住，掉了就不跟着改了）
@@ -1137,6 +1139,7 @@ impl SettingsView {
             _ev_subs: ev_subs,
             expanded_names: std::collections::HashSet::new(),
             prog_sort: ProgSort::NameAsc,
+            plugin_sort: 0,
             prog_name_filter,
             _prog_name_sub: prog_name_sub,
             hs_after,
@@ -7650,8 +7653,18 @@ impl SettingsView {
     /// 是给插件仓库用的，我们这边插件是用户自己拷进来的文件夹。
     fn plugins_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let dir = crate::runany_plugin::plugins_dir();
-        let plugins = crate::runany_plugin::list_plugins();
+        let mut plugins = crate::runany_plugin::list_plugins();
         let disabled: Vec<String> = settings.plugin_disabled.clone();
+        // 排序：0 按名字 / 1 已注册优先 / 2 运行中优先（同组里还是按名字）
+        match self.plugin_sort % 3 {
+            1 => plugins.sort_by(|a, b| b.registered.cmp(&a.registered)),
+            2 => plugins.sort_by(|a, b| {
+                let left = crate::runany_plugin::running_pid(&a.name).is_some();
+                let right = crate::runany_plugin::running_pid(&b.name).is_some();
+                right.cmp(&left)
+            }),
+            _ => {}
+        }
 
         let mut rows: Vec<AnyElement> = Vec::new();
 
@@ -7676,6 +7689,18 @@ impl SettingsView {
                         if let Some(dir) = crate::runany_plugin::plugins_dir() {
                             crate::win32::open_folder(&dir.display().to_string());
                         }
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ))
+                .child(ghost_button(
+                    match self.plugin_sort % 3 {
+                        1 => "排序：已注册优先",
+                        2 => "排序：运行中优先",
+                        _ => "排序：按名称",
+                    },
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.plugin_sort = (this.plugin_sort + 1) % 3;
                         window.refresh();
                         cx.notify();
                     }),
@@ -7714,6 +7739,13 @@ impl SettingsView {
             let name = plugin.name.clone();
             let enabled = !disabled.iter().any(|item| item == &name);
             let running = crate::runany_plugin::running_pid(&name).is_some();
+            let suspended = crate::runany_plugin::is_suspended(&name);
+            // 子目录里的脚本显示成 `RunAny_SearchBar\RunAny_SearchBar.ahk`
+            let shown_path = dir
+                .as_ref()
+                .and_then(|root| plugin.path.strip_prefix(root).ok())
+                .map(|rel| rel.display().to_string().replace('/', "\\"))
+                .unwrap_or_else(|| format!("{name}.ahk"));
             let toggle_name = name.clone();
             let start_name = name.clone();
             rows.push(
@@ -7760,7 +7792,7 @@ impl SettingsView {
                             .w(px(190.))
                             .truncate()
                             .text_size(px(11.))
-                            .child(format!("{name}.ahk")),
+                            .child(shown_path),
                     )
                     .child(
                         div()
@@ -7841,6 +7873,37 @@ impl SettingsView {
                                 let target = name.clone();
                                 move |_this, _: &ClickEvent, window, cx| {
                                     let _ = crate::runany_plugin::stop_plugin(&target);
+                                    window.refresh();
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("plug-suspend-{name}")))
+                            .flex_none()
+                            .h(px(18.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            // 没在跑就挂个灰的：点了也没意义
+                            .opacity(if running { 1.0 } else { 0.35 })
+                            .text_color(if suspended {
+                                theme::accent()
+                            } else {
+                                theme::ui_text_tertiary()
+                            })
+                            .hover(|style| style.bg(theme::surface()))
+                            .child(if suspended { "恢复" } else { "挂起" })
+                            .on_click(cx.listener({
+                                let target = name.clone();
+                                move |_this, _: &ClickEvent, window, cx| {
+                                    if running {
+                                        let _ = crate::runany_plugin::toggle_suspend(&target);
+                                    }
                                     window.refresh();
                                     cx.notify();
                                 }
