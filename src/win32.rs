@@ -3494,6 +3494,24 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     }
 
     /// 结束某个进程。`force` = 强杀（不给它保存的机会）。
+    /// 这个 pid 还活着吗（插件管理里判断「我们启动的那份还在不在」）。
+    pub fn process_alive(pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            let _ = CloseHandle(handle);
+            ok && code == STILL_ACTIVE as u32
+        }
+    }
+
     pub fn kill_process(pid: u32, force: bool) -> bool {
         use windows_sys::Win32::System::Threading::{
             OpenProcess, TerminateProcess, PROCESS_TERMINATE,
@@ -4609,6 +4627,7 @@ pub use imp::{
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
+    process_alive,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

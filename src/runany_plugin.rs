@@ -348,14 +348,21 @@ fn execute_via_ahk(parsed: &Call, guid: &str) -> Result<(), String> {
     let script = temp.join("runany-plugin-call.ahk");
     let result = temp.join("runany-plugin-call.result");
     let _ = std::fs::remove_file(&result);
-    std::fs::write(&script, BRIDGE_SCRIPT)
-        .map_err(|err| format!("写不下桥接脚本：{err}"))?;
+
+    // 参数**直接写进脚本**，不走命令行。
+    //
+    // 多选文件是 `\r\n` 分隔的一整串，走 `A_Args` 时 Windows/CRT 怎么处理换行
+    // 不好保证（很可能被当成参数分隔符吃掉），插件那边就只收到第一行。
+    // 内联成字符串字面量最稳：`args.Push("...")`。
+    let mut body = String::from(AHK_HEAD);
+    for arg in &parsed.args {
+        body.push_str(&format!("args.Push(\"{}\")\n", ahk_string(&prepare_arg(arg))));
+    }
+    body.push_str(&bridge_tail(guid, &parsed.function));
+    std::fs::write(&script, body).map_err(|err| format!("写不下桥接脚本：{err}"))?;
 
     let mut command = std::process::Command::new(&ahk);
-    command.arg(&script).arg(guid).arg(&parsed.function);
-    for arg in &parsed.args {
-        command.arg(prepare_arg(arg));
-    }
+    command.arg(&script);
     let mut child = command
         .spawn()
         .map_err(|err| format!("起不了 AutoHotkey：{err}"))?;
@@ -400,49 +407,70 @@ fn execute_via_ahk(parsed: &Call, guid: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 桥接脚本：和原版 `PluginsObjRegRun` 里那两行等价。
-const BRIDGE_SCRIPT: &str = r#"#NoTrayIcon
+/// AHK v1 字符串字面量里的转义。
+///
+/// - `"` → `""`（AHK 用两个引号表示一个引号）
+/// - 反引号本身 → `` `` ``（它是 AHK 的转义字符）
+/// - 换行 → `` `r`n ``／`` `n ``，这样多选那一串能原样进到插件里
+fn ahk_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\"\""),
+            '`' => out.push_str("``"),
+            '\r' => out.push_str("`r"),
+            '\n' => out.push_str("`n"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// 桥接脚本开头（后面按参数条数拼 `args.Push(...)`）。
+const AHK_HEAD: &str = r#"#NoTrayIcon
 #SingleInstance, Off
 SetBatchLines, -1
 result := A_Temp . "\\runany-plugin-call.result"
 try {
     f := FileOpen(result, "w", "UTF-8")
-    if (f)
+    if (f) {
         f.Write("")
-    if (f)
         f.Close()
+    }
 } catch {
 }
-try {
-    guid := A_Args[1], fn := A_Args[2]
-    args := []
-    i := 3
-    while (i <= A_Args.MaxIndex()) {
-        args.Push(A_Args[i])
-        i += 1
-    }
-    obj := ComObjActive(guid)
+args := []
+"#;
+
+/// 桥接脚本结尾：取对象、调函数、用退出码表达成败。
+fn bridge_tail(guid: &str, function: &str) -> String {
+    format!(
+        r#"try {{
+    obj := ComObjActive("{guid}")
     if (args.MaxIndex() = "")
-        obj[fn]()
+        obj["{function}"]()
     else
-        obj[fn](args*)
+        obj["{function}"](args*)
     ExitApp, 0
-} catch e {
-    ; v1 里 `%e%` 打不出内容（异常是对象），要取 e.Message
+}} catch e {{
     msg := "unknown"
     try msg := e.Message
     try msg .= " @" . e.What
-    try {
+    try {{
         f := FileOpen(result, "w", "UTF-8")
-        if (f) {
+        if (f) {{
             f.Write("ERR: " . msg)
             f.Close()
-        }
-    } catch {
-    }
+        }}
+    }} catch {{
+    }}
     ExitApp, 1
+}}
+"#
+    )
 }
-"#;
+
+
 
 /// 参数预处理：展开占位符，再处理原版那个 `%"clash.exe"%`「只写名字」的写法。
 fn prepare_arg(arg: &str) -> String {
@@ -520,6 +548,26 @@ pub fn autostart_plugins() -> usize {
     started
 }
 
+/// 我们自己拉起来的插件进程，pid 记在 `Plugins\.pids\<名字>.pid`。
+///
+/// 不记的话「关闭」就只能瞎猜（原版用窗口标题找，多开时会误杀）。
+fn pid_file(name: &str) -> Option<PathBuf> {
+    let dir = plugins_dir()?.parent()?.join(".pids");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join(format!("{name}.pid")))
+}
+
+/// 这个插件现在是不是我们启动的那一份（进程还活着）。
+pub fn running_pid(name: &str) -> Option<u32> {
+    let path = pid_file(name)?;
+    let pid: u32 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
+    if crate::win32::process_alive(pid) {
+        Some(pid)
+    } else {
+        None
+    }
+}
+
 /// 启动单个插件脚本（插件管理窗口的「启动」按钮）。
 pub fn start_plugin(name: &str) -> Result<(), String> {
     let Some(ahk) = crate::actions::ahk_path(crate::actions::ScriptLang::V1) else {
@@ -528,11 +576,30 @@ pub fn start_plugin(name: &str) -> Result<(), String> {
     let Some(plugin) = list_plugins().into_iter().find(|plugin| plugin.name == name) else {
         return Err(format!("没有 {name}.ahk"));
     };
-    std::process::Command::new(ahk)
+    let child = std::process::Command::new(ahk)
         .arg(&plugin.path)
         .spawn()
-        .map(|_| ())
-        .map_err(|err| format!("启动失败：{err}"))
+        .map_err(|err| format!("启动失败：{err}"))?;
+    if let Some(path) = pid_file(name) {
+        let _ = std::fs::write(path, child.id().to_string());
+    }
+    Ok(())
+}
+
+/// 关掉我们自己启动的那一份。
+pub fn stop_plugin(name: &str) -> Result<(), String> {
+    let Some(pid) = running_pid(name) else {
+        return Err("这个插件不是本程序启动的（可能是原版拉起的），请到它的托盘菜单退出".to_string());
+    };
+    let ok = crate::win32::kill_process(pid, true);
+    if let Some(path) = pid_file(name) {
+        let _ = std::fs::remove_file(path);
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err("结束进程失败（可能已经退出）".to_string())
+    }
 }
 
 #[cfg(test)]
@@ -587,7 +654,20 @@ mod tests {
         assert!(!map.contains_key("XiaoYao_plus.ahk"));
     }
 
+    /// 多选那串（多行）要能原样变成 AHK 字符串字面量。
     #[test]
+    fn escapes_multi_line_argument_for_ahk() {
+        let q = char::from(34);
+        let s = char::from(92);
+        let text = format!(
+            "{q}C:{s}a b{s}x.txt{q}\r\n{q}C:{s}c y.txt{q}"
+        );
+        let escaped = super::ahk_string(&text);
+        assert!(escaped.contains("`r`n"), "换行要转成 `r`n：{escaped}");
+        assert!(!escaped.contains('\r') && !escaped.contains('\n'), "不该留真换行");
+        assert!(escaped.matches("``").count() == 0, "没有反引号就不该多出来");
+    }
+
     fn commas_inside_quotes_or_brackets_are_not_separators() {
         assert_eq!(
             split_args(r#""C:/a, b.exe","x","f(a,b)""#),

@@ -7713,6 +7713,7 @@ impl SettingsView {
         for plugin in plugins {
             let name = plugin.name.clone();
             let enabled = !disabled.iter().any(|item| item == &name);
+            let running = crate::runany_plugin::running_pid(&name).is_some();
             let toggle_name = name.clone();
             let start_name = name.clone();
             rows.push(
@@ -7775,6 +7776,18 @@ impl SettingsView {
                     )
                     .child(
                         div()
+                            .flex_none()
+                            .w(px(52.))
+                            .text_size(px(10.))
+                            .text_color(if running {
+                                theme::accent()
+                            } else {
+                                theme::ui_text_tertiary()
+                            })
+                            .child(if running { "运行中" } else { "未启动" }),
+                    )
+                    .child(
+                        div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -7808,6 +7821,54 @@ impl SettingsView {
                                 let _ = crate::runany_plugin::start_plugin(&start_name);
                                 window.refresh();
                                 cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("plug-stop-{name}")))
+                            .flex_none()
+                            .h(px(18.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_tertiary())
+                            .hover(|style| style.bg(theme::surface()))
+                            .child("关闭")
+                            .on_click(cx.listener({
+                                let target = name.clone();
+                                move |_this, _: &ClickEvent, window, cx| {
+                                    let _ = crate::runany_plugin::stop_plugin(&target);
+                                    window.refresh();
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("plug-edit-{name}")))
+                            .flex_none()
+                            .h(px(18.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_tertiary())
+                            .hover(|style| style.bg(theme::surface()))
+                            .child("编辑")
+                            .on_click(cx.listener({
+                                let target = plugin.path.clone();
+                                move |_this, _: &ClickEvent, window, cx| {
+                                    let _ = std::process::Command::new("notepad.exe")
+                                        .arg(&target)
+                                        .spawn();
+                                    window.refresh();
+                                    cx.notify();
+                                }
                             })),
                     )
                     .into_any_element(),
