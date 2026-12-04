@@ -355,11 +355,21 @@ fn execute_via_ahk(parsed: &Call, guid: &str) -> Result<(), String> {
     // 不好保证（很可能被当成参数分隔符吃掉），插件那边就只收到第一行。
     // 内联成字符串字面量最稳：`args.Push("...")`。
     let mut body = String::from(AHK_HEAD);
+    if std::env::var_os("GPUI_MENU_DEBUG_PLUGIN").is_some() {
+        for (index, arg) in parsed.args.iter().enumerate() {
+            eprintln!("[plugin] arg{index} 原文={arg:?} 预处理后={:?}", prepare_arg(arg));
+        }
+    }
     for arg in &parsed.args {
         body.push_str(&format!("args.Push(\"{}\")\n", ahk_string(&prepare_arg(arg))));
     }
     body.push_str(&bridge_tail(guid, &parsed.function));
-    std::fs::write(&script, body).map_err(|err| format!("写不下桥接脚本：{err}"))?;
+    // **必须带 UTF-8 BOM**：AHK v1 默认按系统 ANSI(GBK) 读 .ahk，我们写的是 UTF-8，
+    // 中文路径会变成 `D://涓嬭浇//…` 这种乱码（用户实测）。带 BOM 它才按 UTF-8 读。
+    let mut bytes = Vec::with_capacity(body.len() + 3);
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(body.as_bytes());
+    std::fs::write(&script, bytes).map_err(|err| format!("写不下桥接脚本：{err}"))?;
 
     let mut command = std::process::Command::new(&ahk);
     command.arg(&script);
@@ -430,7 +440,7 @@ fn ahk_string(text: &str) -> String {
 const AHK_HEAD: &str = r#"#NoTrayIcon
 #SingleInstance, Off
 SetBatchLines, -1
-result := A_Temp . "\\runany-plugin-call.result"
+result := A_Temp . "\runany-plugin-call.result"
 try {
     f := FileOpen(result, "w", "UTF-8")
     if (f) {
@@ -472,9 +482,50 @@ fn bridge_tail(guid: &str, function: &str) -> String {
 
 
 
+/// 把 `%getZz%` / `{selection}` 换成选中内容的**原始文本**（保留换行）。
+fn inject_selection(arg: &str) -> String {
+    if !arg.contains('%') && !arg.contains('{') {
+        return arg.to_string();
+    }
+    let Some(text) = crate::selection::current().map(|selection| selection.placeholder_text())
+    else {
+        return arg.to_string();
+    };
+    if text.is_empty() {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + text.len());
+    let mut rest = arg;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + 1..];
+        match tail.char_indices().take(40).find(|(_, ch)| *ch == '%') {
+            Some((close, _)) if tail[..close].trim().eq_ignore_ascii_case("getZz") => {
+                out.push_str(&text);
+                rest = &tail[close + 1..];
+            }
+            _ => {
+                out.push('%');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("{selection}", &text)
+}
+
 /// 参数预处理：展开占位符，再处理原版那个 `%"clash.exe"%`「只写名字」的写法。
 fn prepare_arg(arg: &str) -> String {
-    let expanded = crate::placeholders::expand(arg);
+    // 先把「选中内容」**原样**塞进去，再交给通用展开。
+    //
+    // 通用的 `placeholders::expand` 会走 `flatten()`（把换行压成空格），
+    // 那是给「一行命令」用的；插件参数要的是资源管理器复制出来的原样
+    // —— 多选文件一行一个，插件靠换行切分（`Loop, parse, getZz, `n`）。
+    let injected = inject_selection(arg);
+    let expanded = crate::placeholders::expand(&injected);
+    if std::env::var_os("GPUI_MENU_DEBUG_PLUGIN").is_some() {
+        eprintln!("[prep] in={arg:?} injected={injected:?} expanded={expanded:?}");
+    }
     // `%"QQ.exe"%` = 让 RunAny 自己把文件名解析成完整路径
     if let Some(inner) = expanded
         .trim()

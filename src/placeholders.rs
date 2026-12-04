@@ -498,3 +498,4 @@ mod tests {
         assert!(!empty.contains('{'), "path 占位符应该被替换（解析不到则为空）");
     }
 }
+

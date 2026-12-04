@@ -372,7 +372,11 @@ impl Selection {
         // 插件里普遍写成 `Loop, parse, getZz, `n, `r { … }` 一行一个来处理
         // （交换文件名、批量改名这类），加引号反而要它自己再削一遍。
         // 需要引号的是「接在命令行后面」那条路（见 `append_arg`），不是这里。
-        self.files.join("\r\n")
+        let joined = self.files.join("\r\n");
+        if std::env::var_os("GPUI_MENU_DEBUG_PLUGIN").is_some() {
+            eprintln!("[sel] files={:?} joined={:?} has_text={}", self.files, joined, self.has(SelectionKind::Text));
+        }
+        joined
     }
 
     /// 菜单第一项长什么样：(图标位, 文字)。
