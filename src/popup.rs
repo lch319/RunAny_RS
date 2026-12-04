@@ -1413,6 +1413,17 @@ fn run_actions(
                     index + 1,
                     step.summary()
                 );
+                // 以前只打日志，用户点了没反应也不知道为什么（「没效果」）。
+                // 在鼠标旁边弹一句，至少能看到失败原因。
+                let text = if crate::i18n::is_english() {
+                    format!("Action failed: {err}")
+                } else {
+                    format!("执行失败：{err}")
+                };
+                let _ = cx.update(|app| {
+                    crate::hint::show_tip(app, &text);
+                    crate::hint::hide_soon(app, 5000);
+                });
             }
             if step.delay_ms > 0 {
                 cx.background_executor()

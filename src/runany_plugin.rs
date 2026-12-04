@@ -117,8 +117,15 @@ pub fn registry() -> BTreeMap<String, String> {
     let Some(dir) = plugins_dir() else {
         return BTreeMap::new();
     };
-    let Ok(text) = std::fs::read_to_string(dir.join("RunAny_ObjReg.ini")) else {
+    let Ok(bytes) = std::fs::read(dir.join("RunAny_ObjReg.ini")) else {
         return BTreeMap::new();
+    };
+    // 这个 ini 是**混合编码**的：ASCII 的段 + GBK 的中文说明（AHK 写的）。
+    // 直接 read_to_string 会整份读失败 —— 之前就是这里让 registry() 永远空着，
+    // 于是每次都报「插件还没注册」。
+    let text = match String::from_utf8(bytes.clone()) {
+        Ok(text) => text,
+        Err(_) => crate::win32::decode_ansi(&bytes).unwrap_or_default(),
     };
     parse_registry(&text)
 }
@@ -187,6 +194,11 @@ fn bstr_variant(text: &str) -> VARIANT {
 }
 
 /// 执行一次插件调用。
+///
+/// **走 AHK 桥**，不直接在 Rust 里 `IDispatch::Invoke`：
+/// - 原版的调用本来就发生在 AHK 进程里（`obj[func](args*)`），桥接脚本和它一模一样；
+/// - 实测直接在 Rust 里调，`GetActiveObject` 在插件对象是 STA 时会**卡住**
+///   （对方线程没有消息泵），`GetIDsOfNames` 也未必认得方法名。
 pub fn execute(call: &str) -> Result<(), String> {
     let Some(parsed) = parse(call) else {
         return Err(crate::i18n::t("看不懂这条插件调用：应该是 插件名[函数](参数)").to_string());
@@ -197,10 +209,11 @@ pub fn execute(call: &str) -> Result<(), String> {
         )
         .to_string());
     }
-    let Some(guid) = guid_of(&parsed.plugin) else {
+    let known = registry();
+    let Some(guid_text) = known.get(&parsed.plugin).cloned() else {
         return Err(if crate::i18n::is_english() {
             format!(
-                "Plugin \"{}\" isn't registered yet: run it once so it writes RunPlugins\\RunAny_ObjReg.ini",
+                "Plugin \"{}\" isn't registered: run it once so it appears in RunPlugins\\RunAny_ObjReg.ini",
                 parsed.plugin
             )
         } else {
@@ -210,94 +223,118 @@ pub fn execute(call: &str) -> Result<(), String> {
             )
         });
     };
-
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let mut unknown = None;
-        if GetActiveObject(&guid, None, &mut unknown).is_err() {
-            let _ = CoCreateInstance(&guid, None, CLSCTX_ALL).map(|_: windows::core::IUnknown| ());
-            return Err(if crate::i18n::is_english() {
-                format!(
-                    "Plugin \"{}\" isn't running: set it to auto-start in plugin management, then restart",
-                    parsed.plugin
-                )
-            } else {
-                format!(
-                    "插件「{}」没在运行：在「插件管理」里把它设成自动启动，然后重启本程序",
-                    parsed.plugin
-                )
-            });
-        }
-        let Some(unknown) = unknown else {
-            return Err("取不到插件对象".to_string());
-        };
-        use windows::core::Interface;
-        let dispatch: IDispatch = unknown
-            .cast()
-            .map_err(|_| "插件对象不支持 IDispatch（不是 AHK 对象？）".to_string())?;
-
-        // 函数名 → dispid
-        let wide_name: Vec<u16> = parsed
-            .function
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut dispid = 0i32;
-        let names = [PCWSTR(wide_name.as_ptr())];
-        if let Err(err) = dispatch.GetIDsOfNames(&GUID::zeroed(), names.as_ptr(), 1, 0, &mut dispid)
-        {
-            let hint = if err.code() == DISP_E_UNKNOWNNAME {
-                if crate::i18n::is_english() {
-                    format!(": the plugin has no function \"{}\"", parsed.function)
-                } else {
-                    format!("：插件里没有「{}」这个函数", parsed.function)
-                }
-            } else {
-                String::new()
-            };
-            return Err(format!("找不到插件函数{hint}"));
-        }
-
-        // COM 的参数是**倒着**放的
-        let args: Vec<String> = parsed.args.iter().map(|arg| prepare_arg(arg)).collect();
-        let mut values: Vec<VARIANT> = args.iter().map(|arg| bstr_variant(arg)).collect();
-        values.reverse();
-        let mut params = DISPPARAMS {
-            rgvarg: if values.is_empty() {
-                std::ptr::null_mut()
-            } else {
-                values.as_mut_ptr()
-            },
-            rgdispidNamedArgs: std::ptr::null_mut(),
-            cArgs: values.len() as u32,
-            cNamedArgs: 0,
-        };
-        let mut result = VARIANT::default();
-        let mut except = EXCEPINFO::default();
-        let mut arg_error = 0u32;
-        let outcome = dispatch.Invoke(
-            dispid,
-            &GUID::zeroed(),
-            0,
-            DISPATCH_METHOD,
-            &mut params,
-            Some(&mut result),
-            Some(&mut except),
-            Some(&mut arg_error),
-        );
-        let _ = VariantClear(&mut result);
-        for value in values.iter_mut() {
-            let _ = VariantClear(value);
-        }
-        outcome.map_err(|err| {
-            if crate::i18n::is_english() {
-                format!("Plugin call failed: {err}")
-            } else {
-                format!("插件调用失败：{err}")
-            }
-        })
-    }
+    execute_via_ahk(&parsed, &guid_text)
 }
+
+/// 用 AutoHotkey 当桥去调插件。
+///
+/// 原版的调用**本来就发生在 AHK 里**（`obj[func](args*)`），跨进程直接
+/// `IDispatch::Invoke` 有时拿不到方法（AHK 对象对外的 dispatch 只保证属性，
+/// 方法名不一定能被 `GetIDsOfNames` 认出来）。这里生成一个小脚本交给 AHK 跑，
+/// 写法跟原版一模一样，成功率高得多；代价是多起一个 AHK 进程（100ms 上下）。
+fn execute_via_ahk(parsed: &Call, guid: &str) -> Result<(), String> {
+    let Some(ahk) = crate::actions::ahk_path(crate::actions::ScriptLang::V1) else {
+        return Err(crate::i18n::t("找不到 AutoHotkey v1，原版插件调不了").to_string());
+    };
+    let temp = std::env::temp_dir();
+    let script = temp.join("runany-plugin-call.ahk");
+    let result = temp.join("runany-plugin-call.result");
+    let _ = std::fs::remove_file(&result);
+    std::fs::write(&script, BRIDGE_SCRIPT)
+        .map_err(|err| format!("写不下桥接脚本：{err}"))?;
+
+    let mut command = std::process::Command::new(&ahk);
+    command.arg(&script).arg(guid).arg(&parsed.function);
+    for arg in &parsed.args {
+        command.arg(prepare_arg(arg));
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("起不了 AutoHotkey：{err}"))?;
+    // 等**结果文件**而不是等进程退出：插件函数可能弹窗、也可能自己常驻，
+    // 等进程就把界面卡住了。脚本会在调用一结束就写 OK / ERR。
+    let debug = std::env::var_os("GPUI_MENU_DEBUG_PLUGIN").is_some();
+    // **以退出码为准**：0 成功 / 1 失败。让脚本写文件只是为了让失败原因能带回来看，
+    // 有些环境（比如被沙箱限制写盘的）写不了文件，退出码照样可靠。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut status = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(done)) => {
+                status = Some(done);
+                break;
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    if debug {
+        eprintln!("[plugin] 桥接退出状态={status:?}");
+    }
+    let Some(status) = status else {
+        // 进程还活着：插件自己在弹窗 / 常驻，别当成失败
+        return Ok(());
+    };
+    if !status.success() {
+        let text = std::fs::read_to_string(&result).unwrap_or_default();
+        let text = text.trim();
+        if let Some(error) = text.strip_prefix("ERR:") {
+            return Err(error.trim().to_string());
+        }
+        return Err(format!(
+            "插件调用失败（AutoHotkey 退出码 {:?}）",
+            status.code()
+        ));
+    }
+    Ok(())
+}
+
+/// 桥接脚本：和原版 `PluginsObjRegRun` 里那两行等价。
+const BRIDGE_SCRIPT: &str = r#"#NoTrayIcon
+#SingleInstance, Off
+SetBatchLines, -1
+result := A_Temp . "\\runany-plugin-call.result"
+try {
+    f := FileOpen(result, "w", "UTF-8")
+    if (f)
+        f.Write("")
+    if (f)
+        f.Close()
+} catch {
+}
+try {
+    guid := A_Args[1], fn := A_Args[2]
+    args := []
+    i := 3
+    while (i <= A_Args.MaxIndex()) {
+        args.Push(A_Args[i])
+        i += 1
+    }
+    obj := ComObjActive(guid)
+    if (args.MaxIndex() = "")
+        obj[fn]()
+    else
+        obj[fn](args*)
+    ExitApp, 0
+} catch e {
+    ; v1 里 `%e%` 打不出内容（异常是对象），要取 e.Message
+    msg := "unknown"
+    try msg := e.Message
+    try msg .= " @" . e.What
+    try {
+        f := FileOpen(result, "w", "UTF-8")
+        if (f) {
+            f.Write("ERR: " . msg)
+            f.Close()
+        }
+    } catch {
+    }
+    ExitApp, 1
+}
+"#;
 
 /// 参数预处理：展开占位符，再处理原版那个 `%"clash.exe"%`「只写名字」的写法。
 fn prepare_arg(arg: &str) -> String {
@@ -320,16 +357,14 @@ fn prepare_arg(arg: &str) -> String {
     expanded
 }
 
-/// 插件脚本是不是已经在跑：注册表里有它的 GUID，且 `GetActiveObject` 能拿到。
-fn is_running(plugin: &str) -> bool {
-    let Some(guid) = guid_of(plugin) else {
-        return false;
-    };
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let mut unknown = None;
-        GetActiveObject(&guid, None, &mut unknown).is_ok() && unknown.is_some()
-    }
+/// 现在有没有 AutoHotkey 在跑（原版 RunAny 会把插件都拉起来）。
+///
+/// 不用 `GetActiveObject` 逐个查：插件对象是 STA，对方线程没有消息泵时这个调用
+/// 会**卡死**（实测过）。退一步看进程，够用且不会卡。
+fn any_ahk_running() -> bool {
+    ["AutoHotkey.exe", "AutoHotkeyU64.exe", "AutoHotkeyU32.exe", "AutoHotkey64.exe", "AutoHotkey32.exe"]
+        .iter()
+        .any(|name| !crate::win32::process_ids(name).is_empty())
 }
 
 /// 把 `RunPlugins` 里**还没在跑**的插件脚本拉起来（原版启动时做的就是这件事）。
@@ -364,8 +399,10 @@ pub fn autostart_plugins() -> usize {
         if !known.contains_key(stem) {
             continue;
         }
-        if is_running(stem) {
-            continue;
+        // 已经有 AHK 在跑了（原版 RunAny 拉起来的）：一个都别动，
+        // 重复启动会触发插件的 #SingleInstance 把原来那份杀掉
+        if any_ahk_running() {
+            return 0;
         }
         let spawned = std::process::Command::new(&ahk).arg(&path).spawn();
         if spawned.is_ok() {
