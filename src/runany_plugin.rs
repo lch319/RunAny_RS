@@ -227,7 +227,12 @@ pub fn list_plugins() -> Vec<PluginInfo> {
         let lookup = file.to_lowercase();
         list.push(PluginInfo {
             group: "RunAny插件脚本".to_string(),
-            desc: names.get(&lookup).cloned().unwrap_or_default(),
+            desc: names
+                .get(&lookup)
+                .cloned()
+                .filter(|text| !text.trim().is_empty())
+                .or_else(|| description_from_file(&path))
+                .unwrap_or_default(),
             version: versions.get(&lookup).cloned().unwrap_or_default(),
             registered: registered.contains_key(&stem),
             name: stem,
@@ -261,9 +266,9 @@ pub fn list_plugins() -> Vec<PluginInfo> {
             };
             list.push(PluginInfo {
                 name: stem.to_string(),
-                path,
+                path: path.clone(),
                 group: "独立插件脚本".to_string(),
-                desc: String::new(),
+                desc: description_from_file(&path).unwrap_or_default(),
                 version: String::new(),
                 registered: false,
             });
@@ -271,6 +276,56 @@ pub fn list_plugins() -> Vec<PluginInfo> {
     }
     list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     list
+}
+
+/// 从脚本**开头**的注释里取插件说明（原版的做法）。
+///
+/// 插件作者会在文件头上写一行这样的注释：
+///
+/// ```text
+/// ; ****************************************************************
+/// ;* 【文件分类，解散文件夹，ImageMagick功能, ffmpeg功能等】
+/// ; ****************************************************************
+/// ```
+///
+/// 取第一行 `;*` 的内容，去掉注释符和【】。
+fn description_from_file(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let head: Vec<u8> = bytes.into_iter().take(4096).collect();
+    let text = match String::from_utf8(head.clone()) {
+        Ok(text) => text,
+        Err(_) => crate::win32::decode_ansi(&head).unwrap_or_default(),
+    };
+    for line in text.lines().take(40) {
+        let trimmed = line.trim_start_matches(['\u{feff}', ' ']);
+        if !trimmed.starts_with(';') {
+            // 说明一定出现在脚本头部的注释里，遇到第一条代码就停
+            if !trimmed.is_empty() && !trimmed.starts_with("/*") {
+                continue;
+            }
+            continue;
+        }
+        let body = trimmed.trim_start_matches(';').trim();
+        let body = body.trim_start_matches('*').trim();
+        if body.is_empty() {
+            continue;
+        }
+        let cleaned = body
+            .trim_start_matches('【')
+            .trim_end_matches('】')
+            .trim_end_matches(['*', ';', ' '])
+            .trim();
+        // 跳过 `;*******`/`;|||||||` 这种分隔线：里面没有任何文字或数字
+        if cleaned.is_empty() || !cleaned.chars().any(|ch| ch.is_alphanumeric()) {
+            continue;
+        }
+        // 跳过「使用文档:」这种行；说明行一般带【】或比较长
+        if cleaned.starts_with("使用文档") {
+            continue;
+        }
+        return Some(cleaned.to_string());
+    }
+    None
 }
 
 /// 收集插件脚本。
@@ -705,11 +760,12 @@ pub fn autostart_plugins() -> usize {
     let Some(ahk) = crate::actions::ahk_path(crate::actions::ScriptLang::V1) else {
         return 0;
     };
-    let disabled = crate::settings::read(|settings| settings.plugin_disabled.clone());
+    let auto = crate::settings::read(|settings| settings.plugin_autostart.clone());
     let mut started = 0usize;
     for plugin in list_plugins() {
         // 没在 ini 里登记的（比如 ObjReg 工具本身）不自启：它不是「可调用的插件」
-        if !plugin.registered || disabled.iter().any(|name| name == &plugin.name) {
+        // 默认**一个都不自启**（原版那套自启继续由原版管）；用户勾了才拉
+        if !plugin.registered || !auto.iter().any(|name| name == &plugin.name) {
             continue;
         }
         if std::process::Command::new(&ahk)
@@ -795,20 +851,23 @@ pub fn start_plugin(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 挂起 / 恢复（AHK 的托盘菜单「Suspend」，命令 id 65305）。
+/// 暂停 / 继续（AHK 托盘菜单的「Pause」，命令 id 65306 —— 就是脚本里 `Pause` 的效果）。
 ///
-/// 只对我们自己启动的那份有效：挂起是往那个 AHK 进程的隐藏主窗口发 WM_COMMAND，
-/// 原版拉起的进程我们不知道 pid。
-pub fn toggle_suspend(name: &str) -> Result<bool, String> {
-    let Some(pid) = running_pid(name) else {
-        return Err("这个插件不是本程序启动的（可能是原版拉起的）".to_string());
+/// 目标窗口按**脚本名**从 class=`AutoHotkey` 的窗口里找，所以原版拉起的、
+/// 手动双击的都能控制（不再依赖 pid 文件）。
+pub fn toggle_pause(name: &str) -> Result<bool, String> {
+    let needle = format!("{}.ahk", name.to_lowercase());
+    let windows = crate::win32::ahk_windows();
+    let target = windows.iter().find(|(_, title)| {
+        let lower = title.to_lowercase();
+        lower.contains(&needle) || lower.trim() == name.to_lowercase()
+    });
+    let Some((hwnd, _)) = target else {
+        return Err(format!("找不到 {name}.ahk 的运行窗口（它没在跑？）"));
     };
-    let Some(hwnd) = crate::win32::window_of_pid(pid) else {
-        return Err("找不到这个插件的窗口（可能没在跑）".to_string());
-    };
-    crate::win32::post_wm_command(hwnd, 65305);
-    let now = !SUSPENDED.with(|set| set.borrow().contains(&name.to_string()));
-    SUSPENDED.with(|set| {
+    crate::win32::post_wm_command(*hwnd, 65306);
+    let now = !PAUSED.with(|set| set.borrow().contains(&name.to_string()));
+    PAUSED.with(|set| {
         let mut set = set.borrow_mut();
         if now {
             set.insert(name.to_string());
@@ -819,15 +878,15 @@ pub fn toggle_suspend(name: &str) -> Result<bool, String> {
     Ok(now)
 }
 
-/// 哪些插件被我们挂起了（只记在本进程里，界面显示用）。
+/// 哪些插件被我们暂停了（本进程内记账，界面显示用）。
 thread_local! {
-    static SUSPENDED: std::cell::RefCell<std::collections::HashSet<String>> =
+    static PAUSED: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
-/// 这个插件是不是被我们挂起了。
-pub fn is_suspended(name: &str) -> bool {
-    SUSPENDED.with(|set| set.borrow().contains(name))
+/// 这个插件是不是被我们暂停了。
+pub fn is_paused(name: &str) -> bool {
+    PAUSED.with(|set| set.borrow().contains(name))
 }
 
 /// 关掉我们自己启动的那一份。

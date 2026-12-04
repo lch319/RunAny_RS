@@ -3499,6 +3499,38 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     /// AHK v1 每个脚本都有一个 class 为 `AutoHotkey` 的隐藏主窗口，标题就是脚本
     /// 全路径（或脚本名）—— 原版的插件管理器就是靠这个「看谁在跑」的。
     /// 这样别人手动双击启动的插件也能被认出来（没 pid 文件也不影响）。
+    /// `(hwnd, 标题)`：所有 class 为 `AutoHotkey` 的窗口（含隐藏的主窗口）。
+    pub fn ahk_windows() -> Vec<(isize, String)> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetClassNameW, GetWindowTextW,
+        };
+        unsafe extern "system" fn walk(hwnd: *mut core::ffi::c_void, data: isize) -> i32 {
+            let out = &mut *(data as *mut Vec<(isize, String)>);
+            let mut class = [0u16; 64];
+            let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+            if len <= 0 {
+                return 1;
+            }
+            if !String::from_utf16_lossy(&class[..len as usize])
+                .eq_ignore_ascii_case("AutoHotkey")
+            {
+                return 1;
+            }
+            let mut title = [0u16; 512];
+            let len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+            out.push((
+                hwnd as isize,
+                String::from_utf16_lossy(&title[..len.max(0) as usize]),
+            ));
+            1
+        }
+        let mut out: Vec<(isize, String)> = Vec::new();
+        unsafe {
+            EnumWindows(Some(walk), &mut out as *mut _ as isize);
+        }
+        out
+    }
+
     pub fn ahk_window_scripts() -> Vec<String> {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             EnumWindows, GetClassNameW, GetWindowTextW,
@@ -4689,7 +4721,7 @@ pub use imp::{
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
-    process_alive, window_of_pid, post_wm_command, ahk_window_scripts,
+    process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

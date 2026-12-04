@@ -7650,28 +7650,28 @@ impl SettingsView {
     /// 1. 菜单里用到的裸文件名 —— 每一行点「选文件」就**先展开所有同名候选**（点「用这个」钉住），
     ///    实在没有想要的，再点「打开文件对话框…」去系统里挑；
     /// 2. 查名字 —— 输入框里随便打一个文件名，列出索引里所有同名的完整路径。
-    /// AHK 插件页：列出插件脚本，勾选自启、启动/关闭/挂起、按列排序。
+    /// AHK 插件页：列出插件脚本，勾选自启、启动/关闭/暂停、按列排序。
     ///
     /// 对应原版「插件管理」：两组（RunAny 插件脚本 / 独立插件脚本），
-    /// 列 = 名称、运行状态、自动启动、描述，点列头切换正序 / 倒序。
+    /// 列 = 名称、已注册、运行状态、自动启动、描述，点列头切换正序 / 倒序。
     fn plugins_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let dir = crate::runany_plugin::plugins_dir();
         let mut plugins = crate::runany_plugin::list_plugins();
-        let disabled: Vec<String> = settings.plugin_disabled.clone();
+        let auto: Vec<String> = settings.plugin_autostart.clone();
         let running_now = crate::runany_plugin::running_names();
 
-        // 排序：先按分组（RunAny 插件在前），再按选中的列
-        let column = self.plugin_sort % 4;
+        let column = self.plugin_sort % 5;
         let desc = self.plugin_sort_desc;
         plugins.sort_by(|a, b| {
             let left_running = running_now.contains(&a.name);
             let right_running = running_now.contains(&b.name);
-            let left_auto = !disabled.iter().any(|item| item == &a.name);
-            let right_auto = !disabled.iter().any(|item| item == &b.name);
+            let left_auto = auto.iter().any(|item| item == &a.name);
+            let right_auto = auto.iter().any(|item| item == &b.name);
             let order = match column {
-                1 => right_running.cmp(&left_running),
-                2 => right_auto.cmp(&left_auto),
-                3 => a.desc.to_lowercase().cmp(&b.desc.to_lowercase()),
+                1 => b.registered.cmp(&a.registered),
+                2 => right_running.cmp(&left_running),
+                3 => right_auto.cmp(&left_auto),
+                4 => a.desc.to_lowercase().cmp(&b.desc.to_lowercase()),
                 _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
             };
             let order = if desc { order.reverse() } else { order };
@@ -7706,10 +7706,11 @@ impl SettingsView {
                     }),
                 ))
                 .child(ghost_button(
-                    "全部启动",
+                    "启动勾选的",
                     cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        let auto = crate::settings::read(|settings| settings.plugin_autostart.clone());
                         for plugin in crate::runany_plugin::list_plugins() {
-                            if plugin.registered {
+                            if auto.iter().any(|name| name == &plugin.name) {
                                 let _ = crate::runany_plugin::start_plugin(&plugin.name);
                             }
                         }
@@ -7720,12 +7721,24 @@ impl SettingsView {
                 .into_any_element(),
         );
 
+        // 「自动启动」到底是什么意思，写清楚（用户之前以为勾了没反应）
+        rows.push(
+            div()
+                .px(px(9.))
+                .pb(px(4.))
+                .text_size(px(9.5))
+                .text_color(theme::ui_text_tertiary())
+                .child("☑ 自动启动 = 本程序启动时自动把这一项拉起来；默认全部不勾，一个都不动")
+                .into_any_element(),
+        );
+
         // 列头：点一下换排序列，同一列再点切正序 / 倒序
-        let headers: [(u8, &'static str); 4] = [
-            (0, "名称"),
-            (1, "运行状态"),
-            (2, "自动启动"),
-            (3, "插件描述"),
+        let headers: [(u8, &'static str, f32); 5] = [
+            (0, "名称", 200.),
+            (1, "已注册", 60.),
+            (2, "运行状态", 64.),
+            (3, "自动启动", 64.),
+            (4, "插件描述", 150.),
         ];
         let mut head = div()
             .flex()
@@ -7739,7 +7752,7 @@ impl SettingsView {
             .border_color(theme::border())
             // 勾选列的空位
             .child(div().w(px(16.)).flex_none());
-        for (index, label) in headers {
+        for (index, label, width) in headers {
             let arrow = if column == index {
                 if desc {
                     " ▼"
@@ -7754,12 +7767,7 @@ impl SettingsView {
                 div()
                     .id(SharedString::from(format!("plug-head-{index}")))
                     .flex_none()
-                    .w(px(match index {
-                        0 => 190.,
-                        1 => 62.,
-                        2 => 62.,
-                        _ => 120.,
-                    }))
+                    .w(px(width))
                     .cursor_pointer()
                     .text_color(if active {
                         theme::accent()
@@ -7769,7 +7777,7 @@ impl SettingsView {
                     .hover(|style| style.text_color(theme::text_primary()))
                     .child(format!("{label}{arrow}"))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        if this.plugin_sort % 4 == index {
+                        if this.plugin_sort % 5 == index {
                             this.plugin_sort_desc = !this.plugin_sort_desc;
                         } else {
                             this.plugin_sort = index;
@@ -7797,7 +7805,6 @@ impl SettingsView {
 
         let mut last_group = String::new();
         for plugin in plugins {
-            // 分组小标题（原版也是这么分的）
             if plugin.group != last_group {
                 last_group = plugin.group.clone();
                 rows.push(
@@ -7812,9 +7819,9 @@ impl SettingsView {
                 );
             }
             let name = plugin.name.clone();
-            let enabled = !disabled.iter().any(|item| item == &name);
+            let enabled = auto.iter().any(|item| item == &name);
             let running = running_now.contains(&name);
-            let suspended = crate::runany_plugin::is_suspended(&name);
+            let paused = crate::runany_plugin::is_paused(&name);
             let shown_path = dir
                 .as_ref()
                 .and_then(|root| plugin.path.strip_prefix(root).ok())
@@ -7848,11 +7855,11 @@ impl SettingsView {
                                 let toggle = toggle_name.clone();
                                 crate::settings::update(cx, |settings| {
                                     if let Some(index) =
-                                        settings.plugin_disabled.iter().position(|item| item == &toggle)
+                                        settings.plugin_autostart.iter().position(|item| item == &toggle)
                                     {
-                                        settings.plugin_disabled.remove(index);
+                                        settings.plugin_autostart.remove(index);
                                     } else {
-                                        settings.plugin_disabled.push(toggle.clone());
+                                        settings.plugin_autostart.push(toggle.clone());
                                     }
                                 });
                                 window.refresh();
@@ -7862,7 +7869,7 @@ impl SettingsView {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(190.))
+                            .w(px(200.))
                             .truncate()
                             .text_size(px(11.))
                             .child(shown_path),
@@ -7870,15 +7877,27 @@ impl SettingsView {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(62.))
+                            .w(px(60.))
+                            .text_size(px(10.))
+                            .text_color(if plugin.registered {
+                                theme::ui_text_secondary()
+                            } else {
+                                theme::danger()
+                            })
+                            .child(if plugin.registered { "已注册" } else { "未注册" }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(64.))
                             .text_size(px(10.))
                             .text_color(if running {
                                 theme::accent()
                             } else {
                                 theme::ui_text_tertiary()
                             })
-                            .child(if suspended {
-                                "已挂起"
+                            .child(if paused {
+                                "已暂停"
                             } else if running {
                                 "运行中"
                             } else {
@@ -7888,10 +7907,14 @@ impl SettingsView {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(62.))
+                            .w(px(64.))
                             .text_size(px(10.))
-                            .text_color(theme::ui_text_secondary())
-                            .child(if enabled { "自启" } else { "不启" }),
+                            .text_color(if enabled {
+                                theme::ui_text_secondary()
+                            } else {
+                                theme::ui_text_tertiary()
+                            })
+                            .child(if enabled { "自启" } else { "手动" }),
                     )
                     .child(
                         div()
@@ -7900,12 +7923,10 @@ impl SettingsView {
                             .truncate()
                             .text_size(px(10.))
                             .text_color(theme::ui_text_tertiary())
-                            .child(if !plugin.desc.is_empty() {
-                                plugin.desc.clone()
-                            } else if plugin.registered {
+                            .child(if plugin.desc.is_empty() {
                                 "—".to_string()
                             } else {
-                                "未注册（没有 GUID，菜单项调不到）".to_string()
+                                plugin.desc.clone()
                             }),
                     )
                     .child(
@@ -7953,7 +7974,7 @@ impl SettingsView {
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("plug-suspend-{name}")))
+                            .id(SharedString::from(format!("plug-pause-{name}")))
                             .flex_none()
                             .h(px(18.))
                             .px(px(6.))
@@ -7963,18 +7984,18 @@ impl SettingsView {
                             .cursor_pointer()
                             .text_size(px(10.))
                             .opacity(if running { 1.0 } else { 0.35 })
-                            .text_color(if suspended {
+                            .text_color(if paused {
                                 theme::accent()
                             } else {
                                 theme::ui_text_tertiary()
                             })
                             .hover(|style| style.bg(theme::surface()))
-                            .child(if suspended { "恢复" } else { "挂起" })
+                            .child(if paused { "继续" } else { "暂停" })
                             .on_click(cx.listener({
                                 let target = name.clone();
                                 move |_this, _: &ClickEvent, window, cx| {
                                     if running {
-                                        let _ = crate::runany_plugin::toggle_suspend(&target);
+                                        let _ = crate::runany_plugin::toggle_pause(&target);
                                     }
                                     window.refresh();
                                     cx.notify();
