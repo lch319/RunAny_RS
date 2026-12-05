@@ -7101,10 +7101,10 @@ impl SettingsView {
             // `%"name.exe"%`
             let mut rest = text;
             while let Some(start) = rest.find("%\"") {
-                let tail = &rest[start + 3..];
+                let Some(tail) = rest.get(start + 2..) else { break };
                 if let Some(end) = tail.find("\"%") {
                     push(out, &tail[..end]);
-                    rest = &tail[end + 3..];
+                    match tail.get(end + 2..) { Some(next) => rest = next, None => break }
                 } else {
                     break;
                 }
