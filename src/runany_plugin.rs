@@ -73,6 +73,13 @@ pub fn parse(call: &str) -> Option<Call> {
 }
 
 fn split_args(text: &str) -> Vec<String> {
+    // 括号**只有配平才算分组**：原版根本不认括号，`func]((%getZz%,path)`
+    // 这种（多写了一个 `(`）在原版里就是普通逗号切分 —— 第一个参数带着 `(`。
+    // 我们之前无条件按括号计数，整串就被并成一个参数，插件拿到的路径成了空，
+    // 于是报「执行程序路径不存在」。
+    let opens = text.matches('(').count();
+    let closes = text.matches(')').count();
+    let track_parens = opens == closes;
     let mut out = Vec::new();
     let mut current = String::new();
     let mut in_quote = false;
@@ -91,11 +98,11 @@ fn split_args(text: &str) -> Vec<String> {
                 in_quote = !in_quote;
                 current.push(ch);
             }
-            '(' if !in_quote => {
+            '(' if !in_quote && track_parens => {
                 depth += 1;
                 current.push(ch);
             }
-            ')' if !in_quote => {
+            ')' if !in_quote && track_parens => {
                 depth = depth.saturating_sub(1);
                 current.push(ch);
             }
@@ -1102,6 +1109,21 @@ mod tests {
             split_args(r#""C:/a, b.exe","x","f(a,b)""#),
             vec![r#""C:/a, b.exe""#, "\"x\"", "\"f(a,b)\""]
         );
+    }
+}
+
+#[cfg(test)]
+mod opencc_tests {
+    /// 用户实遇到的那种写法：`opencc]((%getZz%,%"opencc.exe"%,,s2t.json)`
+    /// 多了一个 `(`，必须按逗号切成 4 个参数，第二个是路径。
+    #[test]
+    fn extra_opening_paren_does_not_swallow_args() {
+        let parsed = super::parse(r#"XiaoYao_plus[opencc]((%getZz%,%"opencc.exe"%,,s2t.json)"#)
+            .expect("解析");
+        assert_eq!(parsed.function, "opencc");
+        assert_eq!(parsed.args.len(), 4, "{:?}", parsed.args);
+        assert_eq!(parsed.args[1], "%\"opencc.exe\"%");
+        assert_eq!(parsed.args[3], "s2t.json");
     }
 }
 

@@ -1014,6 +1014,9 @@ pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
             // 这里跟着收就把刚弹出来的问题菜单又关掉了
             "paste" | "addselfull" | "addselbare" | "toggle" | "icon" | "delete"
                 | "duplicate" | "add" | "addsub" | "addsep" | "addcol"
+                // 「编辑」会开编辑窗口；主菜单要是不置顶就该收起来
+                // （以前漏了它，点了编辑主菜单还赖在那儿，挡住编辑窗口）
+                | "edit"
         );
         run_context_action(rest, cx);
         if mutating {

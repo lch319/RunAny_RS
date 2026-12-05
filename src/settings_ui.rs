@@ -43,8 +43,8 @@ use crate::settings::{
 use crate::text_input::TextInput;
 use crate::theme::{self, Field, ThemeColors};
 
-const DEFAULT_W: f32 = 900.0;
-const DEFAULT_H: f32 = 680.0;
+const DEFAULT_W: f32 = 1000.0;
+const DEFAULT_H: f32 = 820.0;
 const SIDEBAR_W: f32 = 184.0;
 /// 滚动区左右内边距
 const PAD_X: f32 = 18.0;
@@ -685,6 +685,8 @@ pub struct SettingsView {
     plugin_sort_desc: bool,
     /// 插件页底部那行提示（导入结果之类）
     plugin_msg: Option<String>,
+    /// 左侧导航自己的滚动位置（窗口变矮时导航项会被挡住，得能滚）
+    nav_scroll: gpui::ScrollHandle,
     /// 「文件名」页：只过滤「菜单里用到的裸文件名」那一列
     prog_name_filter: Entity<TextInput>,
     /// 上面那个输入框的订阅（要留住，掉了就不跟着改了）
@@ -1146,6 +1148,7 @@ impl SettingsView {
             plugin_sort: 0,
             plugin_sort_desc: false,
             plugin_msg: None,
+            nav_scroll: gpui::ScrollHandle::new(),
             prog_name_filter,
             _prog_name_sub: prog_name_sub,
             hs_after,
@@ -2724,8 +2727,23 @@ impl SettingsView {
             .border_color(theme::border())
             .bg(theme::surface_sunken())
             .p(px(8.))
-            .child(nav)
-            .child(div().flex_1())
+            .child(
+                // 窗口变矮时导航会超出可视区：让它自己滚，并画一条细条提示还能往下
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("settings-nav-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.nav_scroll)
+                            .child(nav),
+                    )
+                    .child(self.nav_bar(cx)),
+            )
+            .child(div().flex_1().max_h(px(6.)))
             .child(
                 div()
                     .flex()
@@ -2751,6 +2769,36 @@ impl SettingsView {
                                 crate::i18n::t("便携版")
                             )),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// 左侧导航那条细滚动条（只做指示，滚轮已经能滚，所以不做拖拽）。
+    fn nav_bar(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let viewport = f32::from(self.nav_scroll.bounds().size.height);
+        let max = f32::from(self.nav_scroll.max_offset().height);
+        if max <= 1.0 || viewport <= 1.0 {
+            return div().into_any_element();
+        }
+        let thumb_h = (viewport * viewport / (viewport + max)).clamp(24.0, viewport);
+        let offset = (-f32::from(self.nav_scroll.offset().y)).clamp(0.0, max);
+        let top = offset / max * (viewport - thumb_h);
+        div()
+            .occlude()
+            .absolute()
+            .right(px(2.))
+            .top(px(0.))
+            .w(px(3.))
+            .h(px(viewport))
+            .child(
+                div()
+                    .absolute()
+                    .right(px(0.))
+                    .top(px(top))
+                    .w(px(3.))
+                    .h(px(thumb_h))
+                    .rounded(px(1.5))
+                    .bg(theme::scrollbar()),
             )
             .into_any_element()
     }

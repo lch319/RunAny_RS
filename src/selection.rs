@@ -845,7 +845,7 @@ fn capture_trying(attempts: usize) -> Option<Rc<Selection>> {
     let foreground = win32::foreground_window();
     // 真正要发复制键的那个窗口：鼠标手势触发时，前台是手势工具的浮层，
     // 得换成光标底下那个真窗口（见 `win32::selection_target`）。
-    let target = win32::selection_target();
+    let mut target = win32::selection_target();
     if std::env::var_os("GPUI_MENU_DEBUG_CAPTURE").is_some() && target != foreground {
         eprintln!(
             "[popup-menu] 前台是浮层（{:x}），改用光标底下的窗口 {:x} 收复制键",
@@ -863,15 +863,18 @@ fn capture_trying(attempts: usize) -> Option<Rc<Selection>> {
         return None;
     }
     if win32::window_process_id(foreground) == std::process::id() {
-        // 前台是我们自己的窗口（设置页 / 编辑窗口 / 菜单）：**不抓**。
+        // 前台是我们自己的窗口（设置页 / 编辑窗口）。
         //
-        // 以前的做法是「把焦点还给下面那个窗口，再往那儿发 Ctrl+C」—— 复制是复制到了，
-        // 但代价是把用户正在用的设置窗口丢到后面去：按一下快捷键，设置窗口就失去焦点、
-        // 跑到别的程序底下（用户报的就是这个）。设置窗口里本来也没有「选中内容」可言，
-        // 与其偷焦点去猜，不如老老实实不抓。
-        eprintln!("[popup-menu] 前台是本程序自己的窗口，不抓选中内容（免把设置窗口顶到后面）");
-        clear();
-        return None;
+        // 以前的处理是「不抓」，理由是不想把设置窗口顶到后面去 —— 但那也意味着
+        // 在**我们自己的输入框里选中一段文字**后呼出菜单永远拿不到内容。
+        // 现在改成：**不带焦点操作**，直接往这个窗口发复制键 —— 我们的输入框
+        // 本来就聚焦着，Ctrl+C 会正常把选中内容写进剪贴板；焦点一点没动，
+        // 也就不会出现「设置窗口被顶到后面」。没选中东西时剪贴板不会变，
+        // 下面的 `wait_for_clipboard` 会判成「没抓到」，不会误用旧剪贴板。
+        target = foreground;
+        if std::env::var_os("GPUI_MENU_DEBUG_CAPTURE").is_some() {
+            eprintln!("[selection] 前台是本程序窗口，就地发复制键（不动焦点）");
+        }
     }
 
     let keys = settings::read(|settings| settings.selection_copy_keys.clone());
