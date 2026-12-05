@@ -968,10 +968,23 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                 .items_center()
                 .child(input),
         )
-        // 点空白处也要把焦点给输入框（输入框自己只挪光标、不抢焦点）
+        // 点搜索框 = 用户明确要打字：把**系统级**焦点也给它。
+        //
+        // 「不抢焦点」模式下菜单窗口带 WS_EX_NOACTIVATE，光在 gpui 里
+        // `window.focus()` 是没用的 —— 键盘事件根本进不来（用户报的
+        // 「搜索框输入不了内容」）。这里临时解除 NOACTIVATE，并把窗口
+        // 从置顶层降下来：输入法候选窗是置顶的，菜单也置顶时会被压在后面
+        // （用户报的「候选被主菜单挡住」）。
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_this, _event: &MouseDownEvent, window, cx| {
+                if let Some(hwnd) = crate::win32::hwnd_of(window) {
+                    if crate::settings::read(|settings| settings.menu_no_focus) {
+                        crate::win32::set_no_activate(hwnd, false);
+                    }
+                    let _ = crate::win32::set_topmost(hwnd, "off");
+                    crate::win32::set_foreground(hwnd);
+                }
                 window.focus(&focus);
                 cx.notify();
             }),

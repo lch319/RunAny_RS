@@ -521,7 +521,13 @@ fn open_with(cx: &mut App, source: Source) {
     let previous_foreground = win32::foreground_window();
     // 一键直达已经抓过一遍：这一次直接用那份内容
     let keep = KEEP_SELECTION.with(|flag| flag.replace(false));
-    if matches!(source, Source::All { capture: true, .. } | Source::Submenu(_)) && !keep {
+    // `keep` 表示「刚抓过，别重复抓」。但如果**其实什么都没抓到**（一键直达那边
+    // 抢先抓了一次却扑空），这里就该老老实实再抓一次，否则菜单里 `{selection}`
+    // 永远是空的 —— 用户报的「用一键直达的快捷键呼出，拿不到选中内容」就是这个。
+    let has_selection = crate::selection::current().is_some();
+    if matches!(source, Source::All { capture: true, .. } | Source::Submenu(_))
+        && (!keep || !has_selection)
+    {
         // **先只试一次**：抓不到就立刻把菜单弹出来，别让用户干等。
         //
         // 以前是「最多试 3 次」（每次 300ms 上下），目标程序不理你的 Ctrl+C 时
@@ -920,12 +926,16 @@ fn spawn_key_script(cx: &mut App) {
 pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, cx: &mut App) {
     // 右键菜单里那几条不是普通动作：id 前缀认出来交给专门的处理器
     if let Some(rest) = id.strip_prefix("__ctx:") {
-        // 先把这个右键菜单收掉：
-        // · 主菜单开着时它是 quick_menu 那扇小窗 → close
-        // · 主菜单没开时（设置-菜单项的右键）它就是 popup 自己 → close_all
-        // 以前只关 quick_menu，设置页里点完一条菜单就赖在屏幕上不消失。
+        // 先把这个右键菜单收掉（quick_menu 那扇小窗）。
+        //
+        // 主菜单**不跟着关**：以前只要它不是置顶就直接 close_all，
+        // 结果「点了右键菜单里的项，主菜单和右键菜单一起消失」——
+        // 用户想的是先看效果、不对再换个操作。
+        // 只有会**改菜单内容**的命令（删除 / 新建 / 粘贴 / 编辑…）才收起主菜单，
+        // 因为下次看到的应该是改过之后的样子。
         crate::quick_menu::close(cx);
-        if is_open(cx) && !is_pinned(cx) {
+        let command = rest.split_once(':').map(|(c, _)| c).unwrap_or(rest);
+        if is_open(cx) && !is_pinned(cx) && ctx_changes_menu(command) {
             close_all(cx);
         }
         run_context_action(rest, cx);
@@ -1008,16 +1018,9 @@ pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
         // 收起主菜单才是合理的（下次打开才是新的样子）
         crate::quick_menu::close_raw();
         let command = rest.split_once(':').map(|(c, _)| c).unwrap_or(rest);
-        let mutating = matches!(
-            command,
-            // 注意不含 `addsel`：它可能要先弹「完整路径 / 裸文件名」那一问，
-            // 这里跟着收就把刚弹出来的问题菜单又关掉了
-            "paste" | "addselfull" | "addselbare" | "toggle" | "icon" | "delete"
-                | "duplicate" | "add" | "addsub" | "addsep" | "addcol"
-                // 「编辑」会开编辑窗口；主菜单要是不置顶就该收起来
-                // （以前漏了它，点了编辑主菜单还赖在那儿，挡住编辑窗口）
-                | "edit"
-        );
+        // 注意不含 `addsel`：它可能要先弹「完整路径 / 裸文件名」那一问，
+        // 这里跟着收就把刚弹出来的问题菜单又关掉了
+        let mutating = ctx_changes_menu(command);
         run_context_action(rest, cx);
         if mutating {
             crate::popup::close_all(cx);
@@ -1034,6 +1037,18 @@ pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
     crate::settings::record_recent(cx, &id);
     let append = crate::settings::appends_selection(&id);
     run_actions(actions, append, None, false, cx);
+}
+
+/// 右键菜单里这条命令会不会改动菜单内容（改了就顺带收起主菜单）。
+///
+/// 只影响「看一眼就走」的命令（打开所在位置、复制路径、把选中内容加到这一项…）
+/// 一律保留主菜单 —— 否则用户点一下菜单就没了，得重新呼出。
+fn ctx_changes_menu(command: &str) -> bool {
+    matches!(
+        command,
+        "paste" | "addselfull" | "addselbare" | "toggle" | "icon" | "delete"
+            | "duplicate" | "add" | "addsub" | "addsep" | "addcol" | "edit"
+    )
 }
 
 fn run_context_action(rest: &str, cx: &mut App) {

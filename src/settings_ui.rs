@@ -687,6 +687,9 @@ pub struct SettingsView {
     plugin_msg: Option<String>,
     /// 左侧导航自己的滚动位置（窗口变矮时导航项会被挡住，得能滚）
     nav_scroll: gpui::ScrollHandle,
+    /// 「热键」页里每套菜单配置的呼出键输入框（按配置名缓存）
+    profile_hotkey_inputs:
+        std::collections::HashMap<String, Entity<TextInput>>,
     /// 「文件名」页：只过滤「菜单里用到的裸文件名」那一列
     prog_name_filter: Entity<TextInput>,
     /// 上面那个输入框的订阅（要留住，掉了就不跟着改了）
@@ -1149,6 +1152,7 @@ impl SettingsView {
             plugin_sort_desc: false,
             plugin_msg: None,
             nav_scroll: gpui::ScrollHandle::new(),
+            profile_hotkey_inputs: std::collections::HashMap::new(),
             prog_name_filter,
             _prog_name_sub: prog_name_sub,
             hs_after,
@@ -5883,7 +5887,7 @@ impl SettingsView {
     // 热键页：弹出菜单的那几颗键 + 菜单项自己的触发键入口
     // -----------------------------------------------------------------------
 
-    fn hotkeys_page(&self, _settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn hotkeys_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         // 弹出菜单（抓选中内容）
         let hotkey_text = self.popup_hotkey.read(cx).text();
         let hotkey_problem = crate::hotkey::reason(&hotkey_text);
@@ -6181,11 +6185,113 @@ impl SettingsView {
             );
         }
 
+        // ---- 菜单配置各自的呼出键 ----
+        // 原版「菜单1 / 菜单2」是同时可用的：各按各的键。这里每份 `.runa`
+        // 都能挂一颗，按下就切到那套并弹出它的菜单。
+        let profile_rows: Vec<AnyElement> = {
+            let profiles = crate::menu_files::list();
+            let stored = settings.profile_hotkeys.clone();
+            let current = settings.effective_profile();
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for profile in profiles {
+                let value = stored.get(&profile).cloned().unwrap_or_default();
+                let input = match self.profile_hotkey_inputs.get(&profile) {
+                    Some(input) => input.clone(),
+                    None => {
+                        let initial = value.clone();
+                        let entity = cx.new(|cx| {
+                            crate::text_input::TextInput::new(
+                                &initial,
+                                crate::i18n::t("留空 = 不单独设键"),
+                                11.0,
+                                cx,
+                            )
+                        });
+                        let key = profile.clone();
+                        cx.observe(&entity, move |_this, input, cx| {
+                            let text = input.read(cx).text().trim().to_string();
+                            crate::settings::update(cx, |settings| {
+                                if text.is_empty() {
+                                    settings.profile_hotkeys.remove(&key);
+                                } else {
+                                    settings
+                                        .profile_hotkeys
+                                        .insert(key.clone(), text);
+                                }
+                            });
+                        })
+                        .detach();
+                        self.profile_hotkey_inputs
+                            .insert(profile.clone(), entity.clone());
+                        entity
+                    }
+                };
+                let label = if profile == current {
+                    format!("{profile}（当前）")
+                } else {
+                    profile.clone()
+                };
+                rows.push(
+                    // 配置名是动态的，不能走 `row_with_control`（它要 &'static str，
+                    // 强行 leak 会每帧漏一块内存），这里手写一行
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(9.))
+                        .py(px(3.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme::text_primary())
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(theme::ui_text_tertiary())
+                                        .child(crate::i18n::t(
+                                            "按下就切到这套配置并弹菜单；留空 = 不单独设键",
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(200.))
+                                .flex_none()
+                                .h(px(26.))
+                                .px(px(7.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(6.))
+                                .bg(theme::surface_sunken())
+                                .border_1()
+                                .border_color(theme::border_strong())
+                                .child(input),
+                        )
+                        .into_any_element(),
+                );
+            }
+            rows
+        };
+
         vec![
             section(
                 "弹出菜单",
                 "在任何程序里按下都生效，菜单出现在鼠标处",
                 popup_rows,
+            ),
+            section(
+                "菜单配置的键",
+                "每套菜单配置各挂一颗键（原版「菜单1 / 菜单2」同时可用的那种）",
+                profile_rows,
             ),
             section("菜单项自己的键", "点进去就能改，改完立刻生效", item_rows),
             section(

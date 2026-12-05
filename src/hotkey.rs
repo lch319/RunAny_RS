@@ -79,6 +79,8 @@ enum Target {
     Submenu(String),
     /// 极简搜索框（菜单项 / 本地文件）
     QuickSearch,
+    /// 某一套菜单配置专用：切到它、弹出它的菜单
+    Profile(String),
 }
 
 /// 修饰键的匹配要求。
@@ -346,10 +348,12 @@ pub fn reason(text: &str) -> Option<&'static str> {
             "Not a hotkey - modifiers plus one main key, e.g. Ctrl+Alt+1 or XButton2",
         ));
     };
-    if matches!(
-        combo.key,
-        Key::Mouse(MousePart::Left | MousePart::Right | MousePart::Middle)
-    ) && combo.mods == Mods::default()
+    // 只禁「**纯**单按左键 / 右键」：单按会把全系统的点击都吃掉。
+    // 其余写法（`RButton+A`、`XButton1+Q`、单按中键、鼠标键 + 修饰键）都放行 ——
+    // 那么写是用户自己知道在干什么。
+    if combo.second.is_none()
+        && matches!(combo.key, Key::Mouse(MousePart::Left | MousePart::Right))
+        && combo.mods == Mods::default()
     {
         return Some(crate::i18n::either(
             "左键 / 右键 / 中键要配着 Ctrl、Alt、Shift 或 Win 才能当快捷键：单按会把全系统的点击都吃掉",
@@ -523,6 +527,20 @@ pub fn sync(cx: &mut App) {
             text: magic.hotkey.trim().to_string(),
             target: Target::Magic,
             sided: magic.sided,
+            when: String::new(),
+        });
+    }
+    // 每套菜单配置自己的呼出键（原版「菜单1 / 菜单2」同时可用的那种感觉）
+    let profile_hotkeys = settings::read(|settings| settings.profile_hotkeys.clone());
+    for (profile, hotkey) in profile_hotkeys {
+        let hotkey = hotkey.trim();
+        if hotkey.is_empty() {
+            continue;
+        }
+        wanted.push(Wanted {
+            text: hotkey.to_string(),
+            target: Target::Profile(profile),
+            sided: false,
             when: String::new(),
         });
     }
@@ -878,6 +896,13 @@ fn describe(target: &Target) -> String {
         Target::QuickSearch => crate::i18n::t("极简搜索框").to_string(),
         Target::PopupNoSelect => crate::i18n::t("弹出菜单（不抓选中内容）").to_string(),
         Target::Magic => crate::i18n::t("一键直达").to_string(),
+        Target::Profile(name) => {
+            if crate::i18n::is_english() {
+                format!("Menu profile: {name}")
+            } else {
+                format!("菜单配置：{name}")
+            }
+        }
         Target::Item(id) | Target::Submenu(id) => settings::read(|settings| {
             settings
                 .find_path(id)
@@ -1099,6 +1124,17 @@ fn dispatch(target: Target, cx: &mut App) {
                 crate::popup::toggle(cx)
             }
         }
+        Target::Profile(name) => {
+            // 切到这套配置再弹菜单：按下「菜单2」那颗键，看到的就是菜单2。
+            if settings::switch_profile(cx, &name).is_ok() {
+                let _ = settings::commit_pending_profile(cx);
+            }
+            if crate::popup::is_open(cx) {
+                crate::popup::close_all(cx);
+            } else if !crate::settings::foreground_blocked() {
+                crate::popup::open(cx);
+            }
+        }
         Target::PopupNoSelect => crate::popup::toggle_no_select(cx),
         Target::QuickSearch => crate::quick_search::toggle(cx),
         Target::Magic => run_magic(cx, false),
@@ -1304,9 +1340,13 @@ mod tests {
 
     #[test]
     fn a_bare_click_is_refused_because_it_would_eat_every_click() {
-        for text in ["LButton", "RButton", "MButton", "lbutton"] {
+        // 只拦「纯单按左键 / 右键」；中键单按、以及鼠标键加别的键都放行
+        for text in ["LButton", "RButton", "lbutton", "rbutton"] {
             assert!(!is_valid(text), "{text} 单按会把全系统的点击吞掉，得拦下来");
             assert!(reason(text).is_some(), "{text} 要有说得出口的理由");
+        }
+        for text in ["MButton", "RButton+A", "LButton+XButton1", "XButton1+Q"] {
+            assert!(is_valid(text), "{text} 应该能用");
         }
         // 空串 = 没配，不算错
         assert!(is_valid(""));

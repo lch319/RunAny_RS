@@ -1573,6 +1573,12 @@ pub struct MenuSettings {
     /// 不用挨个勾）；用户在插件管理里取消勾选之后才会写成具体名单。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_autostart: Vec<String>,
+    /// 每套菜单配置自己的呼出快捷键：`配置名 → 写法`（`Ctrl+Alt+1` 这种）。
+    ///
+    /// 原版 RunAny 的「菜单1 / 菜单2」是同时可用的，各按各的键；
+    /// 这里让每份 `.runa` 都能挂一颗键，按下就切到那套并弹菜单。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub profile_hotkeys: std::collections::BTreeMap<String, String>,
     /// 退出本程序时，把**已注册**（有 GUID）的插件进程一起关掉
     #[serde(default = "default_true")]
     pub plugin_kill_registered: bool,
@@ -2313,6 +2319,7 @@ impl MenuSettings {
             favorites: Vec::new(),
             folder_opener: String::new(),
             plugin_autostart: Vec::new(),
+            profile_hotkeys: std::collections::BTreeMap::new(),
             plugin_kill_registered: true,
             plugin_kill_unregistered: false,
             plugin_disabled: Vec::new(),

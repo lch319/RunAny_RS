@@ -2051,15 +2051,19 @@ pub fn plugin_interpreter(lang: ScriptLang) -> Option<PathBuf> {
     let mut exes = Vec::new();
     list_files(&dir, "exe", 1, &mut exes);
     exes.sort();
-    let preferred = exes
-        .iter()
-        .find(|path| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().to_ascii_lowercase().contains("autohotkey"))
-                .unwrap_or(false)
-        })
-        .cloned();
-    preferred.or_else(|| exes.into_iter().next())
+    // **只认文件名里带 autohotkey 的**。
+    // 以前找不到就退回「排序后的第一个 exe」，插件目录里随便放个别的 exe
+    // （比如 opencc.exe、ffmpeg.exe）就会被当成解释器，脚本全跑不起来。
+    exes.into_iter().find(|path| {
+        path.file_name()
+            .map(|name| {
+                let name = name.to_string_lossy().to_ascii_lowercase();
+                name.contains("autohotkey")
+                    && !name.contains("uninst")
+                    && !name.contains("setup")
+            })
+            .unwrap_or(false)
+    })
 }
 
 /// `Plugins\ahkv1|ahkv2` 里的 .ahk 脚本（按路径排序，界面上列出来用）。
