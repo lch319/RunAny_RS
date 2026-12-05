@@ -7073,9 +7073,26 @@ impl SettingsView {
 
     /// 「运行程序」动作里所有「只写了文件名」的项（去重、保序）。
     fn bare_program_names(settings: &MenuSettings) -> Vec<String> {
+        /// 名字得像一个程序文件名，不然会把一大段代码当成「文件名」收进来。
+        fn looks_like_program(name: &str) -> bool {
+            if name.is_empty() || name.len() > 120 {
+                return false;
+            }
+            if name.chars().any(|ch| ch.is_whitespace() || matches!(ch, '%' | '{' | '}' | '/' | '\\' | ',' | '(' | ')')) {
+                return false;
+            }
+            match name.rsplit_once('.') {
+                Some((stem, ext)) if !stem.is_empty() => matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "exe" | "com" | "bat" | "cmd"
+                ),
+                _ => false,
+            }
+        }
+
         fn push(out: &mut Vec<String>, name: &str) {
             let name = name.trim().trim_matches('"').trim();
-            if name.is_empty() {
+            if !looks_like_program(name) {
                 return;
             }
             if !out.iter().any(|known| known.eq_ignore_ascii_case(name)) {
