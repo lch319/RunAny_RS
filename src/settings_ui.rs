@@ -683,6 +683,8 @@ pub struct SettingsView {
     plugin_sort: u8,
     /// 同一列再点一次就倒序
     plugin_sort_desc: bool,
+    /// 插件页底部那行提示（导入结果之类）
+    plugin_msg: Option<String>,
     /// 「文件名」页：只过滤「菜单里用到的裸文件名」那一列
     prog_name_filter: Entity<TextInput>,
     /// 上面那个输入框的订阅（要留住，掉了就不跟着改了）
@@ -1143,6 +1145,7 @@ impl SettingsView {
             prog_sort: ProgSort::NameAsc,
             plugin_sort: 0,
             plugin_sort_desc: false,
+            plugin_msg: None,
             prog_name_filter,
             _prog_name_sub: prog_name_sub,
             hs_after,
@@ -7696,6 +7699,24 @@ impl SettingsView {
                         }),
                 )
                 .child(ghost_button(
+                    "导入原版插件目录",
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if let Some(dir) = crate::win32::pick_folder() {
+                            let result = crate::runany_plugin::import_plugins_dir(
+                                std::path::Path::new(&dir),
+                            );
+                            this.plugin_msg = Some(match result {
+                                Ok((copied, skipped)) => format!(
+                                    "已从 {dir} 导入 {copied} 个文件（跳过已存在的 {skipped} 个）"
+                                ),
+                                Err(err) => format!("导入失败：{err}"),
+                            });
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ))
+                .child(ghost_button(
                     "打开插件目录",
                     cx.listener(|_this, _: &ClickEvent, window, cx| {
                         if let Some(dir) = crate::runany_plugin::plugins_dir() {
@@ -7738,15 +7759,27 @@ impl SettingsView {
         rows.push(
             div()
                 .flex()
-                .items_center()
-                .gap(px(14.))
+                .flex_col()
+                .gap(px(4.))
                 .px(px(9.))
                 .pb(px(6.))
-                .text_size(px(9.5))
-                .text_color(theme::ui_text_tertiary())
+                .text_size(px(10.))
+                .text_color(theme::ui_text_secondary())
                 .child(
                     div()
                         .id("plug-kill-registered")
+                        .flex()
+                        .items_center()
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded(px(5.))
+                        .bg(theme::surface_sunken())
+                        .border_1()
+                        .border_color(if kill_registered {
+                            theme::accent()
+                        } else {
+                            theme::border_strong()
+                        })
                         .cursor_pointer()
                         .hover(|style| style.text_color(theme::text_primary()))
                         .child(format!(
@@ -7764,6 +7797,18 @@ impl SettingsView {
                 .child(
                     div()
                         .id("plug-kill-unregistered")
+                        .flex()
+                        .items_center()
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded(px(5.))
+                        .bg(theme::surface_sunken())
+                        .border_1()
+                        .border_color(if kill_unregistered {
+                            theme::accent()
+                        } else {
+                            theme::border_strong()
+                        })
                         .cursor_pointer()
                         .hover(|style| style.text_color(theme::text_primary()))
                         .child(format!(
@@ -7781,6 +7826,18 @@ impl SettingsView {
                 )
                 .into_any_element(),
         );
+
+        if let Some(msg) = self.plugin_msg.clone() {
+            rows.push(
+                div()
+                    .px(px(9.))
+                    .pb(px(4.))
+                    .text_size(px(9.5))
+                    .text_color(theme::accent())
+                    .child(msg)
+                    .into_any_element(),
+            );
+        }
 
         // 列头：点一下换排序列，同一列再点切正序 / 倒序
         let headers: [(u8, &'static str, f32); 5] = [
@@ -8139,38 +8196,6 @@ impl SettingsView {
                     .border_color(theme::border_strong())
                     .child(self.prog_name_filter.clone()),
             );
-        for option in ProgSort::ALL {
-            let selected = option == sort;
-            toolbar = toolbar.child(
-                div()
-                    .id(SharedString::from(format!("prog-sort-{}", option.label())))
-                    .flex_none()
-                    .h(px(22.))
-                    .px(px(7.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.))
-                    .text_size(px(10.))
-                    .cursor_pointer()
-                    .when(selected, |style| {
-                        style
-                            .bg(theme::accent_soft())
-                            .text_color(theme::accent())
-                    })
-                    .when(!selected, |style| {
-                        style
-                            .bg(theme::track())
-                            .text_color(theme::ui_text_secondary())
-                            .hover(|style| style.bg(theme::surface_hover()))
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.prog_sort = option;
-                        window.refresh();
-                        cx.notify();
-                    }))
-                    .child(option.label()),
-            );
-        }
         toolbar = toolbar
             .child(div().flex_1())
             .child(
@@ -8208,13 +8233,79 @@ impl SettingsView {
                     }),
             );
 
+        // 列头：名称 / 完整路径，点一下换列，同列再点切正序↔倒序
+        let name_arrow = match sort {
+            ProgSort::NameAsc => " ▲",
+            ProgSort::NameDesc => " ▼",
+            _ => "",
+        };
+        let path_arrow = match sort {
+            ProgSort::PathAsc => " ▲",
+            ProgSort::PathDesc => " ▼",
+            _ => "",
+        };
+        let mut head = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(9.))
+            .h(px(22.))
+            .text_size(px(10.))
+            .text_color(theme::ui_text_secondary())
+            .border_b_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .id("prog-sort-name")
+                    .w(px(150.))
+                    .flex_none()
+                    .cursor_pointer()
+                    .text_color(if matches!(sort, ProgSort::NameAsc | ProgSort::NameDesc) {
+                        theme::accent()
+                    } else {
+                        theme::ui_text_secondary()
+                    })
+                    .child(format!("{}{name_arrow}", crate::i18n::t("名称")))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.prog_sort = match this.prog_sort {
+                            ProgSort::NameAsc => ProgSort::NameDesc,
+                            _ => ProgSort::NameAsc,
+                        };
+                        window.refresh();
+                        cx.notify();
+                    })),
+            )
+            .child(div().w(px(10.)).flex_none())
+            .child(
+                div()
+                    .id("prog-sort-path")
+                    .flex_1()
+                    .min_w_0()
+                    .cursor_pointer()
+                    .text_color(if matches!(sort, ProgSort::PathAsc | ProgSort::PathDesc) {
+                        theme::accent()
+                    } else {
+                        theme::ui_text_secondary()
+                    })
+                    .child(format!("{}{path_arrow}", crate::i18n::t("完整路径")))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.prog_sort = match this.prog_sort {
+                            ProgSort::PathAsc => ProgSort::PathDesc,
+                            _ => ProgSort::PathAsc,
+                        };
+                        window.refresh();
+                        cx.notify();
+                    })),
+            );
         let mut list = div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(px(2.))
-            .py(px(2.));
+            .py(px(2.))
+            .child(head);
         if all_names.is_empty() {
             list = list.child(
                 div()

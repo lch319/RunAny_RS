@@ -1167,6 +1167,51 @@ mod imp {
         (len > 0).then(|| String::from_utf16_lossy(&buffer[..len]))
     }
 
+    /// 弹「选择文件夹」对话框（导入原版插件目录用）。
+    pub fn pick_folder() -> Option<String> {
+        in_dialog_thread(pick_folder_dialog)
+    }
+
+    fn pick_folder_dialog() -> Option<String> {
+        use windows_sys::Win32::UI::Shell::{
+            SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
+            BROWSEINFOW,
+        };
+        let title: Vec<u16> = crate::i18n::t("选原版 RunAny 的 RunPlugins 目录")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut display = [0u16; 512];
+        let info = BROWSEINFOW {
+            hwndOwner: std::ptr::null_mut(),
+            pidlRoot: std::ptr::null_mut(),
+            pszDisplayName: display.as_mut_ptr(),
+            lpszTitle: title.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            lpfn: None,
+            lParam: 0,
+            iImage: 0,
+        };
+        unsafe {
+            let pidl = SHBrowseForFolderW(&info);
+            if pidl.is_null() {
+                return None;
+            }
+            let mut buffer = [0u16; 1024];
+            let ok = SHGetPathFromIDListW(pidl, buffer.as_mut_ptr()) != 0;
+            // 释放 SHBrowseForFolder 给的 pidl
+            {
+                use windows_sys::Win32::System::Com::CoTaskMemFree;
+                CoTaskMemFree(pidl as *const core::ffi::c_void);
+            }
+            if !ok {
+                return None;
+            }
+            let len = buffer.iter().position(|&unit| unit == 0).unwrap_or(0);
+            (len > 0).then(|| String::from_utf16_lossy(&buffer[..len]))
+        }
+    }
+
     /// 弹「打开文件」对话框，选一个可执行文件（程序搜索页手动指定路径用）。
     pub fn pick_program_file() -> Option<String> {
         in_dialog_thread(pick_program_file_dialog)
@@ -4721,7 +4766,7 @@ pub use imp::{
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
-    process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows,
+    process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

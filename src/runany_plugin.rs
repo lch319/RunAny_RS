@@ -872,6 +872,65 @@ pub fn running_pid(name: &str) -> Option<u32> {
     }
 }
 
+/// 把原版 RunAny 的插件目录**原封不动**搬进本程序的插件目录。
+///
+/// - 递归复制所有文件（含子目录、Lib、ini），`AutoHotkey*.exe` 这种解释器不搬
+///   （本程序自己有一份，版本不同反而会互相干扰）
+/// - 目标已存在同名文件就**跳过**，不覆盖用户已经在用的
+/// - 返回 `(复制了几个, 跳过几个)`
+pub fn import_plugins_dir(source: &std::path::Path) -> Result<(usize, usize), String> {
+    let Some(target) = plugins_dir() else {
+        return Err("找不到本程序的插件目录".to_string());
+    };
+    if !source.is_dir() {
+        return Err("这不是一个文件夹".to_string());
+    }
+    std::fs::create_dir_all(&target).map_err(|err| format!("建不了目标目录：{err}"))?;
+    let mut copied = 0usize;
+    let mut skipped = 0usize;
+    copy_tree(source, &target, &mut copied, &mut skipped)?;
+    Ok((copied, skipped))
+}
+
+fn copy_tree(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    copied: &mut usize,
+    skipped: &mut usize,
+) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        if name.to_lowercase().starts_with("autohotkey")
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("exe"))
+                .unwrap_or(false)
+        {
+            continue; // 解释器不搬
+        }
+        let dest = to.join(name);
+        if path.is_dir() {
+            std::fs::create_dir_all(&dest).map_err(|err| format!("建不了 {}：{err}", dest.display()))?;
+            copy_tree(&path, &dest, copied, skipped)?;
+            continue;
+        }
+        if dest.exists() {
+            *skipped += 1;
+            continue;
+        }
+        match std::fs::copy(&path, &dest) {
+            Ok(_) => *copied += 1,
+            Err(err) => return Err(format!("复制 {} 失败：{err}", path.display())),
+        }
+    }
+    Ok(())
+}
+
 /// 启动单个插件脚本（插件管理窗口的「启动」按钮）。
 pub fn start_plugin(name: &str) -> Result<(), String> {
     let Some(ahk) = crate::actions::ahk_path(crate::actions::ScriptLang::V1) else {
