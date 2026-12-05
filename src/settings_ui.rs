@@ -4293,152 +4293,7 @@ impl SettingsView {
             ],
         );
 
-        // ---- 脚本解释器
-        let mut interpreter_rows: Vec<AnyElement> = Vec::new();
-        for lang in crate::actions::ScriptLang::ALL {
-            let found = crate::actions::ahk_path(lang);
-            let configured = settings::read(|settings| match lang {
-                crate::actions::ScriptLang::V1 => settings.ahk_v1.clone(),
-                crate::actions::ScriptLang::V2 => settings.ahk_v2.clone(),
-            });
-            let state = match &found {
-                Some(path) => div()
-                    .text_size(px(10.5))
-                    .text_color(theme::ui_text_secondary())
-                    .child(path.display().to_string()),
-                None => div()
-                    .text_size(px(10.5))
-                    .text_color(theme::ui_text_tertiary())
-                    .child(crate::i18n::t("没找到，装一个或手动指定")),
-            };
-            let mut row = div()
-                .id(SharedString::from(format!("ahk-row-{}", lang.key())))
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(9.))
-                .py(px(3.))
-                .child(
-                    div()
-                        .w(px(118.))
-                        .flex_none()
-                        .text_size(px(11.))
-                        .child(lang.label()),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(state));
-            row = row.child(ghost_button_tagged(
-                format!("ahk-pick-{}", lang.key()),
-                crate::i18n::t("选择…"),
-                cx.listener(move |_this, _: &ClickEvent, _window, cx| {
-                    if let Some(path) = crate::win32::pick_program_file() {
-                        settings::update(cx, |settings| match lang {
-                            crate::actions::ScriptLang::V1 => settings.ahk_v1 = path,
-                            crate::actions::ScriptLang::V2 => settings.ahk_v2 = path,
-                        });
-                    }
-                }),
-            ));
-            if !configured.trim().is_empty() {
-                row = row.child(ghost_button_tagged(
-                    format!("ahk-auto-{}", lang.key()),
-                    crate::i18n::t("自动"),
-                    cx.listener(move |_this, _: &ClickEvent, _window, cx| {
-                        settings::update(cx, |settings| match lang {
-                            crate::actions::ScriptLang::V1 => settings.ahk_v1.clear(),
-                            crate::actions::ScriptLang::V2 => settings.ahk_v2.clear(),
-                        });
-                    }),
-                ));
-            }
-            interpreter_rows.push(row.into_any_element());
-
-            // 程序目录下的 Plugins\ahkv1 / Plugins\ahkv2：解释器和脚本都能扔进去
-            let dir = crate::actions::plugin_dir(lang);
-            let scripts = crate::actions::plugin_scripts(lang).len();
-            let in_plugin = crate::actions::plugin_interpreter(lang);
-            let exists = dir.as_ref().map(|dir| dir.is_dir()).unwrap_or(false);
-            let detail = if !exists {
-                crate::i18n::t("还没这个文件夹：点右边建一个，把解释器和 .ahk 放进去").to_string()
-            } else {
-                match (&in_plugin, scripts) {
-                    (Some(path), 0) => {
-                        let name = path
-                            .file_name()
-                            .map(|name| name.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        format!("{} {name}", crate::i18n::t("已认出解释器"))
-                    }
-                    (Some(path), count) => {
-                        let name = path
-                            .file_name()
-                            .map(|name| name.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        format!(
-                            "{} {name} · {count} {}",
-                            crate::i18n::t("已认出解释器"),
-                            crate::i18n::t("个脚本")
-                        )
-                    }
-                    (None, 0) => crate::i18n::t("空的：放 AutoHotkey.exe 和 .ahk 进来").to_string(),
-                    (None, count) => {
-                        format!("{} {count}", crate::i18n::t("只有脚本，缺个 AutoHotkey.exe："))
-                    }
-                }
-            };
-            let dir_label = format!(
-                "Plugins{}{}",
-                std::path::MAIN_SEPARATOR,
-                lang.dir_name()
-            );
-            let open_dir = crate::actions::plugin_dir(lang);
-            let mut plugin_row = div()
-                .id(SharedString::from(format!("ahk-plugins-{}", lang.key())))
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(9.))
-                .py(px(2.))
-                .child(
-                    div()
-                        .w(px(118.))
-                        .flex_none()
-                        .text_size(px(10.5))
-                        .text_color(theme::ui_text_secondary())
-                        .child(dir_label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(10.))
-                        .text_color(theme::ui_text_tertiary())
-                        .child(detail),
-                );
-            plugin_row = plugin_row.child(ghost_button_tagged(
-                format!("plug-{}", lang.key()),
-                if exists { "打开文件夹" } else { "建好并打开" },
-                cx.listener(move |_this, _: &ClickEvent, _window, _cx| {
-                    if let Some(dir) = open_dir.as_ref() {
-                        let _ = std::fs::create_dir_all(dir);
-                        // 统一入口：配了第三方文件管理器就用它
-                        crate::win32::open_folder(&dir.display().to_string());
-                    }
-                }),
-            ));
-            interpreter_rows.push(plugin_row.into_any_element());
-        }
-
-        let interpreters = section(
-            "脚本解释器",
-            "「运行脚本」动作用的解释器。放进 Plugi…",
-            interpreter_rows,
-        );
-
-        // 解释器放在最上面：它是「先决条件」，筛完动作才发现没装解释器最烦
-        vec![interpreters, browser]
+        vec![browser]
     }
 
     fn category_chip(
@@ -7218,16 +7073,56 @@ impl SettingsView {
 
     /// 「运行程序」动作里所有「只写了文件名」的项（去重、保序）。
     fn bare_program_names(settings: &MenuSettings) -> Vec<String> {
+        fn push(out: &mut Vec<String>, name: &str) {
+            let name = name.trim().trim_matches('"').trim();
+            if name.is_empty() {
+                return;
+            }
+            if !out.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+                out.push(name.to_string());
+            }
+        }
+
+        /// 从一段文本里挖出「裸文件名」的两种写法：
+        /// - 占位符 `{path:Everything.exe}`（执行时也是去找那个程序）
+        /// - 原版插件专用 `%"everything.exe"%`
+        fn scan_text(text: &str, out: &mut Vec<String>) {
+            // `{path:…}`
+            let mut rest = text;
+            while let Some(start) = rest.find("{path:") {
+                let tail = &rest[start + 6..];
+                if let Some(end) = tail.find('}') {
+                    push(out, &tail[..end]);
+                    rest = &tail[end + 1..];
+                } else {
+                    break;
+                }
+            }
+            // `%"name.exe"%`
+            let mut rest = text;
+            while let Some(start) = rest.find("%\"") {
+                let tail = &rest[start + 3..];
+                if let Some(end) = tail.find("\"%") {
+                    push(out, &tail[..end]);
+                    rest = &tail[end + 3..];
+                } else {
+                    break;
+                }
+            }
+        }
+
         fn walk(items: &[ItemSetting], out: &mut Vec<String>) {
             for item in items {
                 for step in &item.actions {
-                    if step.kind != crate::settings::ActionKind::Run {
-                        continue;
-                    }
-                    if let Some(name) = crate::progindex::bare_name(&step.value) {
-                        if !out.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
-                            out.push(name);
+                    if step.kind == crate::settings::ActionKind::Run {
+                        if let Some(name) = crate::progindex::bare_name(&step.value) {
+                            push(out, &name);
                         }
+                    }
+                    // 占位符 / 插件参数里也会用到程序名
+                    scan_text(&step.value, out);
+                    for (_, value) in step.params.iter() {
+                        scan_text(value, out);
                     }
                 }
                 walk(&item.children, out);
@@ -7653,6 +7548,157 @@ impl SettingsView {
     /// 1. 菜单里用到的裸文件名 —— 每一行点「选文件」就**先展开所有同名候选**（点「用这个」钉住），
     ///    实在没有想要的，再点「打开文件对话框…」去系统里挑；
     /// 2. 查名字 —— 输入框里随便打一个文件名，列出索引里所有同名的完整路径。
+    /// 「脚本解释器」这一段：从动作库页搬来的（放到 AHK 插件页顶上，
+    /// 因为解释器和插件脚本是同一件事的两半）。
+    fn interpreter_block(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> AnyElement {
+        // ---- 脚本解释器
+        let mut interpreter_rows: Vec<AnyElement> = Vec::new();
+        for lang in crate::actions::ScriptLang::ALL {
+            let found = crate::actions::ahk_path(lang);
+            let configured = settings::read(|settings| match lang {
+                crate::actions::ScriptLang::V1 => settings.ahk_v1.clone(),
+                crate::actions::ScriptLang::V2 => settings.ahk_v2.clone(),
+            });
+            let state = match &found {
+                Some(path) => div()
+                    .text_size(px(10.5))
+                    .text_color(theme::ui_text_secondary())
+                    .child(path.display().to_string()),
+                None => div()
+                    .text_size(px(10.5))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(crate::i18n::t("没找到，装一个或手动指定")),
+            };
+            let mut row = div()
+                .id(SharedString::from(format!("ahk-row-{}", lang.key())))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(9.))
+                .py(px(3.))
+                .child(
+                    div()
+                        .w(px(118.))
+                        .flex_none()
+                        .text_size(px(11.))
+                        .child(lang.label()),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(state));
+            row = row.child(ghost_button_tagged(
+                format!("ahk-pick-{}", lang.key()),
+                crate::i18n::t("选择…"),
+                cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                    if let Some(path) = crate::win32::pick_program_file() {
+                        settings::update(cx, |settings| match lang {
+                            crate::actions::ScriptLang::V1 => settings.ahk_v1 = path,
+                            crate::actions::ScriptLang::V2 => settings.ahk_v2 = path,
+                        });
+                    }
+                }),
+            ));
+            if !configured.trim().is_empty() {
+                row = row.child(ghost_button_tagged(
+                    format!("ahk-auto-{}", lang.key()),
+                    crate::i18n::t("自动"),
+                    cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                        settings::update(cx, |settings| match lang {
+                            crate::actions::ScriptLang::V1 => settings.ahk_v1.clear(),
+                            crate::actions::ScriptLang::V2 => settings.ahk_v2.clear(),
+                        });
+                    }),
+                ));
+            }
+            interpreter_rows.push(row.into_any_element());
+
+            // 程序目录下的 Plugins\ahkv1 / Plugins\ahkv2：解释器和脚本都能扔进去
+            let dir = crate::actions::plugin_dir(lang);
+            let scripts = crate::actions::plugin_scripts(lang).len();
+            let in_plugin = crate::actions::plugin_interpreter(lang);
+            let exists = dir.as_ref().map(|dir| dir.is_dir()).unwrap_or(false);
+            let detail = if !exists {
+                crate::i18n::t("还没这个文件夹：点右边建一个，把解释器和 .ahk 放进去").to_string()
+            } else {
+                match (&in_plugin, scripts) {
+                    (Some(path), 0) => {
+                        let name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        format!("{} {name}", crate::i18n::t("已认出解释器"))
+                    }
+                    (Some(path), count) => {
+                        let name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        format!(
+                            "{} {name} · {count} {}",
+                            crate::i18n::t("已认出解释器"),
+                            crate::i18n::t("个脚本")
+                        )
+                    }
+                    (None, 0) => crate::i18n::t("空的：放 AutoHotkey.exe 和 .ahk 进来").to_string(),
+                    (None, count) => {
+                        format!("{} {count}", crate::i18n::t("只有脚本，缺个 AutoHotkey.exe："))
+                    }
+                }
+            };
+            let dir_label = format!(
+                "Plugins{}{}",
+                std::path::MAIN_SEPARATOR,
+                lang.dir_name()
+            );
+            let open_dir = crate::actions::plugin_dir(lang);
+            let mut plugin_row = div()
+                .id(SharedString::from(format!("ahk-plugins-{}", lang.key())))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(9.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .w(px(118.))
+                        .flex_none()
+                        .text_size(px(10.5))
+                        .text_color(theme::ui_text_secondary())
+                        .child(dir_label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(10.))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(detail),
+                );
+            plugin_row = plugin_row.child(ghost_button_tagged(
+                format!("plug-{}", lang.key()),
+                if exists { "打开文件夹" } else { "建好并打开" },
+                cx.listener(move |_this, _: &ClickEvent, _window, _cx| {
+                    if let Some(dir) = open_dir.as_ref() {
+                        let _ = std::fs::create_dir_all(dir);
+                        // 统一入口：配了第三方文件管理器就用它
+                        crate::win32::open_folder(&dir.display().to_string());
+                    }
+                }),
+            ));
+            interpreter_rows.push(plugin_row.into_any_element());
+        }
+
+        let interpreters = section(
+            "脚本解释器",
+            "「运行脚本」动作用的解释器。放进 Plugi…",
+            interpreter_rows,
+        );
+
+        // 解释器放在最上面：它是「先决条件」，筛完动作才发现没装解释器最烦
+        interpreters
+    }
+
     /// AHK 插件页：列出插件脚本，勾选自启、启动/关闭/暂停、按列排序。
     ///
     /// 对应原版「插件管理」：两组（RunAny 插件脚本 / 独立插件脚本），
@@ -7682,6 +7728,9 @@ impl SettingsView {
         });
 
         let mut rows: Vec<AnyElement> = Vec::new();
+
+        // 顶部先摆「脚本解释器」（从动作库页搬过来的：解释器和插件脚本是一件事）
+        rows.push(self.interpreter_block(settings, cx));
 
         rows.push(
             div()
@@ -7979,6 +8028,13 @@ impl SettingsView {
                             .w(px(200.))
                             .truncate()
                             .text_size(px(11.))
+                            // 自启的加粗、没在跑的变灰，扫一眼就能分清
+                            .font_weight(if enabled {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .when(!running, |style| style.opacity(0.55))
                             .child(shown_path),
                     )
                     .child(

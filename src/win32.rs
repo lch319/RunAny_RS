@@ -3899,7 +3899,23 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
                 }
             }
         }
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
+        // 兜底：交给系统的「打开」动作 —— 装了 Directory Opus 这类接管资源管理器的
+        // 工具时，走的是用户自己的默认文件管理器，而不是写死 explorer.exe
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |text: &str| -> Vec<u16> {
+            text.encode_utf16().chain(std::iter::once(0)).collect()
+        };
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                wide("open").as_ptr(),
+                wide(path).as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
     }
 
     /// 用资源管理器打开某个文件所在的文件夹并选中它。

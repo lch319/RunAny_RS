@@ -1088,7 +1088,23 @@ fn make_row(item: &settings::ItemSetting, path: &[usize], depth: usize) -> Row {
         } else {
             match item.actions.len() {
                 0 => String::new(),
-                1 => item.actions[0].kind.label().to_string(),
+                1 => {
+                    let step = &item.actions[0];
+                    // 内置动作要具体到是哪一条（`内置动作-执行原版插件功能`）：
+                    // 列表里一屏几十个「内置动作」谁也分不出是什么
+                    if step.kind == settings::ActionKind::Builtin {
+                        match crate::actions::find(&step.value) {
+                            Some(def) => format!(
+                                "{}-{}",
+                                crate::i18n::t("内置动作"),
+                                crate::i18n::t(def.name)
+                            ),
+                            None => crate::i18n::t("内置动作").to_string(),
+                        }
+                    } else {
+                        step.kind.label().to_string()
+                    }
+                }
                 count if crate::i18n::is_english() => format!("{count} actions"),
                 count => format!("{count} 个动作"),
             }

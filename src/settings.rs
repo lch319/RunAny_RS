@@ -3713,12 +3713,26 @@ impl MenuSettings {
     }
 
     pub fn reset_items(&mut self) {
-        // 只重置菜单那一部分，托盘右键菜单留着（它不是「菜单配置」的一部分）
-        let tray = self
-            .items
+        // 只重置**主菜单**那一部分。下面这些都不能动：
+        // - 托盘右键菜单（它不是「菜单配置」的一部分）
+        // - 一键直达这一支
+        // - 自动规则各自的菜单项容器（`__rule__…`）—— 以前整体替换 self.items
+        //   会把用户配好的规则菜单项一起清空，等于「恢复默认菜单」误伤别处
+        let mut kept: Vec<ItemSetting> = Vec::new();
+        let mut index = 0;
+        while index < self.items.len() {
+            let id = self.items[index].id.clone();
+            let is_rule = id.starts_with(RULE_PREFIX);
+            if id == TRAY_ID || id == MAGIC_ID || is_rule {
+                kept.push(self.items.remove(index));
+                continue;
+            }
+            index += 1;
+        }
+        let tray = kept
             .iter()
             .position(|item| item.id == TRAY_ID)
-            .map(|pos| self.items.remove(pos))
+            .map(|pos| kept.remove(pos))
             .or_else(|| self.tray_menu.take())
             .unwrap_or_else(tray_branch);
         // 「还原默认菜单」还原成**打包在 exe 里的那套**（`assets/defaults/menu.runa`），
@@ -3727,8 +3741,14 @@ impl MenuSettings {
             Some((items, next_id)) => (items, next_id),
             None => (default_items(), 1),
         };
-        items.retain(|item| item.id != TRAY_ID);
+        items.retain(|item| {
+            item.id != TRAY_ID
+                && item.id != MAGIC_ID
+                && !item.id.starts_with(RULE_PREFIX)
+        });
         items.push(tray);
+        // 把刚才摘下来的特殊分支放回去（一键直达 / 各条自动规则的菜单项）
+        items.extend(kept);
         self.items = items;
         self.next_id = next_id;
         self.bump_next_id();
