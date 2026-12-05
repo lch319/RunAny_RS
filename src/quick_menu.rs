@@ -216,6 +216,12 @@ pub fn close_raw() {
     }
 }
 
+/// 右键小窗的 HWND（没开着 = 0）。主菜单的「失焦就关」要靠它把
+/// 这扇窗也算成「自己人」，否则右键菜单一开、主菜单就判定失焦把自己收了。
+pub fn hwnd() -> isize {
+    hwnd_get()
+}
+
 /// 右键小窗现在开着吗。
 pub fn is_open() -> bool {
     let hwnd = hwnd_get();

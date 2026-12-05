@@ -3633,6 +3633,27 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         }
     }
 
+    /// 鼠标五个键此刻是不是按着：`[左, 右, 中, 侧1, 侧2]`。
+    ///
+    /// 双键组合 `RButton+A` 要判断「右键还按着吗」——以前只查键盘的 HELD 集合，
+    /// 鼠标键永远算「没按住」，所以这类写法怎么按都不触发。
+    pub fn mouse_buttons_down() -> [bool; 5] {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        const VK_LBUTTON: i32 = 0x01;
+        const VK_RBUTTON: i32 = 0x02;
+        const VK_MBUTTON: i32 = 0x04;
+        const VK_XBUTTON1: i32 = 0x05;
+        const VK_XBUTTON2: i32 = 0x06;
+        let down = |vk: i32| unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 };
+        [
+            down(VK_LBUTTON),
+            down(VK_RBUTTON),
+            down(VK_MBUTTON),
+            down(VK_XBUTTON1),
+            down(VK_XBUTTON2),
+        ]
+    }
+
     /// 这个 pid 还活着吗（插件管理里判断「我们启动的那份还在不在」）。
     pub fn process_alive(pid: u32) -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
@@ -4783,6 +4804,7 @@ pub use imp::{
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
+    mouse_buttons_down,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

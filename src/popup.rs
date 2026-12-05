@@ -353,6 +353,18 @@ pub fn toggle_no_select(cx: &mut App) {
 }
 
 thread_local! {
+    /// 按「某套配置的专用键」弹出的菜单：关掉时要把配置切回原来那份。
+    /// 以前是按一下就**把当前配置改成那套**，用户以为只是「看一眼菜单2」，
+    /// 结果主菜单都换了 —— 这里登记一下，收菜单时还原。
+    static RESTORE_PROFILE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 登记「收菜单时要切回的配置」。
+pub fn set_restore_profile(name: Option<String>) {
+    RESTORE_PROFILE.with(|slot| *slot.borrow_mut() = name);
+}
+
+thread_local! {
     /// 这一次弹出**别再去抓一次**：内容已经在 `selection::current()` 里了。
     ///
     /// 一键直达先抓一遍用来匹配规则，没命中才弹菜单 —— 那时候再抓一次不光白花
@@ -934,8 +946,7 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         // 只有会**改菜单内容**的命令（删除 / 新建 / 粘贴 / 编辑…）才收起主菜单，
         // 因为下次看到的应该是改过之后的样子。
         crate::quick_menu::close(cx);
-        let command = rest.split_once(':').map(|(c, _)| c).unwrap_or(rest);
-        if is_open(cx) && !is_pinned(cx) && ctx_changes_menu(command) {
+        if is_open(cx) && !is_pinned(cx) {
             close_all(cx);
         }
         run_context_action(rest, cx);
@@ -1776,6 +1787,13 @@ pub fn close_all(cx: &mut App) {
         win32::bring_to_front(live.previous_foreground);
     }
     drop(live); // _keys 随之解绑
+
+    // 按「配置专用键」弹出的菜单：收起来时把配置切回原来那份
+    // （切回去只是预览态还原，不落盘）。
+    if let Some(original) = RESTORE_PROFILE.with(|slot| slot.borrow_mut().take()) {
+        let _ = crate::settings::switch_profile(cx, &original);
+        crate::settings::cancel_pending_profile(cx);
+    }
 
     if CAN_MOVE_WINDOWS {
         let mut slots = std::mem::take(&mut cx.global_mut::<MenuHost>().slots);
@@ -3054,7 +3072,12 @@ fn spawn_watchdog(cx: &mut App) {
 
             // 2) 失焦：抢到过前台又丢了，或者压根没抢到、但前台已经换了个人
             // `ours` 就是菜单那几扇窗（不含设置/编辑窗口），所以这里不用特判自家窗口
-            let away = foreground != 0 && !ours.contains(&foreground);
+            // 右键小窗（quick_menu）也是「我们的人」：它接管前台的时候
+            // 主菜单不该判定成「失焦」把自己关掉 —— 那正是「一右键两个都没了」。
+            let quick = crate::quick_menu::hwnd();
+            let away = foreground != 0
+                && !ours.contains(&foreground)
+                && !(quick != 0 && foreground == quick);
             let left = away && (activated || start_fg.is_some_and(|start| start != foreground));
             if left {
                 misses += 1;

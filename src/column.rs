@@ -982,7 +982,8 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                     if crate::settings::read(|settings| settings.menu_no_focus) {
                         crate::win32::set_no_activate(hwnd, false);
                     }
-                    let _ = crate::win32::set_topmost(hwnd, "off");
+                    // 注意**不要**把菜单从置顶层降下来：降下来它会掉到别的窗口
+                    // 后面（看着像「菜单不见了」），输入法候选的问题另想办法。
                     crate::win32::set_foreground(hwnd);
                 }
                 window.focus(&focus);

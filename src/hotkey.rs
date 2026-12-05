@@ -796,10 +796,20 @@ fn on_key(raw: RawKey) -> bool {
     }
     let caps_on = win32::caps_lock_on();
     let held = held_now();
+    // 鼠标键也得能当「先按住的那颗」（`RButton+A`）：直接问系统它按着没
+    let buttons = win32::mouse_buttons_down();
+    let mouse_held = |part: MousePart| match part {
+        MousePart::Left => buttons[0],
+        MousePart::Right => buttons[1],
+        MousePart::Middle => buttons[2],
+        MousePart::X1 => buttons[3],
+        MousePart::X2 => buttons[4],
+        MousePart::WheelUp | MousePart::WheelDown => false,
+    };
     for binding in table.iter() {
         let is_held = |key: Key| match key {
             Key::Vk(vk) => held.contains(&vk),
-            Key::Mouse(_) => false,
+            Key::Mouse(part) => mouse_held(part),
         };
         if !binding
             .combo
@@ -1125,9 +1135,11 @@ fn dispatch(target: Target, cx: &mut App) {
             }
         }
         Target::Profile(name) => {
-            // 切到这套配置再弹菜单：按下「菜单2」那颗键，看到的就是菜单2。
+            // 只是**用这套配置弹一次菜单**，不把「当前配置」改成它：
+            // 记下原来那份，收菜单时还原（`close_all` 里处理）。
+            let original = settings::read(|settings| settings.effective_profile());
             if settings::switch_profile(cx, &name).is_ok() {
-                let _ = settings::commit_pending_profile(cx);
+                crate::popup::set_restore_profile(Some(original));
             }
             if crate::popup::is_open(cx) {
                 crate::popup::close_all(cx);

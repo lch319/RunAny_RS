@@ -6226,11 +6226,7 @@ impl SettingsView {
                         entity
                     }
                 };
-                let label = if profile == current {
-                    format!("{profile}（当前）")
-                } else {
-                    profile.clone()
-                };
+                let is_current = profile == current;
                 rows.push(
                     // 配置名是动态的，不能走 `row_with_control`（它要 &'static str，
                     // 强行 leak 会每帧漏一块内存），这里手写一行
@@ -6250,8 +6246,17 @@ impl SettingsView {
                                 .child(
                                     div()
                                         .text_size(px(11.))
-                                        .text_color(theme::text_primary())
-                                        .child(label),
+                                        // 当前配置高亮：一眼看出哪套是「主菜单」用的
+                                        .text_color(if is_current {
+                                            theme::accent()
+                                        } else {
+                                            theme::text_primary()
+                                        })
+                                        .child(if is_current {
+                                            format!("{profile}（当前）")
+                                        } else {
+                                            profile.clone()
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -6274,8 +6279,51 @@ impl SettingsView {
                                 .bg(theme::surface_sunken())
                                 .border_1()
                                 .border_color(theme::border_strong())
-                                .child(input),
+                                .child(input.clone()),
                         )
+                        .child(crate::keypad::open_button(
+                            SharedString::from(format!("pad-profile-{profile}")),
+                            &input,
+                            false,
+                            None,
+                        ))
+                        .child({
+                            let target = profile.clone();
+                            div()
+                                .id(SharedString::from(format!("set-looking-{profile}")))
+                                .h(px(24.))
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(6.))
+                                .text_size(px(10.5))
+                                .cursor_pointer()
+                                .when(is_current, |style| {
+                                    style
+                                        .bg(theme::accent_soft())
+                                        .text_color(theme::accent())
+                                })
+                                .when(!is_current, |style| {
+                                    style
+                                        .bg(theme::track())
+                                        .text_color(theme::ui_text_secondary())
+                                        .hover(|style| style.bg(theme::surface_hover()))
+                                })
+                                .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                                    // 点一下就把这套设成「当前」：立即生效、并写盘
+                                    if crate::settings::switch_profile(cx, &target).is_ok() {
+                                        let _ = crate::settings::commit_pending_profile(cx);
+                                    }
+                                    window.refresh();
+                                    cx.notify();
+                                }))
+                                .child(if is_current {
+                                    crate::i18n::t("当前")
+                                } else {
+                                    crate::i18n::t("设为当前")
+                                })
+                                .into_any_element()
+                        })
                         .into_any_element(),
                 );
             }

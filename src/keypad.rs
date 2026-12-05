@@ -782,7 +782,12 @@ impl KeyPadView {
     }
 
     fn commit(&mut self, window: &mut Window, cx: &mut App) {
+        // 没选任何键 = 清空这一条（以前 `compose` 返回 None 就直接 return，
+        // 表现成「清空后点了没反应」）
         let Some(text) = compose(&self.mods, &self.mains, self.append) else {
+            self.target
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+            window.remove_window();
             return;
         };
         let existing = self.target.read(cx).text().to_string();
@@ -1328,7 +1333,9 @@ impl Render for KeyPadView {
             .child(self.help_block());
 
         // ---- 底部
-        let has_main = !self.mains.is_empty();
+        // 「完成」永远可点：清空之后也要能保存（= 把这一条清掉）。
+        // 以前只有选了主键才亮，用户想「清空这个快捷键」就卡在这儿了。
+        let has_main = true;
         let mut done = div()
             .id("kp-done")
             .h(px(28.))
