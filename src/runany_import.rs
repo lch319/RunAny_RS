@@ -239,15 +239,10 @@ pub fn parse(text: &str) -> Imported {
         // 功能类型
         let plugin = is_plugin_call(command);
         if plugin {
-            // 插件调用在 `classify` 里已经落到「发送文本」，这里只补备注和图标开关
-            item.note = if item.note.is_empty() {
-                PLUGIN_NOTE.to_string()
-            } else {
-                format!("{}；{PLUGIN_NOTE}", item.note)
-            };
+            // 插件调用已经落到「执行原版插件功能」这条内置动作，备注不用再提示
+            // 「还没接上」了（早就接上了）。
             // 插件函数不是磁盘上的程序，别让它去「程序搜索 / Everything」里找图标。
             item.auto_icon = Some(false);
-            out.stats.notes += 1;
         }
         item.actions = vec![action_of(command)];
         arena.push(current, item);
@@ -465,9 +460,8 @@ fn is_extension(token: &str) -> bool {
     token.chars().any(|ch| ch.is_ascii_alphabetic())
 }
 
-/// 原版插件调用导入后挂的备注（提醒功能还没接上）。
-const PLUGIN_NOTE: &str =
-    "原版插件调用：已放进内置动作「执行原版插件功能」的参数里，该动作还没实现，先原样存着";
+/// 原版插件调用导入后**不再挂备注**：功能已经接上了，那条「还没实现」的提示
+/// 只会误导（用户看到还以为得自己再配一遍）。
 
 /// 一眼看出这是「RunAny 插件函数」：`XiaoYao_plus[hotkeyStatus](...)`。
 fn is_plugin_call(command: &str) -> bool {
@@ -893,8 +887,8 @@ mod tests {
             Some("XiaoYao_plus[hotkeyStatus](%\"clash.exe\"%)"),
             "整串调用要一个字不差地放进参数里"
         );
-        assert!(item.note.contains("插件"), "插件函数要留一句备注: {:?}", item.note);
-        assert_eq!(imported.stats.notes, 1);
+        // 功能已经接上了，不再挂「还没实现」的备注
+        assert!(item.note.is_empty(), "不该再挂备注: {:?}", item.note);
     }
 
     /// 不是「名字[函数](参数)」那种写法的，仍旧按程序处理。

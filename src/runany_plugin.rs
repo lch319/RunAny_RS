@@ -757,16 +757,10 @@ fn prepare_arg(arg: &str) -> String {
             return path;
         }
     }
-    // 整串就是一个带引号的值时才剥引号（`"C://a b//x.exe"`）。
-    // 多选文件是 `"a b" c` 这种：只有第一段有引号，整串剥掉会把后面的引号
-    // 也吃掉（`C://a b\x" "C://c y`），插件那边就认不出两个路径了。
-    let trimmed = expanded.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        if !inner.contains('"') {
-            return inner.to_string();
-        }
-    }
+    // **引号原样保留**：原版 `StrSplit` 之后就把带引号的字符串直接交给插件，
+    // 引号本身经常是有意义的 —— 比如
+    //   `xy_RegExReplace2](…, ^[\s\S]*$, "$0")`
+    // 最后的 `"$0"` 是「用选中内容再包一层双引号」的关键，剥掉就什么都不变了。
     expanded
 }
 
@@ -932,6 +926,34 @@ thread_local! {
 /// 这个插件是不是被我们暂停了。
 pub fn is_paused(name: &str) -> bool {
     PAUSED.with(|set| set.borrow().contains(name))
+}
+
+/// 退出本程序时，把我们启动的插件进程关掉（按设置区分已注册 / 未注册）。
+///
+/// 只动 `Plugins\.pids` 里记着的那些（也就是我们拉起来的），原版或用户手动
+/// 启动的不碰 —— 杀了它们会连带把别人的热键弄丢。
+pub fn kill_started_plugins(registered: bool, unregistered: bool) -> usize {
+    let mut killed = 0usize;
+    for plugin in list_plugins() {
+        let Some(pid) = running_pid(&plugin.name) else {
+            continue;
+        };
+        let allowed = if plugin.registered {
+            registered
+        } else {
+            unregistered
+        };
+        if !allowed {
+            continue;
+        }
+        if crate::win32::kill_process(pid, true) {
+            killed += 1;
+        }
+        if let Some(path) = pid_file(&plugin.name) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    killed
 }
 
 /// 关掉我们自己启动的那一份。

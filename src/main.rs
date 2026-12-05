@@ -707,6 +707,26 @@ fn main() {
         hotkey::install(cx);
         boot_mark("全局快捷键就绪");
 
+        // 退出时按设置关掉我们启动的插件进程（已注册 / 未注册分开控制）。
+        // 不挂这个的话，插件会变成「孤儿」一直留在托盘里，下次启动还会撞
+        // `#SingleInstance`。
+        cx.on_app_quit(|_cx| {
+            let (registered, unregistered) = settings::read(|settings| {
+                (
+                    settings.plugin_kill_registered,
+                    settings.plugin_kill_unregistered,
+                )
+            });
+            if registered || unregistered {
+                let killed = crate::runany_plugin::kill_started_plugins(registered, unregistered);
+                if killed > 0 {
+                    eprintln!("[plugin] 退出时关掉了 {killed} 个插件脚本");
+                }
+            }
+            async {}
+        })
+        .detach();
+
         // 原版 RunAny 的插件脚本：把没在跑的那几个拉起来（它们靠 COM 注册表被调用）
         // 配置在主线程读完再交给后台线程（设置是 thread_local 的）
         let auto = settings::read(|settings| settings.plugin_autostart.clone());

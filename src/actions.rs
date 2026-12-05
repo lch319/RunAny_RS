@@ -707,7 +707,7 @@ pub static BUILTINS: &[BuiltinDef] = &[
     BuiltinDef {
         id: "runany-plugin",
         name: "执行原版插件功能",
-        desc: "调用原版 RunAny 的插件函数（从 RunAny.ini 导入的插件菜单项会落到这一条）；功能还没接上，调用先原样存着",
+        desc: "调用原版 RunAny 的插件函数（从 RunAny.ini 导入的插件菜单项会落到这一条）",
         category: Category::Script,
         params: ARG_PLUGIN_CALL,
     },
@@ -1050,13 +1050,10 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
     let values = Values::new(&expanded);
     let id = id.trim();
 
-    // 原版 RunAny 插件：**功能还没实现**。
+    // 原版 RunAny 插件：`名字[函数](参数)`，整串原样存在参数 `call` 里。
     //
-    // 调用文本（`名字[函数](参数)`）原样存在参数 `call` 里，一个字都不改。
-    // 等摸清插件的调用约定（怎么加载插件 DLL、函数怎么传参、返回值怎么用），
-    // 在这一支里接上即可 —— 界面、导入、存盘都不用再动。
-    //
-    // 现在只打一行日志：用户点了没反应时，至少能在控制台看到它确实被调到了。
+    // 执行交给 `runany_plugin`：生成一个小 AHK 脚本 `ComObjActive(guid)[函数](参数*)`，
+    // 和原版 `PluginsObjRegRun` 同一写法（参数按 AHK 转义规则解码后再传）。
     if id == "runany-plugin" {
         let call = values.text("call", "");
         if call.trim().is_empty() {

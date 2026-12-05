@@ -7732,6 +7732,56 @@ impl SettingsView {
                 .into_any_element(),
         );
 
+        // 退出时怎么处理我们启动的插件进程
+        let kill_registered = settings.plugin_kill_registered;
+        let kill_unregistered = settings.plugin_kill_unregistered;
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .px(px(9.))
+                .pb(px(6.))
+                .text_size(px(9.5))
+                .text_color(theme::ui_text_tertiary())
+                .child(
+                    div()
+                        .id("plug-kill-registered")
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(theme::text_primary()))
+                        .child(format!(
+                            "{} 已注册插件随本程序退出而关闭",
+                            if kill_registered { "☑" } else { "☐" }
+                        ))
+                        .on_click(cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            crate::settings::update(cx, |settings| {
+                                settings.plugin_kill_registered = !settings.plugin_kill_registered;
+                            });
+                            window.refresh();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("plug-kill-unregistered")
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(theme::text_primary()))
+                        .child(format!(
+                            "{} 未注册插件也随本程序退出而关闭",
+                            if kill_unregistered { "☑" } else { "☐" }
+                        ))
+                        .on_click(cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            crate::settings::update(cx, |settings| {
+                                settings.plugin_kill_unregistered =
+                                    !settings.plugin_kill_unregistered;
+                            });
+                            window.refresh();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        );
+
         // 列头：点一下换排序列，同一列再点切正序 / 倒序
         let headers: [(u8, &'static str, f32); 5] = [
             (0, "名称", 200.),

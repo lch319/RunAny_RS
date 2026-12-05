@@ -1573,6 +1573,12 @@ pub struct MenuSettings {
     /// 不用挨个勾）；用户在插件管理里取消勾选之后才会写成具体名单。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_autostart: Vec<String>,
+    /// 退出本程序时，把**已注册**（有 GUID）的插件进程一起关掉
+    #[serde(default = "default_true")]
+    pub plugin_kill_registered: bool,
+    /// 退出时也关掉**未注册**（没有 GUID，纯热键脚本）的插件
+    #[serde(default)]
+    pub plugin_kill_unregistered: bool,
     /// 用户在插件管理里**显式关掉**的那些（空表 = 全开）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_disabled: Vec<String>,
@@ -2307,6 +2313,8 @@ impl MenuSettings {
             favorites: Vec::new(),
             folder_opener: String::new(),
             plugin_autostart: Vec::new(),
+            plugin_kill_registered: true,
+            plugin_kill_unregistered: false,
             plugin_disabled: Vec::new(),
             auto_enabled: true,
             auto_notice: true,

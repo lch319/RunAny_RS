@@ -529,8 +529,8 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         );
         m.insert("执行原版插件功能", "Run a RunAny plugin function");
         m.insert(
-            "原版 RunAny 的插件调用，例如 XiaoYao_plus[hotkeyStatus](...)；功能还没接上，先原样存着",
-            "A RunAny plugin call such as XiaoYao_plus[hotkeyStatus](...) — not wired up yet, kept verbatim",
+            "原版 RunAny 的插件调用，例如 XiaoYao_plus[hotkeyStatus](...)",
+            "A RunAny plugin call such as XiaoYao_plus[hotkeyStatus](...)",
         );
         m.insert("局部快捷键", "Hotkeys with conditions");
         m.insert("筛选出局部快捷键的项", "Filter items with conditions");
