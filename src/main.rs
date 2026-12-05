@@ -153,14 +153,21 @@ fn main() {
         let dir = runany_plugin::plugins_dir();
         eprintln!("[plugins] dir={dir:?}");
         for plugin in runany_plugin::list_plugins() {
-            eprintln!("[plugins] {} | {} | {}", plugin.group, plugin.path.display(), plugin.name);
+            eprintln!(
+                "[plugins] {} | {} | {} | desc={:?}",
+                plugin.group,
+                plugin.path.display(),
+                plugin.name,
+                plugin.desc
+            );
         }
         eprintln!("[plugins] running={:?}", runany_plugin::running_names());
         return;
     }
     // 调试：`GPUI_MENU_DEBUG_PLUGIN="TestPlugin[Ping](a,b,c)"` 直接调一次插件并退出
     if let Ok(call) = std::env::var("GPUI_MENU_DEBUG_PLUGIN") {
-        let started = runany_plugin::autostart_plugins();
+        let auto = settings::read(|settings| settings.plugin_autostart.clone());
+        let started = runany_plugin::autostart_plugins(&auto);
         eprintln!("[plugin] autostart={started}");
         match runany_plugin::execute(&call) {
             Ok(()) => eprintln!("[plugin] ok: {call}"),
@@ -701,12 +708,20 @@ fn main() {
         boot_mark("全局快捷键就绪");
 
         // 原版 RunAny 的插件脚本：把没在跑的那几个拉起来（它们靠 COM 注册表被调用）
+        // 配置在主线程读完再交给后台线程（设置是 thread_local 的）
+        let auto = settings::read(|settings| settings.plugin_autostart.clone());
+        let debug_auto = std::env::var_os("GPUI_MENU_DEBUG_AUTOSTART").is_some();
         cx.spawn(async move |cx| {
-            cx.background_executor()
-                .spawn(async move {
-                    crate::runany_plugin::autostart_plugins();
-                })
+            let started = cx
+                .background_executor()
+                .spawn(async move { crate::runany_plugin::autostart_plugins(&auto) })
                 .await;
+            if debug_auto {
+                let _ = cx.update(|_app| {
+                    eprintln!("[autostart] started={started}");
+                });
+                eprintln!("[autostart] running={:?}", crate::runany_plugin::running_names());
+            }
         })
         .detach();
 

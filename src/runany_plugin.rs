@@ -151,17 +151,18 @@ fn unescape_ahk(text: &str) -> String {
 pub fn plugins_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let root = exe.parent()?;
-    // 新约定：`Plugins\RunPlugins`（和 ahkv1/ahkv2 那些脚本放一起）；
-    // 老位置 `RunPlugins`（直接贴 exe 旁边）继续认，免得已有用户突然失效
-    let nested = root.join("Plugins").join("RunPlugins");
-    if nested.is_dir() {
-        return Some(nested);
+    // 现在插件**直接**放在 `Plugins\ahkv1` 里（和解释器、脚本放一起，
+    // 不再套一层 RunPlugins）；老布局继续认，免得已经在用的目录失效。
+    for candidate in [
+        root.join("Plugins").join("ahkv1"),
+        root.join("Plugins").join("RunPlugins"),
+        root.join("RunPlugins"),
+    ] {
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
     }
-    let legacy = root.join("RunPlugins");
-    if legacy.is_dir() {
-        return Some(legacy);
-    }
-    Some(nested)
+    Some(root.join("Plugins").join("ahkv1"))
 }
 
 /// 插件脚本清单：`(名字, 脚本路径, 描述, 版本)`，按名字排序。
@@ -185,10 +186,7 @@ pub fn list_plugins() -> Vec<PluginInfo> {
     collect_scripts(&dir, &mut found);
     let ini = std::fs::read(dir.join("RunAny_ObjReg.ini"))
         .ok()
-        .map(|bytes| match String::from_utf8(bytes.clone()) {
-            Ok(text) => text,
-            Err(_) => crate::win32::decode_ansi(&bytes).unwrap_or_default(),
-        })
+        .map(|bytes| decode_script(&bytes))
         .unwrap_or_default();
     let sections = parse_sections(&ini);
     // 原版 ini 的键大小写不统一（`huizz_System.ahk` vs `huiZz_System.ahk`），
@@ -226,7 +224,7 @@ pub fn list_plugins() -> Vec<PluginInfo> {
         let file = format!("{stem}.ahk");
         let lookup = file.to_lowercase();
         list.push(PluginInfo {
-            group: "RunAny插件脚本".to_string(),
+            group: "插件脚本".to_string(),
             desc: names
                 .get(&lookup)
                 .cloned()
@@ -245,6 +243,10 @@ pub fn list_plugins() -> Vec<PluginInfo> {
         let Some(base) = root.parent().map(|dir| dir.join(lang)) else {
             break;
         };
+        // 主目录本身已经扫过了（现在主目录就是 ahkv1），别再扫一遍
+        if Some(base.clone()) == plugins_dir() {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&base) else {
             continue;
         };
@@ -267,7 +269,7 @@ pub fn list_plugins() -> Vec<PluginInfo> {
             list.push(PluginInfo {
                 name: stem.to_string(),
                 path: path.clone(),
-                group: "独立插件脚本".to_string(),
+                group: "独立插件脚本（ahkv2）".to_string(),
                 desc: description_from_file(&path).unwrap_or_default(),
                 version: String::new(),
                 registered: false,
@@ -292,10 +294,7 @@ pub fn list_plugins() -> Vec<PluginInfo> {
 fn description_from_file(path: &std::path::Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     let head: Vec<u8> = bytes.into_iter().take(4096).collect();
-    let text = match String::from_utf8(head.clone()) {
-        Ok(text) => text,
-        Err(_) => crate::win32::decode_ansi(&head).unwrap_or_default(),
-    };
+    let text = decode_script(&head);
     for line in text.lines().take(40) {
         let trimmed = line.trim_start_matches(['\u{feff}', ' ']);
         if !trimmed.starts_with(';') {
@@ -305,15 +304,17 @@ fn description_from_file(path: &std::path::Path) -> Option<String> {
             }
             continue;
         }
-        let body = trimmed.trim_start_matches(';').trim();
-        let body = body.trim_start_matches('*').trim();
+        // `;` / `;*` / `;~;` / `;!` 这些都算注释前缀
+        let body = trimmed
+            .trim_start_matches(';')
+            .trim_start_matches(['*', '~', '!', ' ']);
+        let body = body.trim();
         if body.is_empty() {
             continue;
         }
+        // 去掉首尾的【】[] 和残留的注释符/星号（中间的 {} 这类要保留）
         let cleaned = body
-            .trim_start_matches('【')
-            .trim_end_matches('】')
-            .trim_end_matches(['*', ';', ' '])
+            .trim_matches(|ch: char| matches!(ch, '【' | '】' | '[' | ']' | '*' | ';' | ' ' | '\t'))
             .trim();
         // 跳过 `;*******`/`;|||||||` 这种分隔线：里面没有任何文字或数字
         if cleaned.is_empty() || !cleaned.chars().any(|ch| ch.is_alphanumeric()) {
@@ -326,6 +327,42 @@ fn description_from_file(path: &std::path::Path) -> Option<String> {
         return Some(cleaned.to_string());
     }
     None
+}
+
+/// 按 BOM / 编码猜着解一段脚本内容。
+///
+/// AHK 脚本可能是 UTF-8（有无 BOM）、UTF-16 LE/BE，或者老式 GBK ——
+/// 以前只试 UTF-8 再退回 ANSI，UTF-16 的文件就整段乱码。
+fn decode_script(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 {
+        if bytes[0] == 0xFF && bytes[1] == 0xFE {
+            let data: Vec<u16> = bytes[2..]
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            return String::from_utf16_lossy(&data);
+        }
+        if bytes[0] == 0xFE && bytes[1] == 0xFF {
+            let data: Vec<u16> = bytes[2..]
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect();
+            return String::from_utf16_lossy(&data);
+        }
+    }
+    let trimmed = bytes.strip_prefix(&[0xEFu8, 0xBB, 0xBF]).unwrap_or(bytes);
+    match String::from_utf8(trimmed.to_vec()) {
+        Ok(text) => text,
+        Err(err) => {
+            // 只读到 4096 字节，很可能在**多字节字符中间**截断 —— 那也算 UTF-8，
+            // 不能整段退回 GBK（否则整段中文变 `銆怬bjReg绯荤粺`）。
+            let utf8_len = err.utf8_error().valid_up_to();
+            if trimmed.len() - utf8_len <= 3 {
+                return String::from_utf8_lossy(trimmed).into_owned();
+            }
+            crate::win32::decode_ansi(trimmed).unwrap_or_default()
+        }
+    }
 }
 
 /// 收集插件脚本。
@@ -751,28 +788,36 @@ fn any_ahk_running() -> bool {
 /// 用户正在用的热键/工具会突然断掉）。
 ///
 /// 返回启动了几个。
-pub fn autostart_plugins() -> usize {
-    // 已经有 AHK 在跑了（原版 RunAny 拉起来的）：一个都别动，
-    // 重复启动会触发插件的 #SingleInstance 把原来那份杀掉
-    if any_ahk_running() {
+pub fn autostart_plugins(auto: &[String]) -> usize {
+    // **逐个**判断有没有在跑，而不是「只要有 AHK 进程就整体跳过」——
+    // 以前那样写，用户勾了自启也不会生效（机器上总有原版拉起的 AHK 在跑）。
+    // 在跑的那些不重复启动（重复启动会触发插件的 #SingleInstance 把原来那份杀掉）。
+    if crate::actions::ahk_path(crate::actions::ScriptLang::V1).is_none() {
+        eprintln!("[plugin] 找不到 AutoHotkey v1，自启跳过");
         return 0;
     }
-    let Some(ahk) = crate::actions::ahk_path(crate::actions::ScriptLang::V1) else {
-        return 0;
-    };
-    let auto = crate::settings::read(|settings| settings.plugin_autostart.clone());
+    let running = running_names();
+    // 注意：**配置要在主线程读好再传进来**。设置是 thread_local 的，
+    // 后台线程里 `settings::read` 拿到的是默认值（空表）—— 这就是
+    // 「勾了自启但不启动」的另一个原因。
     let mut started = 0usize;
     for plugin in list_plugins() {
         // 没在 ini 里登记的（比如 ObjReg 工具本身）不自启：它不是「可调用的插件」
-        // 默认**一个都不自启**（原版那套自启继续由原版管）；用户勾了才拉
-        if !plugin.registered || !auto.iter().any(|name| name == &plugin.name) {
+        // 默认**一个都不自启**；用户勾了才拉。
+        // 注意：**不要求已注册** —— 很多插件只是热键脚本（没有 GUID），
+        // 以前按「已注册」过滤，用户勾了也不启动，这就是自启没效果的原因。
+        if !auto.iter().any(|name| name == &plugin.name) {
             continue;
         }
-        if std::process::Command::new(&ahk)
-            .arg(&plugin.path)
-            .spawn()
-            .is_ok()
-        {
+        // ObjReg 是生成 GUID 的工具，不是常驻插件
+        if plugin.name.eq_ignore_ascii_case("RunAny_ObjReg") {
+            continue;
+        }
+        if running.contains(&plugin.name) {
+            continue;
+        }
+        // 走 start_plugin：它会记 pid 文件，「关闭 / 暂停」才认得出这一份
+        if start_plugin(&plugin.name).is_ok() {
             started += 1;
         }
     }
