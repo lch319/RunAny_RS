@@ -581,8 +581,10 @@ pub fn raise_all() {
     let hwnds: Vec<isize> = OPEN.with(|slot| slot.borrow().iter().map(|o| o.hwnd).collect());
     for hwnd in hwnds {
         if hwnd != 0 {
+            // **只设置顶，不 bring_to_front**：后者会 SetForegroundWindow，
+            // 把前台抢到悬浮按钮上（按钮本该是「完全不抢焦点」的），
+            // 前台一变成我们自己，下面抓选中内容就发错窗口。
             let _ = crate::win32::set_topmost(hwnd, "on");
-            crate::win32::bring_to_front(hwnd);
         }
     }
 }

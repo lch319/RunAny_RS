@@ -5045,8 +5045,18 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
             let no_activate = ex & WS_EX_NOACTIVATE != 0;
             (layered && transparent) || no_activate
         };
-        if fg != 0 && !looks_like_overlay(fg) {
+        // 前台是我们自己的窗口（菜单 / 悬浮按钮 / 提示卡）时**不能**直接用它：
+        // 往自家窗口发 Ctrl+C 等于什么都没选。这时退回到「最近一个别人家的前台」——
+        // 这就是「菜单里点带 {selection} 的项却拿不到内容」的真正原因
+        // （执行前重抓一次，光标还停在菜单上）。
+        if fg != 0 && !looks_like_overlay(fg) && !window_is_self(fg) {
             return fg;
+        }
+        if is_desktop_window(fg) || window_is_self(fg) {
+            let recent = RECENT_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed);
+            if recent != 0 && !window_is_self(recent) && !is_desktop_window(recent) && window_alive(recent) {
+                return recent;
+            }
         }
         let under = window_at_cursor();
         if under == 0 {
