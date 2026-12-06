@@ -470,6 +470,31 @@ mod imp {
     ///    换位置，用户正在用的那个程序（尤其是最大化窗口）始终压在菜单上 ——
     ///    这就是「子菜单偶尔被其他窗口盖住 / 根本看不见」的原因。
     ///    菜单本身就是瞬时 UI，系统菜单也是置顶的，跟着来就对了。
+    /// 抬到**普通层**的最上面（不进置顶层）。
+    ///
+    /// 搜索框输入时用这个：输入法候选窗在置顶层，菜单要是也置顶就会被压住
+    /// （候选看不见）。普通层最上面已经足够压住用户原来的程序 —— 我们本来就是
+    /// 前台窗口。
+    pub fn raise_window_soft(hwnd: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            SetWindowPos(
+                hwnd as HWND,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
+    }
+
     pub fn raise_window(hwnd: isize) {
         unsafe {
             SetWindowPos(
@@ -2837,6 +2862,29 @@ mod imp {
         false
     }
 
+    /// 这个窗口**正在组字**吗（IME 里已经有未上屏的拼音/码表串）。
+    ///
+    /// 抄 QcClip 的 `has_ime_composition_for_hwnd`：`ImmGetContext` + `GCS_COMPSTR`，
+    /// 长度 > 0 就是组字中。注意 `ImmGetContext` 是**线程绑定**的 —— 只能在我们自己
+    /// 的窗口 / 自己的线程上问（这里正是 gpui 主线程处理按键的地方）。
+    pub fn ime_composition_active(hwnd: isize) -> bool {
+        use windows_sys::Win32::UI::Input::Ime::{
+            ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
+        };
+        if hwnd == 0 {
+            return false;
+        }
+        unsafe {
+            let himc = ImmGetContext(hwnd as *mut core::ffi::c_void);
+            if himc.is_null() {
+                return false;
+            }
+            let len = ImmGetCompositionStringW(himc, GCS_COMPSTR, std::ptr::null_mut(), 0);
+            ImmReleaseContext(hwnd as *mut core::ffi::c_void, himc);
+            len > 0
+        }
+    }
+
     /// 这个窗口上的输入法现在是什么转换模式（`IME_CMODE_NATIVE` 置位 = 中文模式）。
     /// 问不出来（窗口没有输入法）时返回 `None`。
     ///
@@ -5003,6 +5051,7 @@ pub use imp::{
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
+    ime_composition_active, raise_window_soft,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

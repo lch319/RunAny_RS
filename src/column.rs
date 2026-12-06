@@ -971,29 +971,27 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                 .items_center()
                 .child(input),
         )
-        // 点搜索框 = 「要打字」：直接把输入交给**极简搜索框**（同一套代码、
-        // 同一扇窗口类型）。
+        // 点搜索框 = 要打字：留在这扇窗里输入（不跳去极简搜索框，太割裂）。
         //
-        // 菜单窗口是池化 + NOACTIVATE + 置顶，中文输入法在它上面始终挂不稳：
-        // 候选被压、字母和汉字一起上屏。极简搜索框是独立窗口（focus: true、
-        // 自己 activate_window），输入法在它上面一切正常 —— 所以不再跟菜单窗口
-        // 死磕，点一下就切过去，输完/回车结果直接执行。
+        // 输入法在这一层始终不稳，原因是菜单窗口是 TOPMOST + NOACTIVATE：
+        // 1) NOACTIVATE → 系统不让 IME 挂上来（中文打不出来 / 组字状态拿不到）
+        // 2) TOPMOST   → 候选窗也是置顶层，被菜单压住
+        // 所以这里做三件事：解除 NOACTIVATE、走 GPUI 的窗口激活、进「搜索输入模式」
+        // （模式生效时菜单整体退到普通层，见 popup::apply_search_ime_layers）。
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |_this, _event: &MouseDownEvent, _window, cx| {
-                let text = crate::popup::search_text(cx);
-                // 关菜单和开新窗口都不能在「正在处理这扇窗的点击」里做，
-                // 推到下一拍（以前直接在回调里换窗口，偶发崩）
-                cx.defer(move |cx| {
-                    crate::popup::close_all(cx);
-                    crate::quick_search::open(cx);
-                    if !text.trim().is_empty() {
-                        crate::quick_search::set_query(cx, &text);
-                    }
-                });
+            cx.listener(move |_this, _event: &MouseDownEvent, window, cx| {
+                if let Some(hwnd) = crate::win32::hwnd_of(window) {
+                    crate::win32::set_no_activate(hwnd, false);
+                }
+                crate::popup::set_search_ime_mode(true);
+                window.activate_window();
+                window.focus(&focus);
+                cx.defer(|cx| crate::popup::reassert_positions(cx));
+                cx.notify();
             }),
         )
-        .into_any_element()
+                .into_any_element()
 }
 
 /// 顶部/底部的三角箭头（压在卡片边缘，只占 12px，不挡文字）。

@@ -2217,7 +2217,12 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         for slot in slots.iter().filter(|slot| slot.on_screen) {
             if let Some(hwnd) = slot.hwnd {
                 let t_one = std::time::Instant::now();
-                win32::raise_window(hwnd);
+                // 搜索框输入中：抬到普通层最上面就行（置顶层留给输入法候选窗）
+                if search_ime_active() {
+                    win32::raise_window_soft(hwnd);
+                } else {
+                    win32::raise_window(hwnd);
+                }
                 if timing_enabled() {
                     println!("[timing]     raise 一列 {}ms", t_one.elapsed().as_millis());
                 }
@@ -2763,6 +2768,17 @@ fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
             .unwrap_or(false);
     if focused {
         let input = cx.global::<MenuHost>().search.clone();
+        // **组字期间一个键都不许我们自己处理**（抄 QcClip 的做法：从窗口的
+        // IME 上下文读 `GCS_COMPSTR`）。以前只信 `input.is_composing()`，
+        // gpui 那边有时还没收到组字消息，于是字母照样被塞进输入框 ——
+        // 表现就是「拼音字母和汉字一起上屏」。
+        let composing = input.read(cx).is_composing()
+            || crate::win32::hwnd_of(window)
+                .map(crate::win32::ime_composition_active)
+                .unwrap_or(false);
+        if composing {
+            return;
+        }
         match key {
             // 方向键 / 翻页：菜单导航（选中项移动），搜索框保持焦点
             "up" | "down" | "pageup" | "pagedown" => handle_key(key, cx),
@@ -2785,6 +2801,7 @@ fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
             // 退格 / 删除：删搜索框里光标前一个字符
             "backspace" | "delete" => {
                 input.update(cx, |input, cx| input.delete_backward(cx));
+                return;
             }
             "escape" => {
                 let some_word = !cx
