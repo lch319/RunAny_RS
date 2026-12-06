@@ -835,6 +835,13 @@ fn on_key(raw: RawKey) -> bool {
             }
             continue;
         }
+        // **禁用应用（黑名单）里不吞键**：不执行这条，但按键照常输出
+        if crate::settings::foreground_blocked() {
+            if debug {
+                hotkey_log(&format!("[hotkey] #{} 命中但前台被禁用，放行", binding.id));
+            }
+            return false;
+        }
         if debug {
             hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
         }
@@ -906,6 +913,13 @@ fn on_mouse(raw: RawMouse) -> bool {
                 eprintln!("[hotkey] #{} 组合对上了，但生效条件不满足", binding.id);
             }
             continue;
+        }
+        // **禁用应用（黑名单）里不吞键**：不执行这条，但按键照常输出
+        if crate::settings::foreground_blocked() {
+            if debug {
+                hotkey_log(&format!("[hotkey] #{} 命中但前台被禁用，放行", binding.id));
+            }
+            return false;
         }
         // 鼠标这一下算用掉了：抬起时要吞掉 up（别让目标程序弹自己的右键菜单）
         crate::win32::consume_mouse_combo(mouse_bit(part));

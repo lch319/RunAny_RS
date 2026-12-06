@@ -560,21 +560,15 @@ fn filter_entries(entries: &[MenuEntry], needle: &str) -> Vec<MenuEntry> {
     out
 }
 
+/// 一个菜单项算不算「命中」这次搜索。
+///
+/// **只看名字**（外加数字开头的加速键）。以前还拿备注、快捷键提示、图标名、
+/// 动作里的命令行去匹配，于是搜「测试」会冒出一堆名字里根本没这两个字的项
+/// （它们的路径或参数里带「测试」），筛选结果看着就是错的。
+/// 设置-菜单项页的搜索也是按名字找的，这里跟它对到一致。
 fn item_hits(item: &MenuItem, needle: &str) -> bool {
     let hit = |text: &str| !text.is_empty() && text.to_lowercase().contains(needle);
-    hit(&item.label)
-        || item.note.as_ref().map(|note| hit(note)).unwrap_or(false)
-        || item
-            .shortcut
-            .as_ref()
-            .map(|text| hit(text))
-            .unwrap_or(false)
-        || item.accel.as_ref().map(|text| hit(text)).unwrap_or(false)
-        || item.badge.as_ref().map(|text| hit(text)).unwrap_or(false)
-        || item
-            .actions
-            .iter()
-            .any(|step| hit(&step.value) || step.kind.label().contains(needle))
+    hit(&item.label) || item.accel.as_ref().map(|text| hit(text)).unwrap_or(false)
 }
 
 pub fn example() -> MenuState {
@@ -621,7 +615,7 @@ mod tests {
 
     #[test]
     fn a_parent_survives_when_only_a_child_matches() {
-        let hits = filter_entries(&tree(), "ctrl+c");
+        let hits = filter_entries(&tree(), "复制");
         assert_eq!(hits.len(), 1);
         let children = &hits[0].item().unwrap().children;
         assert_eq!(children.len(), 1);
@@ -640,9 +634,10 @@ mod tests {
         assert!(filter_entries(&tree(), "不存在的词").is_empty());
     }
 
+    /// 备注**不**参与搜索：以前搜「测试」会冒出一堆名字里没有这两个字的项
+    /// （它们的备注 / 路径里带），用户看到的就是「筛选结果不对」。
     #[test]
-    fn the_note_is_searchable() {
-        let hits = filter_entries(&tree(), "外观");
-        assert_eq!(hits.len(), 1);
+    fn the_note_is_not_searchable() {
+        assert!(filter_entries(&tree(), "外观").is_empty());
     }
 }

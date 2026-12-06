@@ -864,6 +864,23 @@ pub fn search_text(cx: &mut App) -> String {
         .unwrap_or_default()
 }
 
+/// 激活窗口之后连钉几次位置。
+///
+/// `activate_window()` 会让 GPUI 按它记着的原点再摆一次窗（我们这套是池化 +
+/// 手动移动的，它记的原点经常是 0,0）—— 表现就是「点搜索框，菜单跑到左上角
+/// 然后消失」。钉一次不够：GPUI 自己的那一次 SetWindowPos 可能晚一两帧到。
+pub fn schedule_reassert(cx: &mut App) {
+    for delay in [30u64, 120, 300] {
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(delay))
+                .await;
+            let _ = cx.update(|app| reassert_positions(app));
+        })
+        .detach();
+    }
+}
+
 pub fn reassert_positions(cx: &mut App) {
     let Some(scale) = cx
         .try_global::<MenuHost>()
@@ -1809,6 +1826,16 @@ pub fn show_all_now(cx: &mut App) {
 pub fn close_all(cx: &mut App) {
     // 搜索框那套层级设定要复原，不然下次打开菜单它就是普通层
     set_search_ime_mode(false);
+    // 搜索框里的词跟着菜单一起清掉：下次呼出应该是干净的完整菜单
+    if let Some(host) = cx.try_global::<MenuHost>() {
+        let input = host.search.clone();
+        let state = host.state.clone();
+        input.update(cx, |input, cx| input.set_text("", cx));
+        state.update(cx, |state, cx| {
+            state.set_query(String::new());
+            cx.notify();
+        });
+    }
     // 主菜单收了，挂在它上面的点右键小窗也要一起收（否则会孤零零留在屏幕上）
     crate::quick_menu::close(cx);
     // 悬停提示跟着菜单一起收（它是独立窗口，不收就一直挂在那儿）

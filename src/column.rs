@@ -987,7 +987,7 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                 crate::popup::set_search_ime_mode(true);
                 window.activate_window();
                 window.focus(&focus, cx);
-                cx.defer(|cx| crate::popup::reassert_positions(cx));
+                cx.defer(|cx| crate::popup::schedule_reassert(cx));
                 cx.notify();
             }),
         )
