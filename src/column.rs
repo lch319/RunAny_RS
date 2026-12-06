@@ -277,6 +277,9 @@ impl ColumnView {
 
     /// 点父项只展开；点叶子执行完就关菜单。
     fn click(&mut self, idx: usize, cx: &mut Context<Self>) {
+        // 点了某一个菜单项 = 不再是在搜索框里打字：把「降一档」的设定撤掉，
+        // 菜单恢复置顶层（下一拍 place 时生效）。
+        crate::popup::set_search_ime_mode(false);
         if crate::popup::is_frozen() {
             // 冻住的时候点主菜单，视同「点到右键菜单外面」：把它关掉
             crate::quick_menu::close_raw();
@@ -983,13 +986,10 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                         crate::win32::set_no_activate(hwnd, false);
                     }
                     crate::win32::set_foreground(hwnd);
-                    // 输入法候选窗是**置顶层**的独立窗口，我们的菜单如果也在置顶层，
-                    // 谁先出现谁在上面 —— 候选就被菜单压住了。
-                    // 这里把菜单退回「普通层的最上面」（前台窗口本来就该在最上），
-                    // 候选窗在置顶层，自然盖得住。
-                    let _ = crate::win32::set_topmost(hwnd, "off");
-                    crate::win32::bring_to_front(hwnd);
                 }
+                // 进入「搜索框输入」模式：下次 sync/place 时菜单会退到普通层，
+                // 让输入法候选窗（置顶层）盖上来；焦点走了或菜单关掉就恢复。
+                crate::popup::set_search_ime_mode(true);
                 window.focus(&focus);
                 cx.notify();
             }),

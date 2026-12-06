@@ -787,12 +787,12 @@ fn on_key(raw: RawKey) -> bool {
     };
     let debug = std::env::var_os("GPUI_MENU_DEBUG_HOTKEY").is_some();
     if debug {
-        eprintln!(
-            "[hotkey] vk={:#04x} mods={:?} table={}",
+        hotkey_log(&format!(
+            "[hotkey] vk={:#04x} mods={physical:?} table={} mouse={:?}",
             raw.vk,
-            physical,
-            table.len()
-        );
+            table.len(),
+            crate::win32::mouse_buttons_down()
+        ));
     }
     let caps_on = win32::caps_lock_on();
     let held = held_now();
@@ -829,7 +829,7 @@ fn on_key(raw: RawKey) -> bool {
             continue;
         }
         if debug {
-            eprintln!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target);
+            hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
         }
         send(binding.id);
         return true;
@@ -855,11 +855,11 @@ fn on_mouse(raw: RawMouse) -> bool {
     };
     let debug = std::env::var_os("GPUI_MENU_DEBUG_HOTKEY").is_some();
     if debug {
-        eprintln!(
-            "[hotkey] mouse={part:?} mods={:?} table={}",
-            physical,
-            table.len()
-        );
+        hotkey_log(&format!(
+            "[hotkey] mouse={part:?} mods={physical:?} table={} down={:?}",
+            table.len(),
+            crate::win32::mouse_buttons_down()
+        ));
     }
     for binding in table.iter() {
         if !binding.combo.fits(Key::Mouse(part), &physical, binding.sided) {
@@ -877,7 +877,7 @@ fn on_mouse(raw: RawMouse) -> bool {
             continue;
         }
         if debug {
-            eprintln!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target);
+            hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
         }
         send(binding.id);
         return true;
@@ -888,6 +888,26 @@ fn on_mouse(raw: RawMouse) -> bool {
 /// 八颗修饰键的虚拟键码（钩子里要跳过它们）。
 fn is_modifier_vk(vk: u16) -> bool {
     matches!(vk, 0xA0..=0xA5 | 0x5B | 0x5C)
+}
+
+/// 热键调试日志：既打 stderr，也**写文件**。
+///
+/// GUI 程序（windows 子系统）没有控制台，`eprintln!` 用户根本看不到 ——
+/// 排查「按了没反应」时只能写成文件让用户发回来。
+fn hotkey_log(text: &str) {
+    if std::env::var_os("GPUI_MENU_DEBUG_HOTKEY").is_none() {
+        return;
+    }
+    eprintln!("{text}");
+    use std::io::Write;
+    let path = std::env::temp_dir().join("runany-hotkey.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "{text}");
+    }
 }
 
 fn send(id: u32) {

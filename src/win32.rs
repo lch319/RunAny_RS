@@ -2403,12 +2403,41 @@ mod imp {
     /// 只装一份、只处理「按下」这几种消息；鼠标移动一律直接放行（那是每秒上百次的东西）。
     unsafe extern "system" fn mouse_proc(code: i32, wparam: usize, lparam: isize) -> isize {
         const WM_LBUTTONDOWN: u32 = 0x0201;
+        const WM_LBUTTONUP: u32 = 0x0202;
         const WM_RBUTTONDOWN: u32 = 0x0204;
+        const WM_RBUTTONUP: u32 = 0x0205;
         const WM_MBUTTONDOWN: u32 = 0x0207;
+        const WM_MBUTTONUP: u32 = 0x0208;
         const WM_MOUSEWHEEL: u32 = 0x020A;
         const WM_XBUTTONDOWN: u32 = 0x020B;
+        const WM_XBUTTONUP: u32 = 0x020C;
         if code >= 0 {
             let message = wparam as u32;
+            // **自己记鼠标按键状态**：`GetAsyncKeyState` 在钩子回调里有时拿不到
+            // 最新状态（右键按下后马上问，还可能是「没按」），双键组合
+            // `RButton+A` 就永远匹配不上（用户实测）。
+            if let (true, WM_LBUTTONDOWN..=WM_XBUTTONUP) = (true, message) {
+                let info = &*(lparam as *const MSLLHOOKSTRUCT);
+                let bit = match message {
+                    WM_LBUTTONDOWN | WM_LBUTTONUP => 1u8,
+                    WM_RBUTTONDOWN | WM_RBUTTONUP => 2u8,
+                    WM_MBUTTONDOWN | WM_MBUTTONUP => 4u8,
+                    WM_XBUTTONDOWN | WM_XBUTTONUP => match (info.mouseData >> 16) as u16 {
+                        1 => 8u8,
+                        _ => 16u8,
+                    },
+                    _ => 0u8,
+                };
+                let down = matches!(
+                    message,
+                    WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+                );
+                if bit != 0 {
+                    let mut now = MOUSE_BITS.load(std::sync::atomic::Ordering::Relaxed);
+                    now = if down { now | bit } else { now & !bit };
+                    MOUSE_BITS.store(now, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             if matches!(
                 message,
                 WM_LBUTTONDOWN
@@ -3680,11 +3709,25 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         }
     }
 
+    static MOUSE_BITS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
     /// 鼠标五个键此刻是不是按着：`[左, 右, 中, 侧1, 侧2]`。
     ///
     /// 双键组合 `RButton+A` 要判断「右键还按着吗」——以前只查键盘的 HELD 集合，
     /// 鼠标键永远算「没按住」，所以这类写法怎么按都不触发。
     pub fn mouse_buttons_down() -> [bool; 5] {
+        // 优先用钩子自己记的位图（物理按下立刻就能读到）；
+        // 钩子还没收到过事件（比如刚启动）时再退回系统查询。
+        let bits = MOUSE_BITS.load(std::sync::atomic::Ordering::Relaxed);
+        if bits != 0 {
+            return [
+                bits & 1 != 0,
+                bits & 2 != 0,
+                bits & 4 != 0,
+                bits & 8 != 0,
+                bits & 16 != 0,
+            ];
+        }
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
         const VK_LBUTTON: i32 = 0x01;
         const VK_RBUTTON: i32 = 0x02;

@@ -355,6 +355,22 @@ pub fn toggle_no_select(cx: &mut App) {
 }
 
 thread_local! {
+    /// 「搜索框正在输入」模式：菜单临时退出置顶层，让输入法候选窗（同属置顶层）
+    /// 能盖在菜单上。搜索框失焦 / 菜单关掉时恢复。
+    static SEARCH_IME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 进 / 出「搜索框输入」模式。进：菜单降一档；出：恢复置顶。
+pub fn set_search_ime_mode(on: bool) {
+    SEARCH_IME.with(|flag| flag.set(on));
+}
+
+/// 现在是不是「搜索框正在输入」（菜单要降一档，让输入法候选能盖上来）。
+fn search_ime_active() -> bool {
+    SEARCH_IME.with(|flag| flag.get())
+}
+
+thread_local! {
     /// 按「某套配置的专用键」弹出的菜单：关掉时要把配置切回原来那份。
     /// 以前是按一下就**把当前配置改成那套**，用户以为只是「看一眼菜单2」，
     /// 结果主菜单都换了 —— 这里登记一下，收菜单时还原。
@@ -1758,6 +1774,8 @@ pub fn show_all_now(cx: &mut App) {
 }
 
 pub fn close_all(cx: &mut App) {
+    // 搜索框那套层级设定要复原，不然下次打开菜单它就是普通层
+    set_search_ime_mode(false);
     // 主菜单收了，挂在它上面的点右键小窗也要一起收（否则会孤零零留在屏幕上）
     crate::quick_menu::close(cx);
     // 悬停提示跟着菜单一起收（它是独立窗口，不收就一直挂在那儿）
@@ -2281,6 +2299,16 @@ fn place(
     if settings::read(|settings| settings.menu_no_focus) {
         if let Some(hwnd) = slot.hwnd {
             win32::set_no_activate(hwnd, true);
+        }
+    }
+    // 「搜索框正在输入」：菜单退出置顶层（但有前台窗口的身份，仍压着别的程序），
+    // 输入法候选窗在置顶层，就能盖在菜单上了。
+    if let Some(hwnd) = slot.hwnd {
+        if search_ime_active() {
+            let _ = win32::set_topmost(hwnd, "off");
+            win32::bring_to_front(hwnd);
+        } else {
+            let _ = win32::set_topmost(hwnd, "on");
         }
     }
     // 列宽（多列时是一整张卡片的总宽）、列高都可能被设置改，两者都要跟着 resize。
