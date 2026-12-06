@@ -731,7 +731,7 @@ pub fn take_recapture() -> bool {
 }
 
 /// 「这次执行到底用哪份选中内容」。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunPolicy {
     /// 按设置 / 请求决定（默认）
     Auto,

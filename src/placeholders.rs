@@ -176,6 +176,9 @@ pub fn value(name: &str) -> Option<String> {
                         || selection::take_recapture()
                 }
             };
+            if std::env::var_os("GPUI_MENU_DEBUG_CAPTURE").is_some() {
+                eprintln!("[selection] 取值策略 {policy:?} force={force}");
+            }
             let current = if force {
                 selection::capture_quick()
             } else {
