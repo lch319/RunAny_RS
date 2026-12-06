@@ -861,6 +861,13 @@ fn open_with(cx: &mut App, source: Source) {
 }
 
 /// 按 `Slot` 里记着的目标位置再搬一遍（见 `open_with` 结尾的说明）。
+/// 菜单搜索框现在填着什么（点它切去极简搜索框时要把词带过去）。
+pub fn search_text(cx: &mut App) -> String {
+    cx.try_global::<MenuHost>()
+        .map(|host| host.state.read(cx).query().to_string())
+        .unwrap_or_default()
+}
+
 pub fn reassert_positions(cx: &mut App) {
     let Some(scale) = cx
         .try_global::<MenuHost>()

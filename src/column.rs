@@ -971,31 +971,26 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                 .items_center()
                 .child(input),
         )
-        // 点搜索框 = 用户明确要打字：把**系统级**焦点也给它。
+        // 点搜索框 = 「要打字」：直接把输入交给**极简搜索框**（同一套代码、
+        // 同一扇窗口类型）。
         //
-        // 「不抢焦点」模式下菜单窗口带 WS_EX_NOACTIVATE，光在 gpui 里
-        // `window.focus()` 是没用的 —— 键盘事件根本进不来（用户报的
-        // 「搜索框输入不了内容」）。这里临时解除 NOACTIVATE，并把窗口
-        // 从置顶层降下来：输入法候选窗是置顶的，菜单也置顶时会被压在后面
-        // （用户报的「候选被主菜单挡住」）。
+        // 菜单窗口是池化 + NOACTIVATE + 置顶，中文输入法在它上面始终挂不稳：
+        // 候选被压、字母和汉字一起上屏。极简搜索框是独立窗口（focus: true、
+        // 自己 activate_window），输入法在它上面一切正常 —— 所以不再跟菜单窗口
+        // 死磕，点一下就切过去，输完/回车结果直接执行。
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |_this, _event: &MouseDownEvent, window, cx| {
-                if let Some(hwnd) = crate::win32::hwnd_of(window) {
-                    if crate::settings::read(|settings| settings.menu_no_focus) {
-                        crate::win32::set_no_activate(hwnd, false);
+            cx.listener(move |_this, _event: &MouseDownEvent, _window, cx| {
+                let text = crate::popup::search_text(cx);
+                // 关菜单和开新窗口都不能在「正在处理这扇窗的点击」里做，
+                // 推到下一拍（以前直接在回调里换窗口，偶发崩）
+                cx.defer(move |cx| {
+                    crate::popup::close_all(cx);
+                    crate::quick_search::open(cx);
+                    if !text.trim().is_empty() {
+                        crate::quick_search::set_query(cx, &text);
                     }
-                    crate::win32::set_foreground(hwnd);
-                }
-                // 进入「搜索框输入」模式：菜单退到普通层，让输入法候选窗
-                // （置顶层）盖上来；点了菜单项或菜单关掉就恢复。
-                crate::popup::set_search_ime_mode(true);
-                // 照「极简搜索框」那套来：走 GPUI 自己的窗口激活（IME 才会挂上来），
-                // 激活完立刻把几何再钉一次（激活会让系统挪窗口，不补就跑到别处）。
-                window.activate_window();
-                window.focus(&focus);
-                cx.defer(|cx| crate::popup::reassert_positions(cx));
-                cx.notify();
+                });
             }),
         )
         .into_any_element()

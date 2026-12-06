@@ -3758,6 +3758,16 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     /// 用在「按下被组合吞掉了、但组合没触发」的情况：用户在别的程序里
     /// 单按右键，本来该弹它的菜单，我们吞了 down 就得把这次点击补回去。
     pub fn replay_mouse_click(bit: u8) {
+        // **不能在钩子回调里同步发**：钩子要立刻返回，不然这次注入会排在
+        // 我们自己后面等，右键菜单看起来「慢了好几拍」（用户实测）。
+        // 丢给一个小线程，1ms 后再注入。
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            replay_mouse_click_now(bit);
+        });
+    }
+
+    fn replay_mouse_click_now(bit: u8) {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
             SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
             MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
