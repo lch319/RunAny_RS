@@ -2418,6 +2418,34 @@ mod imp {
             // `RButton+A` 就永远匹配不上（用户实测）。
             if let (true, WM_LBUTTONDOWN..=WM_XBUTTONUP) = (true, message) {
                 let info = &*(lparam as *const MSLLHOOKSTRUCT);
+                // 抬起：这条组合用掉了 → 吞掉这次 up（目标程序收不到「右键松开」，
+                // 也就不会弹它自己的右键菜单）。没用上就正常放行。
+                let is_up = matches!(
+                    message,
+                    WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP
+                );
+                if is_up {
+                    let up_bit = match message {
+                        WM_LBUTTONUP => 1u8,
+                        WM_RBUTTONUP => 2u8,
+                        WM_MBUTTONUP => 4u8,
+                        WM_XBUTTONUP => match (info.mouseData >> 16) as u16 {
+                            1 => 8u8,
+                            _ => 16u8,
+                        },
+                        _ => 0u8,
+                    };
+                    if up_bit != 0 {
+                        let used = MOUSE_USED
+                            .fetch_and(!up_bit, std::sync::atomic::Ordering::Relaxed)
+                            & up_bit
+                            != 0;
+                        MOUSE_ARMED.fetch_and(!up_bit, std::sync::atomic::Ordering::Relaxed);
+                        if used {
+                            return 1;
+                        }
+                    }
+                }
                 let bit = match message {
                     WM_LBUTTONDOWN | WM_LBUTTONUP => 1u8,
                     WM_RBUTTONDOWN | WM_RBUTTONUP => 2u8,
@@ -3710,6 +3738,25 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     }
 
     static MOUSE_BITS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    /// 「这颗键属于某条带第二键的组合」——按下时标上，抬起时清掉
+    static MOUSE_ARMED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    /// 「这次按下已经被组合用掉了」——抬起时要吞掉，别让目标程序收到右键
+    /// （否则 `RButton+A` 触发之后，松开右键会弹它自己的右键菜单）
+    static MOUSE_USED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+    /// 标「这颗鼠标键可能要用在 RButton+X 这类组合里」。
+    pub fn arm_mouse_combo(bit: u8) {
+        if bit != 0 {
+            MOUSE_ARMED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// 组合真的触发了：抬起时把这颗键的 up 吞掉。
+    pub fn consume_mouse_combo(bit: u8) {
+        if bit != 0 {
+            MOUSE_USED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 
     /// 鼠标五个键此刻是不是按着：`[左, 右, 中, 侧1, 侧2]`。
     ///
@@ -4894,7 +4941,7 @@ pub use imp::{
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
-    mouse_buttons_down, raise_ime_windows,
+    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

@@ -817,6 +817,13 @@ fn on_key(raw: RawKey) -> bool {
         {
             continue;
         }
+        // `RButton+A` 这种：触发靠的是 A，但右键还按着 —— 抬起时把它吞掉，
+        // 不然松开右键会弹出目标程序自己的右键菜单（用户实测）。
+        if let Key::Mouse(p) = binding.combo.key {
+            if binding.combo.second.is_some() {
+                crate::win32::consume_mouse_combo(mouse_bit(p));
+            }
+        }
         // 只有条件里写了 `mouse.` 才去取鼠标下那扇窗口：钩子里每按一个键都要判，
         // 多取一份现场就多一次开进程句柄
         if !binding
@@ -835,6 +842,18 @@ fn on_key(raw: RawKey) -> bool {
         return true;
     }
     false
+}
+
+/// 鼠标键 → 内部状态位（和 win32 里那份一致）。
+fn mouse_bit(part: MousePart) -> u8 {
+    match part {
+        MousePart::Left => 1,
+        MousePart::Right => 2,
+        MousePart::Middle => 4,
+        MousePart::X1 => 8,
+        MousePart::X2 => 16,
+        MousePart::WheelUp | MousePart::WheelDown => 0,
+    }
 }
 
 /// 鼠标那一关：侧键 / 中键 / 左右键 / 滚轮上下能不能当快捷键。
@@ -861,6 +880,15 @@ fn on_mouse(raw: RawMouse) -> bool {
             crate::win32::mouse_buttons_down()
         ));
     }
+    // 这颗键要是某条「鼠标键 + 别的键」组合的第一颗，就先记上：
+    // 等会儿真触发了，抬起时要吞掉，别让目标程序弹它的右键菜单
+    let combo_key = |binding: &Binding| matches!(binding.combo.key, Key::Mouse(p) if p == part);
+    if table
+        .iter()
+        .any(|binding| combo_key(binding) && binding.combo.second.is_some())
+    {
+        crate::win32::arm_mouse_combo(mouse_bit(part));
+    }
     for binding in table.iter() {
         if !binding.combo.fits(Key::Mouse(part), &physical, binding.sided) {
             continue;
@@ -876,6 +904,8 @@ fn on_mouse(raw: RawMouse) -> bool {
             }
             continue;
         }
+        // 鼠标这一下算用掉了：抬起时要吞掉 up（别让目标程序弹自己的右键菜单）
+        crate::win32::consume_mouse_combo(mouse_bit(part));
         if debug {
             hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
         }

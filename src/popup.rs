@@ -256,8 +256,9 @@ pub fn init(cx: &mut App) {
             if changed {
                 sync(cx);
             }
-            // 输入法候选窗和我们同级置顶，会被菜单压住：每次输入都把候选抬上来
-            crate::win32::raise_ime_windows();
+            // 输入法候选窗和我们同级置顶，会被菜单压住：每次输入把菜单降一档、
+            // 再把候选抬到最前
+            crate::popup::apply_search_ime_layers(cx);
         })
         .detach();
     }
@@ -363,6 +364,35 @@ thread_local! {
 /// 进 / 出「搜索框输入」模式。进：菜单降一档；出：恢复置顶。
 pub fn set_search_ime_mode(on: bool) {
     SEARCH_IME.with(|flag| flag.set(on));
+}
+
+/// 立刻按「搜索框输入模式」调整所有已显示菜单窗口的层级。
+///
+/// 只在 `place()` 里改是不够的：用户点进搜索框之后往往还没触发重新摆放，
+/// 候选窗就已经被压住了。这里在每次文本变化时直接改，不依赖 sync。
+pub fn apply_search_ime_layers(cx: &mut App) {
+    let on = search_ime_active();
+    let Some(host) = cx.try_global::<MenuHost>() else {
+        return;
+    };
+    let slots: Vec<isize> = host
+        .slots
+        .iter()
+        .filter(|slot| slot.on_screen)
+        .filter_map(|slot| slot.hwnd)
+        .collect();
+    for hwnd in slots {
+        if on {
+            let _ = crate::win32::set_topmost(hwnd, "off");
+            crate::win32::bring_to_front(hwnd);
+        } else {
+            let _ = crate::win32::set_topmost(hwnd, "on");
+        }
+    }
+    // 候选窗本身也是置顶层：顺手抬到最前，双保险
+    if on {
+        crate::win32::raise_ime_windows();
+    }
 }
 
 /// 现在是不是「搜索框正在输入」（菜单要降一档，让输入法候选能盖上来）。
@@ -2792,6 +2822,16 @@ fn handle_key(key: &str, cx: &mut App) {
 
     // 搜索框开着的时候，可打印字符先进搜索框（不进加速键那条路）
     if layout::search_place().enabled() {
+        // **输入法正在组字**：字母只是拼音/码表的中间产物，不该自己上屏。
+        // 以前这里照样把 a/b/c 塞进查询串，于是「中文 + 字母」一起出现
+        // （用户实测）。组字期间把按键全交给输入框 / IME。
+        let composing = cx
+            .try_global::<MenuHost>()
+            .map(|host| host.search.read(cx).is_composing())
+            .unwrap_or(false);
+        if composing {
+            return;
+        }
         if let Some(handled) = search_key(&state, key, cx) {
             let _ = handled;
             return;
