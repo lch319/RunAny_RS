@@ -2135,6 +2135,13 @@ pub struct FloatingButton {
     /// 屏幕坐标（逻辑像素）
     pub x: f32,
     pub y: f32,
+    /// 边长（逻辑像素，正方形）
+    #[serde(default = "default_floating_size")]
+    pub size: f32,
+}
+
+fn default_floating_size() -> f32 {
+    56.0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

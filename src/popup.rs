@@ -1142,6 +1142,10 @@ fn run_context_action(rest: &str, cx: &mut App) {
     match command {
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
         "float" => crate::floating::add(id, cx),
+        "floatrun" => crate::floating::run(id, cx),
+        "floatclose" => crate::floating::close(id, cx),
+        "floatsizeup" => crate::floating::resize(id, 8.0, cx),
+        "floatsizedown" => crate::floating::resize(id, -8.0, cx),
         "edit" => crate::item_editor::open(id, cx),
         // 「在这一项后面新建…」：插成它的兄弟（和列表上方那排按钮同一套规则）
         "add" | "addsub" | "addsep" | "addcol" => {

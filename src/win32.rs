@@ -686,6 +686,49 @@ mod imp {
     /// 像素正好把最后一行文字切掉（悬停提示「文字被裁一半、卡片尺寸不对」）。
     ///
     /// 做法：设一次 → **读回真实客户区** → 不够就按差值再设。最多三轮，收敛就停。
+
+    /// 某个窗口所在显示器的缩放比例（找不到就 None）。
+    pub fn scale_factor_of_hwnd(hwnd: isize) -> Option<f32> {
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX,
+        };
+        if hwnd == 0 {
+            return None;
+        }
+        unsafe {
+            let dc = GetDC(hwnd as HWND);
+            if dc.is_null() {
+                return None;
+            }
+            let dpi = GetDeviceCaps(dc, LOGPIXELSX as i32);
+            ReleaseDC(hwnd as HWND, dc);
+            if dpi > 0 {
+                Some(dpi as f32 / 96.0)
+            } else {
+                None
+            }
+        }
+    }
+
+    /// 把它设成工具窗（不进 Alt+Tab / 任务栏），并且不抢焦点。
+    pub fn set_tool_window(hwnd: isize, on: bool) {
+        if hwnd == 0 {
+            return;
+        }
+        const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+        const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE};
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE);
+            let next = if on {
+                style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+            } else {
+                style & !WS_EX_TOOLWINDOW
+            };
+            SetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE, next);
+        }
+    }
+
     pub fn fit_client_size(hwnd: isize, width: f32, height: f32, scale: f32) {
         if hwnd == 0 {
             return;
@@ -5077,7 +5120,7 @@ pub use imp::{
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
-    ime_composition_active, raise_window_soft, move_window_to,
+    ime_composition_active, raise_window_soft, move_window_to, scale_factor_of_hwnd, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

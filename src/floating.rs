@@ -1,30 +1,36 @@
 //! 桌面悬浮按钮（类似 Quicker 的「悬浮动作」）。
 //!
-//! 从菜单项的右键菜单里「悬浮为桌面按钮」：那一项就变成一个单独的小窗，
-//! 一直置顶在桌面上，点一下执行它，拖动可以挪位置，右键可以收回。
+//! 菜单项右键「悬浮为桌面按钮」→ 那一项变成桌面上一枚**正方形**小按钮：
+//! 一直置顶在桌面，点一下执行，拖动挪位置，右键出一个小菜单（执行 / 编辑 /
+//! 复制名称 / 大一点 / 小一点 / 关闭）。
 //!
-//! 为什么不用 gpui 自己记位置：整套菜单窗口都是「池化 + 手动 SetWindowPos」，
-//! gpui 的 bounds 跟真实位置是脱钩的，所以这里所有移动都走 `win32::move_window_to`，
-//! 位置自己存进设置（逻辑像素），下次启动按存的位置摆回去。
+//! 几何全部走 `win32::move_window_to`：这套窗口是手动摆的，gpui 记的 bounds
+//! 跟真实位置脱钩。位置、尺寸都存进 `settings.floating`，重启按存的摆回来。
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, size, AnyWindowHandle, App, Bounds, Context, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Window,
-    WindowBounds, WindowDecorations, WindowKind, WindowOptions,
+    div, px, AnyWindowHandle, App, Bounds, Context, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Window, WindowBounds,
+    WindowDecorations, WindowKind, WindowOptions,
 };
 
 use crate::settings::{self, FloatingButton};
 
-const WIDTH: f32 = 126.0;
-const HEIGHT: f32 = 60.0;
-/// 移动超过这个距离就算「拖动」，不算点击
-const DRAG_SLOP: f32 = 3.0;
+/// 默认边长（逻辑像素）
+pub const DEFAULT_SIZE: f32 = 64.0;
+const MIN_SIZE: f32 = 40.0;
+const MAX_SIZE: f32 = 160.0;
+/// 位移不超过这个值就当「点击」（用户要的 2px）
+const CLICK_SLOP: f32 = 2.0;
 
 thread_local! {
-    /// 已经开着的那几个（窗口句柄 → 对应哪一项）
-    static OPEN: std::cell::RefCell<Vec<(String, AnyWindowHandle)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    static OPEN: std::cell::RefCell<Vec<Open>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct Open {
+    id: String,
+    hwnd: isize,
+    handle: AnyWindowHandle,
 }
 
 struct FloatingView {
@@ -32,21 +38,55 @@ struct FloatingView {
     label: String,
     badge: Option<String>,
     hwnd: isize,
-    /// 拖动：按下那一刻的（鼠标屏幕坐标, 窗口左上角）
-    dragging: Option<(Point<Pixels>, (i32, i32))>,
-    /// 这次按下已经挪动过（松手时不该再当点击）
-    moved: bool,
+    size: f32,
+    /// 按下那一刻的鼠标位置（判断「是否只是点了一下」）
+    pressed_at: Option<Point<Pixels>>,
+    /// 已交给系统拖动（这时候松手不再算点击）
+    dragging_window: bool,
+    /// 上一次按哪个尺寸设的圆角裁剪区（尺寸一变就得重设，否则只露出一个角）
+    applied: Option<(u32, u32)>,
 }
 
 impl Render for FloatingView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 窗口尺寸变了就重设圆形裁剪区：OS 的区域裁剪是按**当时的客户区**算的，
+        // 尺寸一变（拖动 / 改大小 / gpui 重排）不重设，整个窗口就只剩一个角能看见。
+        if self.hwnd != 0 {
+            let viewport = window.viewport_size();
+            let key = (
+                f32::from(viewport.width).round() as u32,
+                f32::from(viewport.height).round() as u32,
+            );
+            if self.applied != Some(key) && key.0 > 0 && key.1 > 0 {
+                let scale = crate::win32::scale_factor_of_hwnd(self.hwnd).unwrap_or(1.0);
+                crate::win32::set_rounded_corners(self.hwnd, scale);
+                self.applied = Some(key);
+            }
+        }
+        let size = self.size.max(MIN_SIZE);
+        let label_size = (size * 0.17).clamp(9.0, 15.0);
+        let icon_size = (size * 0.32).clamp(14.0, 44.0);
         let label = self.label.clone();
-        let badge = self.badge.clone();
+        let glyph = match self.badge.clone() {
+            Some(badge) if !badge.trim().is_empty() => crate::icon::render(
+                &SharedString::from(badge),
+                icon_size,
+                crate::theme::text_primary(),
+            ),
+            _ => {
+                let first = label.chars().next().unwrap_or('·').to_string();
+                div()
+                    .text_size(px(icon_size * 0.92))
+                    .text_color(crate::theme::accent())
+                    .child(first)
+                    .into_any_element()
+            }
+        };
         div()
             .id(SharedString::from(format!("float-{}", self.item_id)))
             .relative()
             .size_full()
-            .rounded(px(10.0))
+            .rounded(px(size * 0.18))
             .bg(crate::theme::surface_elevated())
             .border_1()
             .border_color(crate::theme::border_strong())
@@ -56,97 +96,66 @@ impl Render for FloatingView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(2.0))
+            .gap(px(1.0))
+            .child(glyph)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(match badge {
-                        Some(badge) if !badge.trim().is_empty() => crate::icon::render(
-                            &SharedString::from(badge),
-                            18.0,
-                            crate::theme::text_primary(),
-                        ),
-                        _ => div()
-                            .text_size(px(14.0))
-                            .text_color(crate::theme::accent())
-                            .child({
-                                let first = label.chars().next().unwrap_or('·');
-                                first.to_string()
-                            })
-                            .into_any_element(),
-                    }),
-            )
-            .child(
-                div()
-                    .max_w(px(WIDTH - 12.0))
+                    .w(px((size - 6.0).max(10.0)))
                     .overflow_hidden()
-                    .text_size(px(10.5))
+                    .text_size(px(label_size))
                     .text_color(crate::theme::ui_text_secondary())
+                    .text_center()
+                    .text_ellipsis()
                     .child(label),
             )
-            // 左键：点一下执行（先判断是不是拖动）
+            // ---- 左键：拖动 / 点击（位移 ≤ 2px 算点击）
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _window, _cx| {
-                    let origin = crate::win32::window_rect(this.hwnd)
-                        .map(|(l, t, _, _)| (l, t))
-                        .unwrap_or((0, 0));
-                    this.dragging = Some((event.position, origin));
-                    this.moved = false;
+                    this.pressed_at = Some(event.position);
+                    this.dragging_window = false;
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, _cx| {
-                let Some((start, origin)) = this.dragging else {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let Some(start) = this.pressed_at else {
                     return;
                 };
-                let dx = f32::from(event.position.x - start.x);
-                let dy = f32::from(event.position.y - start.y);
-                if !this.moved && dx.abs() < DRAG_SLOP && dy.abs() < DRAG_SLOP {
+                if this.dragging_window {
                     return;
                 }
-                this.moved = true;
-                if let Some((_, _, w, h)) = crate::win32::window_rect(this.hwnd) {
-                    crate::win32::move_window_to(
-                        this.hwnd,
-                        (
-                            origin.0 + dx.round() as i32,
-                            origin.1 + dy.round() as i32,
-                            w,
-                            h,
-                        ),
-                    );
+                let dx = f32::from(event.position.x - start.x);
+                let dy = f32::from(event.position.y - start.y);
+                if dx.abs() <= CLICK_SLOP && dy.abs() <= CLICK_SLOP {
+                    return;
                 }
+                // 超过 2px：交给系统拖窗口（`WM_NCLBUTTONDOWN` + `HTCAPTION`）。
+                // 手写 SetWindowPos 会让 gpui 的 viewport 和真实客户区错位，
+                // 表现就是拖动时按钮「抽搐」、背景消失只剩一个角。
+                this.dragging_window = true;
+                window.start_window_move();
+                schedule_save(this.item_id.clone(), cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                    let moved = this.moved;
-                    this.dragging = None;
-                    this.moved = false;
-                    if moved {
+                    let dragged = this.dragging_window;
+                    this.pressed_at = None;
+                    this.dragging_window = false;
+                    if dragged {
                         this.save_position(cx);
                         return;
                     }
                     let id = this.item_id.clone();
                     let label = this.label.clone();
-                    crate::popup::run_entry(
-                        SharedString::from(id),
-                        SharedString::from(label),
-                        cx,
-                    );
+                    crate::popup::run_entry(SharedString::from(id), SharedString::from(label), cx);
                 }),
             )
-            // 右键：收掉这个悬浮按钮（也从设置里删掉）
+            // ---- 右键：弹快捷菜单（不是直接关掉）
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                     let id = this.item_id.clone();
-                    settings::update(cx, |settings| {
-                        settings.floating.retain(|button| button.id != id);
-                    });
-                    window.remove_window();
+                    open_menu(&id, cx);
                 }),
             )
     }
@@ -154,63 +163,121 @@ impl Render for FloatingView {
 
 impl FloatingView {
     fn save_position(&mut self, cx: &mut App) {
-        let Some((left, top, _, _)) = crate::win32::window_rect(self.hwnd) else {
-            return;
-        };
-        let scale = 1.0_f32;
         let id = self.item_id.clone();
+        let (x, y) = save_origin_of(self.hwnd);
         settings::update(cx, |settings| {
             if let Some(button) = settings.floating.iter_mut().find(|b| b.id == id) {
-                button.x = left as f32 / scale;
-                button.y = top as f32 / scale;
+                button.x = x;
+                button.y = y;
             }
         });
     }
 }
 
-/// 把某一项悬浮到桌面上（已经在悬浮就只把它抬起来）。
+/// 读窗口在屏幕上的逻辑坐标（左上角）。
+fn save_origin_of(hwnd: isize) -> (f32, f32) {
+    let Some((left, top, _, _)) = crate::win32::window_rect(hwnd) else {
+        return (100.0, 100.0);
+    };
+    let scale = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(1.0);
+    (left as f32 / scale, top as f32 / scale)
+}
+
+/// 系统拖动结束后把位置写回设置：拖动期间 gpui 一直在改窗口位置，
+/// 松手后等稳定 300ms 再读一次最准。
+fn schedule_save(item_id: String, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(320))
+            .await;
+        let _ = cx.update(|app| {
+            let hwnd = OPEN.with(|slot| {
+                slot.borrow()
+                    .iter()
+                    .find(|open| open.id == item_id)
+                    .map(|open| open.hwnd)
+                    .unwrap_or(0)
+            });
+            if hwnd == 0 {
+                return;
+            }
+            let (x, y) = save_origin_of(hwnd);
+            settings::update(app, |settings| {
+                if let Some(button) = settings.floating.iter_mut().find(|b| b.id == item_id) {
+                    button.x = x;
+                    button.y = y;
+                }
+            });
+        });
+    })
+    .detach();
+}
+
+/// 屏幕逻辑尺寸
+fn screen_logical(cx: &mut App) -> (f32, f32) {
+    let (_, screen, scale) = crate::cursor::anchor(cx);
+    let scale = scale.max(0.5);
+    (
+        f32::from(screen.size.width) / scale,
+        f32::from(screen.size.height) / scale,
+    )
+}
+
+/// 把某一项悬浮出来（已经在悬浮就抬起来）。
 pub fn add(item_id: &str, cx: &mut App) {
-    if OPEN.with(|slot| slot.borrow().iter().any(|(id, _)| id == item_id)) {
+    if OPEN.with(|slot| slot.borrow().iter().any(|o| o.id == item_id)) {
         raise_all();
         return;
     }
-    let Some((label, badge)) = settings::read(|settings| {
-        settings
-            .find_path(item_id)
-            .and_then(|path| {
-                settings.node(&path).map(|node| {
-                    let badge = node.badge.trim().to_string();
-                    (
-                        node.label.clone(),
-                        if badge.is_empty() { None } else { Some(badge) },
-                    )
-                })
-            })
-    }) else {
+    let Some((label, badge)) = lookup(item_id) else {
         return;
     };
-    // 存一份位置（第一次就落在光标附近）
     let (cursor, _screen, scale) = crate::cursor::anchor(cx);
-    let cursor_x = f32::from(cursor.x);
-    let cursor_y = f32::from(cursor.y);
-    if !settings::read(|settings| settings.floating.iter().any(|b| b.id == item_id)) {
-        settings::update(cx, |settings| {
-            settings.floating.push(FloatingButton {
-                id: item_id.to_string(),
-                x: cursor_x,
-                y: cursor_y,
-            });
-        });
-    }
-    let (x, y) = settings::read(|settings| {
+    let (sw, sh) = screen_logical(cx);
+    let size = settings::read(|settings| {
         settings
             .floating
             .iter()
             .find(|b| b.id == item_id)
-            .map(|b| (b.x, b.y))
-            .unwrap_or((cursor_x, cursor_y))
+            .map(|b| b.size.max(MIN_SIZE))
+            .unwrap_or(DEFAULT_SIZE)
     });
-    spawn(item_id.to_string(), label, badge, x, y, scale, cx);
+    // 默认摆位：**避开菜单那一块** —— 往右让出一个菜单宽 + 空隙，
+    // 右边放不下就翻到左边，最后按屏幕边界夹一下。
+    let menu_w = crate::layout::panel_width() + 24.0;
+    let cursor_x = f32::from(cursor.x) / scale;
+    let cursor_y = f32::from(cursor.y) / scale;
+    let mut x = cursor_x + menu_w;
+    if x + size > sw - 8.0 {
+        x = cursor_x - size - 40.0;
+    }
+    let x = x.clamp(8.0, (sw - size - 8.0).max(8.0));
+    let y = cursor_y.clamp(8.0, (sh - size - 8.0).max(8.0));
+    if !settings::read(|settings| settings.floating.iter().any(|b| b.id == item_id)) {
+        settings::update(cx, |settings| {
+            settings.floating.push(FloatingButton {
+                id: item_id.to_string(),
+                x,
+                y,
+                size,
+            });
+        });
+    }
+    spawn(item_id.to_string(), label, badge, x, y, size, cx);
+}
+
+fn lookup(item_id: &str) -> Option<(String, Option<String>)> {
+    settings::read(|settings| {
+        settings.find_path(item_id).and_then(|path| {
+            settings.node(&path).map(|node| {
+                let badge = node.badge.trim().to_string();
+                (
+                    node.label.clone(),
+                    if badge.is_empty() { None } else { Some(badge) },
+                )
+            })
+        })
+    })
 }
 
 fn spawn(
@@ -219,25 +286,26 @@ fn spawn(
     badge: Option<String>,
     x: f32,
     y: f32,
-    scale: f32,
+    size: f32,
     cx: &mut App,
 ) {
     let bounds = Bounds::new(
         Point::new(gpui::px(x), gpui::px(y)),
-        size(gpui::px(WIDTH), gpui::px(HEIGHT)),
+        gpui::size(gpui::px(size), gpui::px(size)),
     );
     let before = crate::win32::zed_window_handles();
-    // 后面还要用 id 记账，先留一份（闭包里那个是 move 进去的）
     let keep_id = item_id.clone();
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
-            window_decorations: Some(WindowDecorations::Client),
+            // 不要 gpui 的客户区装饰：多一圈边框会让「窗口矩形」和「客户区」
+            // 差几个像素，卡片左边就被裁掉一块（用户看到的圆角缺角）
+            window_decorations: None,
             kind: WindowKind::PopUp,
             focus: false,
             show: true,
-            is_movable: true,
+            is_movable: false,
             is_resizable: false,
             is_minimizable: false,
             window_background: gpui::WindowBackgroundAppearance::Transparent,
@@ -249,8 +317,10 @@ fn spawn(
                 label: label.clone(),
                 badge: badge.clone(),
                 hwnd: 0,
-                dragging: None,
-                moved: false,
+                size,
+                pressed_at: None,
+                dragging_window: false,
+                applied: None,
             })
         },
     );
@@ -262,18 +332,20 @@ fn spawn(
         .find(|candidate| !before.contains(candidate))
         .unwrap_or(0);
     if hwnd != 0 {
+        let scale = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(1.0);
+        // 不进 Alt+Tab、不抢焦点
+        crate::win32::set_tool_window(hwnd, true);
+        // 先把**客户区**调成正方形：gpui 建出来的窗口带一圈边框，
+        // 直接按 56 建实际是 64x60（宽高不相等，看着就不是正方形）。
+        crate::win32::fit_client_size(hwnd, size, size, scale);
         crate::win32::set_rounded_corners(hwnd, scale);
+        // 只挪位置，尺寸交给 gpui（它已按 bounds 建好）：
+        // 以前这里又 fit_client_size 又按 size 重设窗口，客户区和窗口矩形
+        // 差了一圈，卡片就被裁了个角、还会闪。
+        if let Some((_, _, w, h)) = crate::win32::window_rect(hwnd) {
+            crate::win32::move_window_to(hwnd, ((x * scale) as i32, (y * scale) as i32, w, h));
+        }
         let _ = crate::win32::set_topmost(hwnd, "on");
-        crate::win32::set_no_activate(hwnd, false);
-        crate::win32::move_window_to(
-            hwnd,
-            (
-                (x * scale) as i32,
-                (y * scale) as i32,
-                (WIDTH * scale) as i32,
-                (HEIGHT * scale) as i32,
-            ),
-        );
         handle
             .update(cx, |view, _window, cx| {
                 view.hwnd = hwnd;
@@ -282,42 +354,132 @@ fn spawn(
             .ok();
     }
     let any: AnyWindowHandle = handle.into();
-    OPEN.with(|slot| slot.borrow_mut().push((keep_id, any)));
+    OPEN.with(|slot| {
+        slot.borrow_mut().push(Open {
+            id: keep_id,
+            hwnd,
+            handle: any,
+        })
+    });
 }
 
-/// 启动时把设置里存着的悬浮按钮都摆出来。
+/// 右键小菜单（`__ctx:` 那几条交给 `popup::run_context_action`）。
+fn open_menu(item_id: &str, cx: &mut App) {
+    use crate::menu::{MenuEntry, MenuItem};
+    let entries: Vec<MenuEntry> = vec![
+        MenuEntry::Item(MenuItem::new(format!("__ctx:floatrun:{item_id}"), crate::i18n::t("执行这一项").to_string()).badge("▶")),
+        MenuEntry::Item(MenuItem::new(format!("__ctx:edit:{item_id}"), crate::i18n::t("编辑这一项…").to_string()).badge("✎")),
+        MenuEntry::Item(MenuItem::new(format!("__ctx:copy:{item_id}"), crate::i18n::t("复制名称").to_string()).badge("⧉")),
+        MenuEntry::Item(MenuItem::new(format!("__ctx:floatsizeup:{item_id}"), crate::i18n::t("按钮大一点").to_string()).badge("+")),
+        MenuEntry::Item(MenuItem::new(format!("__ctx:floatsizedown:{item_id}"), crate::i18n::t("按钮小一点").to_string()).badge("−")),
+        MenuEntry::Item(MenuItem::new(format!("__ctx:floatclose:{item_id}"), crate::i18n::t("关闭这个按钮").to_string()).badge("✕")),
+    ];
+    crate::quick_menu::open(entries, cx);
+}
+
+/// 改尺寸：**重建**那扇窗（窗口尺寸是手工摆的，重建最省事）。
+pub fn resize(item_id: &str, delta: f32, cx: &mut App) {
+    let (current, pos) = settings::read(|settings| {
+        settings
+            .floating
+            .iter()
+            .find(|b| b.id == item_id)
+            .map(|b| (b.size, (b.x, b.y)))
+            .unwrap_or((DEFAULT_SIZE, (100.0, 100.0)))
+    });
+    let next = (current + delta).clamp(MIN_SIZE, MAX_SIZE);
+    settings::update(cx, |settings| {
+        if let Some(button) = settings.floating.iter_mut().find(|b| b.id == item_id) {
+            button.size = next;
+        }
+    });
+    close_window_only(item_id, cx);
+    let id = item_id.to_string();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(80))
+            .await;
+        let _ = cx.update(|app| {
+            if let Some((label, badge)) = lookup(&id) {
+                spawn(id.clone(), label, badge, pos.0, pos.1, next, app);
+            }
+        });
+    })
+    .detach();
+}
+
+/// 只收窗口（保留设置里的记录）。
+fn close_window_only(item_id: &str, cx: &mut App) {
+    let targets: Vec<Open> = OPEN.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let mut keep = Vec::new();
+        let mut take = Vec::new();
+        for open in slot.drain(..) {
+            if open.id == item_id {
+                take.push(open);
+            } else {
+                keep.push(open);
+            }
+        }
+        *slot = keep;
+        take
+    });
+    for open in targets {
+        let _ = open
+            .handle
+            .update(cx, |_view, window, _cx| window.remove_window());
+    }
+}
+
+/// 收掉（也从设置里删）。
+pub fn close(item_id: &str, cx: &mut App) {
+    let id = item_id.to_string();
+    settings::update(cx, |settings| {
+        settings.floating.retain(|button| button.id != id);
+    });
+    close_window_only(item_id, cx);
+}
+
+/// 执行某一项。
+pub fn run(item_id: &str, cx: &mut App) {
+    if let Some((label, _badge)) = lookup(item_id) {
+        crate::popup::run_entry(
+            SharedString::from(item_id.to_string()),
+            SharedString::from(label),
+            cx,
+        );
+    }
+}
+
+/// 启动时把存着的悬浮按钮都摆出来。
 pub fn restore_all(cx: &mut App) {
     let buttons = settings::read(|settings| settings.floating.clone());
-    let (_cursor, _screen, scale) = crate::cursor::anchor(cx);
     for button in buttons {
-        let Some((label, badge)) = settings::read(|settings| {
-            settings
-                .find_path(&button.id)
-                .and_then(|path| {
-                    settings.node(&path).map(|node| {
-                        let badge = node.badge.trim().to_string();
-                        (
-                            node.label.clone(),
-                            if badge.is_empty() { None } else { Some(badge) },
-                        )
-                    })
-                })
-        }) else {
+        let Some((label, badge)) = lookup(&button.id) else {
             continue;
         };
-        spawn(button.id, label, badge, button.x, button.y, scale, cx);
+        spawn(
+            button.id,
+            label,
+            badge,
+            button.x,
+            button.y,
+            button.size.max(MIN_SIZE),
+            cx,
+        );
     }
 }
 
-/// 把悬浮按钮重新抬到最前（菜单置顶后会被压住）。
+/// 只把**悬浮按钮自己**抬回置顶层。
+///
+/// 不能对所有窗口 `set_topmost`：设置窗口、编辑窗口也会被一起钉在最上面。
 pub fn raise_all() {
-    for (_, handle) in OPEN.with(|slot| slot.borrow().clone()) {
-        let _ = handle;
-    }
-    // 桌面按钮是置顶的，主菜单也是置顶的：谁后抬谁在上。
-    // 菜单每次 sync 都会把自己抬到最前，这里在菜单关闭时把按钮抬回来。
-    for hwnd in crate::win32::zed_window_handles() {
-        let _ = crate::win32::set_topmost(hwnd, "on");
+    let hwnds: Vec<isize> = OPEN.with(|slot| slot.borrow().iter().map(|o| o.hwnd).collect());
+    for hwnd in hwnds {
+        if hwnd != 0 {
+            let _ = crate::win32::set_topmost(hwnd, "on");
+            crate::win32::bring_to_front(hwnd);
+        }
     }
 }
 
@@ -325,4 +487,3 @@ pub fn raise_all() {
 pub fn count() -> usize {
     OPEN.with(|slot| slot.borrow().len())
 }
-
