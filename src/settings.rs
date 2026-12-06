@@ -1573,6 +1573,9 @@ pub struct MenuSettings {
     /// 不用挨个勾）；用户在插件管理里取消勾选之后才会写成具体名单。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_autostart: Vec<String>,
+    /// 桌面上的悬浮按钮（Quicker 那种悬浮动作）：存菜单项 id + 屏幕坐标。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating: Vec<FloatingButton>,
     /// 每套菜单配置自己的呼出快捷键：`配置名 → 写法`（`Ctrl+Alt+1` 这种）。
     ///
     /// 原版 RunAny 的「菜单1 / 菜单2」是同时可用的，各按各的键；
@@ -2124,6 +2127,16 @@ impl RecentSettings {
 /// 典型场景是全屏游戏（DNF、CS 之类）：快捷键被抢会中断操作，
 /// 提示条闪一下更烦。名单按 **exe 文件名**匹配（不区分大小写），
 /// 换安装目录也照样认得出来。
+/// 桌面上那个悬浮按钮：指向某个菜单项，点一下就执行它。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FloatingButton {
+    /// 指向的菜单项 id
+    pub id: String,
+    /// 屏幕坐标（逻辑像素）
+    pub x: f32,
+    pub y: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BlockSettings {
@@ -2341,6 +2354,7 @@ impl MenuSettings {
             folder_opener: String::new(),
             plugin_autostart: Vec::new(),
             profile_hotkeys: std::collections::BTreeMap::new(),
+            floating: Vec::new(),
             plugin_kill_registered: true,
             plugin_kill_unregistered: false,
             plugin_disabled: Vec::new(),
@@ -5438,6 +5452,11 @@ pub fn item_context_menu(id: &str) -> Vec<MenuEntry> {
                 crate::i18n::t("加入收藏").to_string()
             },
             if favorite { "★" } else { "☆" },
+        ),
+        ctx_entry(
+            format!("__ctx:float:{id}"),
+            crate::i18n::t("悬浮为桌面按钮").to_string(),
+            "◉",
         ),
         ctx_entry(
             format!("__ctx:edit:{id}"),

@@ -19,6 +19,7 @@ mod quick_search;
 mod cursor;
 mod everything;
 mod file_icon;
+mod floating;
 mod hint;
 mod host;
 mod hotkey;
@@ -332,6 +333,9 @@ fn main() {
         // 但 Alt+F4、任务栏右键「关闭窗口」走系统 WM_CLOSE，gpui 的 Windows 后端
         // 没有「即将关闭」的钩子，只能在窗口真的没了之后检查一遍：
         // 哪个窗口不在了、而配置还停在没应用的状态，就退回打开时的快照。
+        // 把设置里存着的悬浮按钮摆出来（放在设置装好之后）
+        crate::floating::restore_all(cx);
+
         let sub = cx.on_window_closed(|cx, _id| {
             if !settings_ui::window_alive(cx) {
                 settings_ui::revert_if_dirty(cx);

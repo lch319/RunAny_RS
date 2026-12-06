@@ -1140,6 +1140,8 @@ fn run_context_action(rest: &str, cx: &mut App) {
         None => (rest, ""),
     };
     match command {
+        // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
+        "float" => crate::floating::add(id, cx),
         "edit" => crate::item_editor::open(id, cx),
         // 「在这一项后面新建…」：插成它的兄弟（和列表上方那排按钮同一套规则）
         "add" | "addsub" | "addsep" | "addcol" => {
@@ -1871,6 +1873,10 @@ pub fn close_all(cx: &mut App) {
         win32::bring_to_front(live.previous_foreground);
     }
     drop(live); // _keys 随之解绑
+
+    // 桌面悬浮按钮也是置顶层：刚才菜单把自己抬到最前，把它们压住了。
+    // 菜单关掉之后重新抬一次，它们才回到桌面最上面。
+    crate::floating::raise_all();
 
     // 按「配置专用键」弹出的菜单：收起来时把配置切回原来那份
     // （切回去只是预览态还原，不落盘）。
@@ -2673,14 +2679,6 @@ fn create_slot(
                 cx.notify();
             })
             .ok();
-        // 把 GPUI 的「初始摆放」先吃掉。
-        //
-        // gpui 的 `activate()` 内部会 `set_window_placement()`，而那份 placement
-        // 是 `Option`、**第一次激活时 take 掉**就不再有 —— 也就是说用户第一次
-        // 点搜索框调用 `activate_window()` 时，窗口会被摆回创建时的位置
-        // （表现：第一次点搜索框，菜单必跳到右上角，之后都正常）。
-        // 趁它还没显示、还藏着，先激活一次把这份 placement 消耗掉。
-        let _ = handle.update(cx, |_view, window, _cx| window.activate_window());
         win32::set_rounded_corners(hwnd, scale);
         // GPUI 建窗走 `CW_USEDEFAULT`，我们给的 bounds 这时还没落到窗口上 ——
         // 真实窗口是「整块屏幕」那么大（一张 1424×744 的交换链 + 缓冲 ≈ 8 MB）。
