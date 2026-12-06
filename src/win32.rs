@@ -836,6 +836,30 @@ mod imp {
     /// 用于 `activate_window()` 之后：GPUI 会按它记着的原点再摆一次窗
     /// （我们这套是池化 + 手动移动，它记的经常是 0,0），菜单就跳到左上角。
     /// 激活完立刻钉回来，用户看不到跳。
+    /// 只挪位置，**绝不改尺寸**（`SWP_NOSIZE`）。
+    ///
+    /// 悬浮按钮拖动时必须用这个：以前拿 `window_rect` 读到的外框尺寸再设回去，
+    /// 每帧都会「外框 = 客户区 + 边框」地放大一圈，拖几下窗口就变得非常大。
+    pub fn move_window_only(hwnd: isize, x: i32, y: i32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            SetWindowPos(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+            )
+        };
+    }
+
     pub fn move_window_to(hwnd: isize, rect: (i32, i32, i32, i32)) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
@@ -5120,7 +5144,7 @@ pub use imp::{
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
-    ime_composition_active, raise_window_soft, move_window_to, scale_factor_of_hwnd, set_tool_window,
+    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

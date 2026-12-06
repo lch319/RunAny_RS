@@ -5875,12 +5875,123 @@ impl SettingsView {
                 ],
             ),
             section(
+                "悬浮按钮（桌面快捷按钮）",
+                "右键菜单项「悬浮为桌面按钮」生成的那种小方块：初始边长、以及「算点击」的最大位移",
+                vec![
+                    self.slider(
+                        "float-size",
+                        "初始边长",
+                        settings.floating_size,
+                        40.0,
+                        160.0,
+                        8.0,
+                        "px",
+                        |settings, value| settings.floating_size = value,
+                        cx,
+                    ),
+                    self.slider(
+                        "float-slop",
+                        "点击判定",
+                        settings.floating_click_slop,
+                        0.0,
+                        8.0,
+                        1.0,
+                        "px",
+                        |settings, value| settings.floating_click_slop = value,
+                        cx,
+                    ),
+                ],
+            ),
+            section(
+                "按住修饰键点菜单项",
+                "按住下面那颗键再左键点菜单项，直接执行该项右键菜单里的那一条（不用先开右键菜单）",
+                vec![
+                    self.ctx_shortcut_row(
+                        "ctx-ctrl",
+                        "按住 Ctrl",
+                        settings.ctx_shortcuts.ctrl.clone(),
+                        |settings, command| settings.ctx_shortcuts.ctrl = command,
+                        cx,
+                    ),
+                    self.ctx_shortcut_row(
+                        "ctx-shift",
+                        "按住 Shift",
+                        settings.ctx_shortcuts.shift.clone(),
+                        |settings, command| settings.ctx_shortcuts.shift = command,
+                        cx,
+                    ),
+                    self.ctx_shortcut_row(
+                        "ctx-alt",
+                        "按住 Alt",
+                        settings.ctx_shortcuts.alt.clone(),
+                        |settings, command| settings.ctx_shortcuts.alt = command,
+                        cx,
+                    ),
+                    self.ctx_shortcut_row(
+                        "ctx-middle",
+                        "鼠标中键单击",
+                        settings.ctx_shortcuts.middle.clone(),
+                        |settings, command| settings.ctx_shortcuts.middle = command,
+                        cx,
+                    ),
+                ],
+            ),
+            section(
                 "占位符",
                 "动作参数里写 {名字}",
                 vars,
             ),
         ];
         page
+    }
+
+    /// 「按住 X 点菜单项 → 执行右键菜单里的哪一条」。
+    fn ctx_shortcut_row(
+        &mut self,
+        id: &'static str,
+        title: &'static str,
+        current: String,
+        apply: impl Fn(&mut crate::settings::MenuSettings, String) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        const OPTIONS: [(&str, &str); 7] = [
+            ("", "不启用"),
+            ("float", "悬浮为按钮"),
+            ("edit", "编辑这一项"),
+            ("copy", "复制名称"),
+            ("copyitem", "复制整项"),
+            ("paste", "粘贴到下面"),
+            ("fav", "加入收藏"),
+        ];
+        let index = OPTIONS
+            .iter()
+            .position(|(command, _)| *command == current)
+            .unwrap_or(0) as u32;
+        let options: Vec<(u32, &'static str)> = OPTIONS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, label))| (i as u32, *label))
+            .collect();
+        let apply = std::rc::Rc::new(apply);
+        row_with_control(
+            title,
+            "",
+            segmented(
+                id,
+                &options,
+                index,
+                cx.listener(move |_this, value: &u32, window, cx| {
+                    let command = OPTIONS
+                        .get(*value as usize)
+                        .map(|(command, _)| command.to_string())
+                        .unwrap_or_default();
+                    let apply = apply.clone();
+                    settings::update(cx, |settings| apply(settings, command));
+                    window.refresh();
+                    cx.notify();
+                }),
+            ),
+        )
     }
 
     // -----------------------------------------------------------------------

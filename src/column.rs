@@ -46,6 +46,9 @@ pub struct ColumnView {
     hover_task: Option<Task<()>>,
     /// 指针在**空白处**待命的代号：一旦有某一行真的被悬停，就 +1 作废上一次
     blank_gen: u64,
+    /// 这一次左键是「修饰键 + 点菜单项」（已经执行了右键菜单里的某条），
+    /// 随后的普通 click 要作废，否则会把菜单项本身也执行一遍
+    ctx_shortcut_fired: bool,
     /// 「停在空白处就收起深层」的待办
     blank_task: Option<Task<()>>,
     /// 指针此刻停在哪一行（None = 在留白 / 不在这一列上）
@@ -72,6 +75,7 @@ impl ColumnView {
             drag: None,
             hover_task: None,
             blank_gen: 0,
+            ctx_shortcut_fired: false,
             blank_task: None,
             hovered_row: None,
             pending: None,
@@ -276,7 +280,29 @@ impl ColumnView {
     }
 
     /// 点父项只展开；点叶子执行完就关菜单。
+    /// 「修饰键 + 点击」：`command` 非空就直接执行右键菜单里的那一条，
+    /// 并把随后那次普通 click 作废。
+    fn fire_ctx_shortcut(&mut self, idx: usize, command: String, cx: &mut Context<Self>) {
+        if command.trim().is_empty() || crate::popup::is_frozen() {
+            return;
+        }
+        let Some(id) = self
+            .state
+            .read(cx)
+            .item_at(self.level, idx)
+            .map(|item| item.id.to_string())
+        else {
+            return;
+        };
+        self.ctx_shortcut_fired = true;
+        crate::popup::run_ctx_command(&command, &id, cx);
+    }
+
     fn click(&mut self, idx: usize, cx: &mut Context<Self>) {
+        // 刚才已经用「修饰键 + 点击」执行过右键菜单里的命令了，这次 click 不算
+        if std::mem::take(&mut self.ctx_shortcut_fired) {
+            return;
+        }
         // 点了某一个菜单项 = 不再是在搜索框里打字：把「降一档」的设定撤掉，
         // 菜单恢复置顶层（下一拍 place 时生效）。
         crate::popup::set_search_ime_mode(false);
@@ -1108,6 +1134,32 @@ fn row(
         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
             this.click(idx, cx);
         }))
+        // 修饰键 + 左键 / 鼠标中键：直接执行右键菜单里的某一条（设置里配）
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                let command = crate::settings::read(|settings| {
+                    let shortcuts = &settings.ctx_shortcuts;
+                    if event.modifiers.control {
+                        shortcuts.ctrl.clone()
+                    } else if event.modifiers.shift {
+                        shortcuts.shift.clone()
+                    } else if event.modifiers.alt {
+                        shortcuts.alt.clone()
+                    } else {
+                        String::new()
+                    }
+                });
+                this.fire_ctx_shortcut(idx, command, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                let command = crate::settings::read(|settings| settings.ctx_shortcuts.middle.clone());
+                this.fire_ctx_shortcut(idx, command, cx);
+            }),
+        )
         // 右键：弹这一项的快捷操作（编辑 / 隐藏 / 删除 …）
         .on_mouse_down(
             MouseButton::Right,

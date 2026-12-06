@@ -1134,6 +1134,13 @@ fn ctx_changes_menu(command: &str) -> bool {
     )
 }
 
+/// 「修饰键 + 点菜单项」用：直接执行右键菜单里的某条命令。
+pub fn run_ctx_command(command: &str, id: &str, cx: &mut App) {
+    // 先把右键小窗收掉（如果开着），再按普通路径执行
+    crate::quick_menu::close(cx);
+    run_context_action(&format!("{command}:{id}"), cx);
+}
+
 fn run_context_action(rest: &str, cx: &mut App) {
     let (command, id) = match rest.split_once(':') {
         Some((command, id)) => (command, id),

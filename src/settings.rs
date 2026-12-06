@@ -1573,6 +1573,16 @@ pub struct MenuSettings {
     /// 不用挨个勾）；用户在插件管理里取消勾选之后才会写成具体名单。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_autostart: Vec<String>,
+    /// 新悬浮按钮的初始边长（逻辑像素，正方形）
+    #[serde(default = "default_floating_size")]
+    pub floating_size: f32,
+    /// 悬浮按钮「算点击」的最大位移（像素）：不超过它 = 执行，超过 = 只拖动
+    #[serde(default = "default_floating_slop")]
+    pub floating_click_slop: f32,
+    /// 按住某个修饰键（或鼠标中键）点菜单项 → 直接执行右键菜单里的某一条。
+    /// 值 = 命令名（`float` / `edit` / `copy` / `paste` / `fav`…），空 = 不启用。
+    #[serde(default)]
+    pub ctx_shortcuts: CtxShortcuts,
     /// 桌面上的悬浮按钮（Quicker 那种悬浮动作）：存菜单项 id + 屏幕坐标。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<FloatingButton>,
@@ -2141,7 +2151,23 @@ pub struct FloatingButton {
 }
 
 fn default_floating_size() -> f32 {
-    56.0
+    64.0
+}
+
+fn default_floating_slop() -> f32 {
+    2.0
+}
+
+/// 「按住修饰键 + 左键点菜单项 → 执行右键菜单里的某条」。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CtxShortcuts {
+    /// 命令名（空串 = 不启用）
+    pub ctrl: String,
+    pub shift: String,
+    pub alt: String,
+    /// 鼠标中键
+    pub middle: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2362,6 +2388,9 @@ impl MenuSettings {
             plugin_autostart: Vec::new(),
             profile_hotkeys: std::collections::BTreeMap::new(),
             floating: Vec::new(),
+            floating_size: default_floating_size(),
+            floating_click_slop: default_floating_slop(),
+            ctx_shortcuts: CtxShortcuts::default(),
             plugin_kill_registered: true,
             plugin_kill_unregistered: false,
             plugin_disabled: Vec::new(),

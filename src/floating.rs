@@ -125,7 +125,9 @@ impl Render for FloatingView {
                 }
                 let dx = f32::from(event.position.x - start.x);
                 let dy = f32::from(event.position.y - start.y);
-                if dx.abs() <= CLICK_SLOP && dy.abs() <= CLICK_SLOP {
+                let slop = crate::settings::read(|settings| settings.floating_click_slop)
+                    .clamp(0.0, 20.0);
+                if dx.abs() <= slop && dy.abs() <= slop {
                     return;
                 }
                 // 超过 2px：交给系统拖窗口（`WM_NCLBUTTONDOWN` + `HTCAPTION`）。
@@ -146,6 +148,11 @@ impl Render for FloatingView {
                         return;
                     }
                     let id = this.item_id.clone();
+                    // 悬浮的是**子菜单**：点它直接展开那一支（不显示父项、不执行）
+                    if is_branch(&id) {
+                        crate::popup::open_submenu(cx, &id);
+                        return;
+                    }
                     let label = this.label.clone();
                     crate::popup::run_entry(SharedString::from(id), SharedString::from(label), cx);
                 }),
@@ -240,7 +247,7 @@ pub fn add(item_id: &str, cx: &mut App) {
             .iter()
             .find(|b| b.id == item_id)
             .map(|b| b.size.max(MIN_SIZE))
-            .unwrap_or(DEFAULT_SIZE)
+            .unwrap_or(settings.floating_size.clamp(MIN_SIZE, MAX_SIZE))
     });
     // 默认摆位：**避开菜单那一块** —— 往右让出一个菜单宽 + 空隙，
     // 右边放不下就翻到左边，最后按屏幕边界夹一下。
@@ -308,7 +315,7 @@ fn spawn(
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            window_background: gpui::WindowBackgroundAppearance::Opaque,
             ..Default::default()
         },
         move |_window, cx| {
@@ -335,9 +342,13 @@ fn spawn(
         let scale = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(1.0);
         // 不进 Alt+Tab、不抢焦点
         crate::win32::set_tool_window(hwnd, true);
-        // 先把**客户区**调成正方形：gpui 建出来的窗口带一圈边框，
-        // 直接按 56 建实际是 64x60（宽高不相等，看着就不是正方形）。
-        crate::win32::fit_client_size(hwnd, size, size, scale);
+        // 尺寸交给 gpui 自己设（`window.resize` 会同时更新它记的 bounds 和真实窗口）。
+        // 以前用 fit_client_size 只改了系统窗口，gpui 那边还以为窗口是建窗时的
+        // 默认大小 —— 它下一次重排（拖动结束 / 失焦）就把窗口「恢复」成那么大，
+        // 用户看到的就是「按钮突然变得非常大」。
+        let _ = handle.update(cx, |_view, window, _cx| {
+            window.resize(gpui::size(gpui::px(size), gpui::px(size)));
+        });
         crate::win32::set_rounded_corners(hwnd, scale);
         // 只挪位置，尺寸交给 gpui（它已按 bounds 建好）：
         // 以前这里又 fit_client_size 又按 size 重设窗口，客户区和窗口矩形
@@ -440,8 +451,22 @@ pub fn close(item_id: &str, cx: &mut App) {
     close_window_only(item_id, cx);
 }
 
-/// 执行某一项。
+/// 这一项是「有子项的菜单」（不是可执行动作）吗。
+pub fn is_branch(item_id: &str) -> bool {
+    settings::read(|settings| {
+        settings
+            .find_path(item_id)
+            .and_then(|path| settings.node(&path).map(|node| !node.children.is_empty()))
+            .unwrap_or(false)
+    })
+}
+
+/// 执行某一项（子菜单则展开那一支）。
 pub fn run(item_id: &str, cx: &mut App) {
+    if is_branch(item_id) {
+        crate::popup::open_submenu(cx, item_id);
+        return;
+    }
     if let Some((label, _badge)) = lookup(item_id) {
         crate::popup::run_entry(
             SharedString::from(item_id.to_string()),
