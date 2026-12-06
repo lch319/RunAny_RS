@@ -1342,6 +1342,20 @@ mod tests {
     }
 
     #[test]
+    /// 双键组合按「第一颗 + 第二颗」一起判重。
+    ///
+    /// 以前只比第一颗，于是 `RButton+1` / `RButton+2` / `RButton+3` 全被判成
+    /// 互相重复（设置页整页红色），实际它们根本不冲突。
+    #[test]
+    fn chords_with_different_second_keys_do_not_conflict() {
+        let a = parse("RButton+1").unwrap();
+        let b = parse("RButton+2").unwrap();
+        assert!(!a.overlaps(&b, false, false));
+        let same = parse("RButton+1").unwrap();
+        assert!(a.overlaps(&same, false, false));
+    }
+
+    #[test]
     fn caps_lock_and_chords_parse() {
         let caps = parse("CapsLock+Q").expect("CapsLock 当修饰键");
         assert!(caps.caps);
