@@ -1022,7 +1022,9 @@ mod imp {
     static RECENT_FOREGROUND: std::sync::atomic::AtomicIsize =
         std::sync::atomic::AtomicIsize::new(0);
 
-    fn last_foreign_foreground() -> isize {
+    /// 最近一个「属于别人」的前台窗口（悬浮按钮点开菜单时用它收复制键：
+    /// 光标停在按钮上，`selection_target()` 会返回我们自己的窗口）。
+    pub fn last_foreign_foreground() -> isize {
         RECENT_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -5144,7 +5146,7 @@ pub use imp::{
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
-    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, set_tool_window,
+    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

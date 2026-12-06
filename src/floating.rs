@@ -30,6 +30,14 @@ thread_local! {
 /// 跨线程的句柄表（看门狗线程读它，定期把按钮抬回置顶层）。
 static HWNDS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 static WATCHDOG: std::sync::Once = std::sync::Once::new();
+/// 检查间隔（毫秒，0 = 不检查）。主线程改设置时刷新，看门狗线程读它。
+static INTERVAL_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
+
+/// 设置改了就同步一次间隔。
+pub fn refresh_interval() {
+    let ms = settings::read(|settings| settings.floating_topmost_ms);
+    INTERVAL_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
 
 fn sync_hwnds() {
     let list: Vec<isize> = OPEN.with(|slot| slot.borrow().iter().map(|o| o.hwnd).collect());
@@ -46,7 +54,16 @@ fn sync_hwnds() {
 fn start_watchdog() {
     WATCHDOG.call_once(|| {
         std::thread::spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let ms = INTERVAL_MS.load(std::sync::atomic::Ordering::Relaxed);
+            // 0 = 用户关掉了「保持最前」，慢慢转就行（别空转烧 CPU）
+            std::thread::sleep(std::time::Duration::from_millis(if ms == 0 {
+                1000
+            } else {
+                ms.clamp(100, 10_000) as u64
+            }));
+            if ms == 0 {
+                continue;
+            }
             let list = HWNDS.lock().map(|slot| slot.clone()).unwrap_or_default();
             for hwnd in list {
                 if hwnd != 0 && crate::win32::window_alive(hwnd) {
@@ -183,7 +200,14 @@ impl Render for FloatingView {
                         // 先抓一次选中内容（点按钮时前台还是用户那个程序，
                         // 抓得到），再让菜单**复用**这份 —— 以前直接开子菜单，
                         // 菜单里的 {selection} 是空的（用户实测）。
-                        let _ = crate::selection::capture_quick();
+                        // 光标停在按钮上，`selection_target()` 会指向我们自己 ——
+                        // 明确用「最近一个别人家的前台窗口」来收复制键
+                        let target = crate::win32::last_foreign_foreground();
+                        if target != 0 {
+                            let _ = crate::selection::capture_quick_at(target);
+                        } else {
+                            let _ = crate::selection::capture_quick();
+                        }
                         crate::popup::open_submenu_keeping_selection(cx, &id);
                         return;
                     }
@@ -416,6 +440,7 @@ fn spawn(
     });
     sync_hwnds();
     start_watchdog();
+    refresh_interval();
 }
 
 /// 右键小菜单（`__ctx:` 那几条交给 `popup::run_context_action`）。

@@ -715,6 +715,28 @@ pub fn capture_quick() -> Option<Rc<Selection>> {
     capture_trying(1)
 }
 
+thread_local! {
+    /// 强制指定「往哪个窗口发复制键」。
+    ///
+    /// 从**悬浮按钮**点开菜单时，光标停在按钮上，`selection_target()` 会
+    /// 返回我们自己的按钮窗口 —— Ctrl+C 发给它等于什么都没选。
+    /// 这时候由调用方把「真正的目标窗口」塞进来（按钮点击前记录的前台窗口）。
+    static TARGET_OVERRIDE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// 抓一次选中内容，复制键**发往指定窗口**（而不是光标底下的窗口）。
+pub fn capture_quick_at(target: isize) -> Option<Rc<Selection>> {
+    TARGET_OVERRIDE.with(|slot| slot.set(target));
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TARGET_OVERRIDE.with(|slot| slot.set(0));
+        }
+    }
+    let _reset = Reset;
+    capture_trying(1)
+}
+
 /// 跨线程搬运用的纯数据（`Rc<Selection>` 不能 Send）。
 ///
 /// 抓取要发按键、要等剪贴板，只能在**后台线程**做；但选中内容是 thread_local 的，
@@ -845,7 +867,14 @@ fn capture_trying(attempts: usize) -> Option<Rc<Selection>> {
     let foreground = win32::foreground_window();
     // 真正要发复制键的那个窗口：鼠标手势触发时，前台是手势工具的浮层，
     // 得换成光标底下那个真窗口（见 `win32::selection_target`）。
-    let mut target = win32::selection_target();
+    let mut target = {
+        let forced = TARGET_OVERRIDE.with(|slot| slot.get());
+        if forced != 0 {
+            forced
+        } else {
+            win32::selection_target()
+        }
+    };
     if std::env::var_os("GPUI_MENU_DEBUG_CAPTURE").is_some() && target != foreground {
         eprintln!(
             "[popup-menu] 前台是浮层（{:x}），改用光标底下的窗口 {:x} 收复制键",

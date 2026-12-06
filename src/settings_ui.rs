@@ -613,6 +613,8 @@ pub struct SettingsView {
     font_picker: Option<FontPicker>,
     /// 菜单配置下拉框（点名字那一栏弹出来的那份列表）
     profile_picker: Option<FontPicker>,
+    /// 「修饰键 + 点菜单项」那一行的下拉：存（槽位, 点击位置）
+    ctx_picker: Option<(String, gpui::Point<Pixels>)>,
     profile_scroll: ScrollHandle,
     /// 字体列表自己的滚动位置（系统字体可能有几百个）
     font_scroll: ScrollHandle,
@@ -1112,6 +1114,7 @@ impl SettingsView {
             color_picker: None,
             font_picker: None,
             profile_picker: None,
+            ctx_picker: None,
             profile_scroll: ScrollHandle::new(),
             font_scroll: ScrollHandle::new(),
             selection_keys,
@@ -1709,6 +1712,9 @@ impl SettingsView {
         if self.profile_picker.is_some() {
             layers.push(self.profile_overlay(cx));
         }
+        if self.ctx_picker.is_some() {
+            layers.push(self.profile_overlay(cx));
+        }
         if let Some(panel) = self.color_picker_panel(window, cx) {
             layers.push(panel);
         }
@@ -1716,6 +1722,9 @@ impl SettingsView {
             layers.push(panel);
         }
         if let Some(panel) = self.profile_picker_panel(window, cx) {
+            layers.push(panel);
+        }
+        if let Some(panel) = self.ctx_picker_panel(window, cx) {
             layers.push(panel);
         }
         // 按键面板：自带遮罩，盖在别的浮层上面
@@ -2305,6 +2314,7 @@ impl SettingsView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                     this.profile_picker = None;
+                    this.ctx_picker = None;
                     cx.notify();
                 }),
             )
@@ -2315,6 +2325,94 @@ impl SettingsView {
     ///
     /// 以前是 ◀ 名字 ▶ 两个箭头一个个翻：有三五份配置时就得很没效率地来回点，
     /// 也看不出到底有几套。换成下拉之后一眼看全，点哪套切哪套。
+    /// 「修饰键 + 点菜单项」那一行的下拉列表。
+    fn ctx_picker_panel(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (slot, anchor) = self.ctx_picker.clone()?;
+        const OPTIONS: [(&str, &str); 7] = [
+            ("", "不启用"),
+            ("float", "悬浮为按钮"),
+            ("edit", "编辑这一项"),
+            ("copy", "复制名称"),
+            ("copyitem", "复制整项"),
+            ("paste", "粘贴到下面"),
+            ("fav", "加入收藏"),
+        ];
+        let viewport = window.viewport_size();
+        let panel_w = 156.0_f32;
+        let panel_h = 10.0 + OPTIONS.len() as f32 * 25.0;
+        let x = (f32::from(anchor.x) - panel_w + 8.0)
+            .clamp(8.0, (f32::from(viewport.width) - panel_w - 8.0).max(8.0));
+        let y = (f32::from(anchor.y) + 14.0)
+            .clamp(8.0, (f32::from(viewport.height) - panel_h - 8.0).max(8.0));
+        let current = settings::read(|settings| match slot.as_str() {
+            "ctrl" => settings.ctx_shortcuts.ctrl.clone(),
+            "shift" => settings.ctx_shortcuts.shift.clone(),
+            "alt" => settings.ctx_shortcuts.alt.clone(),
+            _ => settings.ctx_shortcuts.middle.clone(),
+        });
+        let mut list = div().flex().flex_col().gap(px(1.));
+        for (index, (command, label)) in OPTIONS.iter().enumerate() {
+            let selected = *command == current;
+            let picked = command.to_string();
+            let slot = slot.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("ctx-opt-{index}")))
+                    .h(px(24.))
+                    .flex_none()
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .when(selected, |style| style.bg(theme::accent_soft()))
+                    .when(!selected, |style| {
+                        style.hover(|style| style.bg(theme::surface_hover()))
+                    })
+                    .text_size(px(11.5))
+                    .text_color(if selected {
+                        theme::accent()
+                    } else {
+                        theme::text_primary()
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let command = picked.clone();
+                        let slot = slot.clone();
+                        settings::update(cx, |settings| match slot.as_str() {
+                            "ctrl" => settings.ctx_shortcuts.ctrl = command.clone(),
+                            "shift" => settings.ctx_shortcuts.shift = command.clone(),
+                            "alt" => settings.ctx_shortcuts.alt = command.clone(),
+                            _ => settings.ctx_shortcuts.middle = command.clone(),
+                        });
+                        this.ctx_picker = None;
+                        window.refresh();
+                        cx.notify();
+                    }))
+                    .child(crate::i18n::t(label).to_string()),
+            );
+        }
+        Some(
+            div()
+                .id("ctx-picker-panel")
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(panel_w))
+                .p(px(5.))
+                .rounded(px(8.))
+                .bg(theme::surface_elevated())
+                .border_1()
+                .border_color(theme::border_strong())
+                .shadow_lg()
+                .child(list)
+                .into_any_element(),
+        )
+    }
+
     fn profile_picker_panel(
         &self,
         window: &mut Window,
@@ -5902,6 +6000,17 @@ impl SettingsView {
                         }),
                     ),
                     self.slider(
+                        "float-topmost",
+                        "保持最前的间隔",
+                        settings.floating_topmost_ms as f32,
+                        0.0,
+                        5000.0,
+                        100.0,
+                        "ms",
+                        |settings, value| settings.floating_topmost_ms = value as u32,
+                        cx,
+                    ),
+                    self.slider(
                         "float-slop",
                         "点击判定",
                         settings.floating_click_slop,
@@ -6004,18 +6113,11 @@ impl SettingsView {
             .border_color(theme::border_strong())
             .cursor_pointer()
             .hover(|style| style.border_color(theme::accent()))
-            .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
-                let entries: Vec<crate::menu::MenuEntry> = OPTIONS
-                    .iter()
-                    .map(|(command, label)| {
-                        crate::menu::item(
-                            format!("__pick:{slot}:{command}"),
-                            crate::i18n::t(label).to_string(),
-                        )
-                    })
-                    .collect();
-                crate::quick_menu::open(entries, cx);
-                window.refresh();
+            .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+                // **设置窗口内的真下拉**（不是另开一个菜单窗口）：
+                // 记下槽位和点击位置，下面按位置把列表画在这个按钮正下方。
+                this.ctx_picker = Some((slot.to_string(), event.position()));
+                cx.notify();
             }))
             .child(
                 div()

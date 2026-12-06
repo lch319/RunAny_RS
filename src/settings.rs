@@ -1576,6 +1576,10 @@ pub struct MenuSettings {
     /// 新悬浮按钮的初始边长（逻辑像素，正方形）
     #[serde(default = "default_floating_size")]
     pub floating_size: f32,
+    /// 悬浮按钮「保持最前」的检查间隔（毫秒）：越小越不容易被别的置顶窗盖住，
+    /// 但会频繁 SetWindowPos。0 = 不检查。
+    #[serde(default = "default_floating_topmost_ms")]
+    pub floating_topmost_ms: u32,
     /// 软件启动时是否把上次没关的悬浮按钮一起摆出来
     #[serde(default = "default_true")]
     pub floating_restore: bool,
@@ -2161,6 +2165,10 @@ fn default_floating_slop() -> f32 {
     2.0
 }
 
+fn default_floating_topmost_ms() -> u32 {
+    1000
+}
+
 /// 「按住修饰键 + 左键点菜单项 → 执行右键菜单里的某条」。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -2392,6 +2400,7 @@ impl MenuSettings {
             profile_hotkeys: std::collections::BTreeMap::new(),
             floating: Vec::new(),
             floating_size: default_floating_size(),
+            floating_topmost_ms: default_floating_topmost_ms(),
             floating_restore: true,
             floating_click_slop: default_floating_slop(),
             ctx_shortcuts: CtxShortcuts::default(),
@@ -5624,6 +5633,7 @@ pub fn install(cx: &mut App) {
     crate::i18n::set_english(loaded.language == Language::English);
     CURRENT.with(|slot| *slot.borrow_mut() = loaded.clone());
     refresh_block_rules();
+    crate::floating::refresh_interval();
     apply_palette_of_current();
     bump_revision();
     let store = cx.new(|_| SettingsStore { value: loaded });
