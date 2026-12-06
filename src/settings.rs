@@ -2166,7 +2166,8 @@ fn default_floating_slop() -> f32 {
 }
 
 fn default_floating_topmost_ms() -> u32 {
-    1000
+    // 300ms：别的窗口置顶后最多 0.3 秒就被我们抬回来（用户要「优先级最高」）
+    300
 }
 
 /// 「按住修饰键 + 左键点菜单项 → 执行右键菜单里的某条」。

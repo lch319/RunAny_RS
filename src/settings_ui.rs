@@ -1712,9 +1712,7 @@ impl SettingsView {
         if self.profile_picker.is_some() {
             layers.push(self.profile_overlay(cx));
         }
-        if self.ctx_picker.is_some() {
-            layers.push(self.profile_overlay(cx));
-        }
+
         if let Some(panel) = self.color_picker_panel(window, cx) {
             layers.push(panel);
         }
@@ -2388,6 +2386,9 @@ impl SettingsView {
                             "alt" => settings.ctx_shortcuts.alt = command.clone(),
                             _ => settings.ctx_shortcuts.middle = command.clone(),
                         });
+                        if std::env::var_os("GPUI_MENU_DEBUG_PICK").is_some() {
+                            eprintln!("[pick] 选中 slot={slot:?} command={command:?}");
+                        }
                         this.ctx_picker = None;
                         window.refresh();
                         cx.notify();
@@ -2398,6 +2399,7 @@ impl SettingsView {
         Some(
             div()
                 .id("ctx-picker-panel")
+                .occlude()
                 .absolute()
                 .left(px(x))
                 .top(px(y))
@@ -6117,6 +6119,9 @@ impl SettingsView {
                 // **设置窗口内的真下拉**（不是另开一个菜单窗口）：
                 // 记下槽位和点击位置，下面按位置把列表画在这个按钮正下方。
                 this.ctx_picker = Some((slot.to_string(), event.position()));
+                if std::env::var_os("GPUI_MENU_DEBUG_PICK").is_some() {
+                    eprintln!("[pick] 打开 slot={slot} at {:?}", event.position());
+                }
                 cx.notify();
             }))
             .child(

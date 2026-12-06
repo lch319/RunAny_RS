@@ -715,26 +715,12 @@ pub fn capture_quick() -> Option<Rc<Selection>> {
     capture_trying(1)
 }
 
-thread_local! {
-    /// 强制指定「往哪个窗口发复制键」。
-    ///
-    /// 从**悬浮按钮**点开菜单时，光标停在按钮上，`selection_target()` 会
-    /// 返回我们自己的按钮窗口 —— Ctrl+C 发给它等于什么都没选。
-    /// 这时候由调用方把「真正的目标窗口」塞进来（按钮点击前记录的前台窗口）。
-    static TARGET_OVERRIDE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
-}
-
 /// 抓一次选中内容，复制键**发往指定窗口**（而不是光标底下的窗口）。
+///
+/// 只有「悬浮按钮」那条路用它：光标停在按钮上时 `selection_target()` 会
+/// 返回我们自己的按钮窗口，Ctrl+C 发给它等于什么都没选。
 pub fn capture_quick_at(target: isize) -> Option<Rc<Selection>> {
-    TARGET_OVERRIDE.with(|slot| slot.set(target));
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            TARGET_OVERRIDE.with(|slot| slot.set(0));
-        }
-    }
-    let _reset = Reset;
-    capture_trying(1)
+    capture_trying_at(1, target)
 }
 
 /// 跨线程搬运用的纯数据（`Rc<Selection>` 不能 Send）。
@@ -776,6 +762,13 @@ pub fn capture_retrying(attempts: usize) -> Option<Rc<Selection>> {
 }
 
 fn capture_trying(attempts: usize) -> Option<Rc<Selection>> {
+    capture_trying_at(attempts, 0)
+}
+
+/// `forced_target != 0` 时把复制键发往这个窗口，并且**不参与**
+/// 「800ms 内只认第一次」那条去抖（那是给连续按热键准备的，别把
+/// 悬浮按钮那一次的结果串到主菜单上）。
+fn capture_trying_at(attempts: usize, forced_target: isize) -> Option<Rc<Selection>> {
     // 单元测试里**绝对不能**真的去抓：那会往测试控制台发 Ctrl+C、还要读剪贴板，
     // 轻则污染测试输出，重则直接 ACCESS_VIOLATION（0xc0000005）。
     if cfg!(test) {
@@ -784,7 +777,7 @@ fn capture_trying(attempts: usize) -> Option<Rc<Selection>> {
     // 同一次触发里别重复发复制键：快捷键路径先抓了一次（没抓到），
     // 紧接着 `execute_step` 又要追加选中内容——不拦一下就会再发一次。
     // 800ms 内只认第一次的结果（抓到就沿用，没抓到就认了）。
-    if attempts == 1 {
+    if attempts == 1 && forced_target == 0 {
         let fresh = LAST_QUICK.with(|slot| {
             slot.get()
                 .map(|at: std::time::Instant| at.elapsed() < Duration::from_millis(800))
@@ -867,13 +860,10 @@ fn capture_trying(attempts: usize) -> Option<Rc<Selection>> {
     let foreground = win32::foreground_window();
     // 真正要发复制键的那个窗口：鼠标手势触发时，前台是手势工具的浮层，
     // 得换成光标底下那个真窗口（见 `win32::selection_target`）。
-    let mut target = {
-        let forced = TARGET_OVERRIDE.with(|slot| slot.get());
-        if forced != 0 {
-            forced
-        } else {
-            win32::selection_target()
-        }
+    let mut target = if forced_target != 0 {
+        forced_target
+    } else {
+        win32::selection_target()
     };
     if std::env::var_os("GPUI_MENU_DEBUG_CAPTURE").is_some() && target != foreground {
         eprintln!(

@@ -203,12 +203,17 @@ impl Render for FloatingView {
                         // 光标停在按钮上，`selection_target()` 会指向我们自己 ——
                         // 明确用「最近一个别人家的前台窗口」来收复制键
                         let target = crate::win32::last_foreign_foreground();
-                        if target != 0 {
-                            let _ = crate::selection::capture_quick_at(target);
+                        let captured = if target != 0 {
+                            crate::selection::capture_quick_at(target)
                         } else {
-                            let _ = crate::selection::capture_quick();
+                            crate::selection::capture_quick()
+                        };
+                        // 抓到了才让菜单**复用**这份；没抓到就走普通路径让它自己再试一次
+                        if captured.is_some() {
+                            crate::popup::open_submenu_keeping_selection(cx, &id);
+                        } else {
+                            crate::popup::open_submenu(cx, &id);
                         }
-                        crate::popup::open_submenu_keeping_selection(cx, &id);
                         return;
                     }
                     let label = this.label.clone();
