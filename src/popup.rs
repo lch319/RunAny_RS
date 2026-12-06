@@ -256,6 +256,8 @@ pub fn init(cx: &mut App) {
             if changed {
                 sync(cx);
             }
+            // 输入法候选窗和我们同级置顶，会被菜单压住：每次输入都把候选抬上来
+            crate::win32::raise_ime_windows();
         })
         .detach();
     }

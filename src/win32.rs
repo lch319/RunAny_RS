@@ -3633,6 +3633,53 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         }
     }
 
+    /// 把输入法的候选窗抬到置顶层最上面。
+    ///
+    /// 中文输入法的候选窗是 IME 自己创建的置顶窗口，和我们置顶的菜单**同级**；
+    /// 同级里谁晚出现谁在上面，所以菜单一刷新，候选就被压住了（用户实测）。
+    /// 这里定期扫一遍，凡是类名像 IME 候选窗的都 `HWND_TOPMOST` + 抬到最前。
+    pub fn raise_ime_windows() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetClassNameW, IsWindowVisible, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE,
+        };
+        unsafe extern "system" fn walk(hwnd: *mut core::ffi::c_void, data: isize) -> i32 {
+            let raised = &mut *(data as *mut usize);
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut class = [0u16; 128];
+            let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+            if len <= 0 {
+                return 1;
+            }
+            let class = String::from_utf16_lossy(&class[..len as usize]).to_ascii_uppercase();
+            // Microsoft 拼音 / 五笔 / 日文 IME 的候选窗类名都在这个范围里
+            let is_ime = class.contains("IME")
+                || class.contains("CANDIDATE")
+                || class.contains("MSCTF")
+                || class.contains("SOFTKBD");
+            if !is_ime {
+                return 1;
+            }
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            *raised += 1;
+            1
+        }
+        let mut raised: usize = 0;
+        unsafe {
+            EnumWindows(Some(walk), &mut raised as *mut _ as isize);
+        }
+    }
+
     /// 鼠标五个键此刻是不是按着：`[左, 右, 中, 侧1, 侧2]`。
     ///
     /// 双键组合 `RButton+A` 要判断「右键还按着吗」——以前只查键盘的 HELD 集合，
@@ -4804,7 +4851,7 @@ pub use imp::{
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
-    mouse_buttons_down,
+    mouse_buttons_down, raise_ime_windows,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
