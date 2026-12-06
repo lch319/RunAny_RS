@@ -985,7 +985,15 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                     crate::win32::set_no_activate(hwnd, false);
                 }
                 crate::popup::set_search_ime_mode(true);
+                // 激活前后把几何夹住：`activate_window()` 会让 GPUI 按它记着的
+                // 原点再摆一次（池化窗口记的是 0,0），菜单就跳左上角/消失。
+                // 先把整窗矩形记下来，激活完**立刻**钉回去（同一拍里，用户看不见）。
+                let hwnd = crate::win32::hwnd_of(window);
+                let rect = hwnd.and_then(crate::win32::window_rect);
                 window.activate_window();
+                if let (Some(hwnd), Some(rect)) = (hwnd, rect) {
+                    crate::win32::move_window_to(hwnd, rect);
+                }
                 window.focus(&focus, cx);
                 cx.defer(|cx| crate::popup::schedule_reassert(cx));
                 cx.notify();

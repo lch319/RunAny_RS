@@ -788,6 +788,32 @@ mod imp {
     }
 
     /// 窗口矩形（物理像素：左/上/右/下）。调试定位用。
+    /// 把窗口**原地钉回**到给定的屏幕矩形（物理像素，`window_rect` 那套口径）。
+    ///
+    /// 用于 `activate_window()` 之后：GPUI 会按它记着的原点再摆一次窗
+    /// （我们这套是池化 + 手动移动，它记的经常是 0,0），菜单就跳到左上角。
+    /// 激活完立刻钉回来，用户看不到跳。
+    pub fn move_window_to(hwnd: isize, rect: (i32, i32, i32, i32)) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+        };
+        if hwnd == 0 {
+            return;
+        }
+        let (left, top, width, height) = rect;
+        unsafe {
+            SetWindowPos(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                left,
+                top,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        };
+    }
+
     pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
         if hwnd == 0 {
             return None;
@@ -5051,7 +5077,7 @@ pub use imp::{
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
-    ime_composition_active, raise_window_soft,
+    ime_composition_active, raise_window_soft, move_window_to,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

@@ -191,8 +191,15 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
                 let now = crate::win32::click_tick();
                 if now != clicks {
                     if !crate::win32::cursor_over_hwnd(hwnd) {
-                        // 点到外面：自己关，同时请主菜单也关（它是冻结状态的，
-                        // 光靠自己那条监视循环判不出来，用户看到的就是「怎么点都不消失」）
+                        // 点在主菜单自己的地盘里（空白处 / 搜索框 / 顶部快捷栏）：
+                        // **只收右键小窗**，主菜单留着 —— 以前这里一律
+                        // `request_close()`，于是点主菜单任何位置整个菜单都没了。
+                        if crate::win32::cursor_over_self() {
+                            crate::quick_menu::close_raw();
+                            return;
+                        }
+                        // 点到真外面了：两个一起收（主菜单是冻结状态，
+                        // 光靠它自己那条循环判不出来）
                         crate::popup::request_close();
                         crate::quick_menu::close_raw();
                         return;
