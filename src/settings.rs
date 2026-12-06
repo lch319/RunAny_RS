@@ -2168,10 +2168,31 @@ impl BlockSettings {
 /// 前台这个程序是不是被禁用了（名单为空 / 没开 → 永远 `false`）。
 ///
 /// 只在「要弹东西之前」调（弹菜单、热字符串提示），不是每帧都查。
+/// 黑名单规则的**跨线程快照**。
+///
+/// 设置本体存在 thread_local 里，键盘钩子线程读到的是另一份（默认值），
+/// 于是「禁用应用」在钩子里永远判不出来 —— 键被吞掉、菜单又不开，
+/// 用户看到的就是「QQ 里按热键，字符也没了、菜单也没有」。
+static BLOCK_RULES: std::sync::OnceLock<std::sync::RwLock<(bool, Vec<String>)>> =
+    std::sync::OnceLock::new();
+
+fn block_rules() -> &'static std::sync::RwLock<(bool, Vec<String>)> {
+    BLOCK_RULES.get_or_init(|| std::sync::RwLock::new((false, Vec::new())))
+}
+
+/// 主线程每次改完设置都刷一次，让钩子线程能看到最新的黑名单。
+pub fn refresh_block_rules() {
+    let (enabled, apps) = read(|settings| (settings.block.enabled, settings.block.apps.clone()));
+    if let Ok(mut slot) = block_rules().write() {
+        *slot = (enabled, apps);
+    }
+}
+
 pub fn foreground_blocked() -> bool {
-    let (enabled, apps) = read(|settings| {
-        (settings.block.enabled, settings.block.apps.clone())
-    });
+    let (enabled, apps) = block_rules()
+        .read()
+        .map(|slot| slot.clone())
+        .unwrap_or_else(|_| (false, Vec::new()));
     if !enabled || apps.is_empty() {
         return false;
     }
@@ -5543,6 +5564,7 @@ pub fn install(cx: &mut App) {
     }
     crate::i18n::set_english(loaded.language == Language::English);
     CURRENT.with(|slot| *slot.borrow_mut() = loaded.clone());
+    refresh_block_rules();
     apply_palette_of_current();
     bump_revision();
     let store = cx.new(|_| SettingsStore { value: loaded });
@@ -5692,6 +5714,7 @@ pub fn update<R>(cx: &mut App, f: impl FnOnce(&mut MenuSettings) -> R) -> R {
     }
     crate::i18n::set_english(snapshot.language == Language::English);
     CURRENT.with(|slot| *slot.borrow_mut() = snapshot.clone());
+    refresh_block_rules();
     apply_palette_of_current();
     bump_revision();
     save(&snapshot);
@@ -5763,6 +5786,7 @@ pub fn reload(cx: &mut App) -> bool {
     loaded.migrate();
     crate::i18n::set_english(loaded.language == Language::English);
     CURRENT.with(|slot| *slot.borrow_mut() = loaded.clone());
+    refresh_block_rules();
     apply_palette_of_current();
     bump_revision();
     if let Some(store) = store(cx) {

@@ -978,6 +978,17 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
         // 2) TOPMOST   → 候选窗也是置顶层，被菜单压住
         // 所以这里做三件事：解除 NOACTIVATE、走 GPUI 的窗口激活、进「搜索输入模式」
         // （模式生效时菜单整体退到普通层，见 popup::apply_search_ime_layers）。
+        // 右键小窗开着（冻结状态）时，点主菜单的任何位置都该只把那个小窗收掉。
+        // 以前只靠右键小窗自己的监视线程，多列时它判不出「点在主菜单里」，
+        // 于是点了空白处小窗还赖着。这里在菜单自己的窗口上兜一层。
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_this, _event: &MouseDownEvent, _window, cx| {
+                if crate::popup::is_frozen() {
+                    crate::quick_menu::close(cx);
+                }
+            }),
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_this, _event: &MouseDownEvent, window, cx| {
@@ -994,6 +1005,8 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                 if let (Some(hwnd), Some(rect)) = (hwnd, rect) {
                     crate::win32::move_window_to(hwnd, rect);
                 }
+                // 再按版式重排一遍（多列时每列的位置都要重算，单钉矩形不够）
+                crate::popup::reassert_positions(cx);
                 window.focus(&focus, cx);
                 cx.defer(|cx| crate::popup::schedule_reassert(cx));
                 cx.notify();
