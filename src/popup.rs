@@ -817,14 +817,18 @@ fn open_with(cx: &mut App, source: Source) {
     // 行距差异算出不一样的高度 → 底部被切。这都是一次性的，等几十毫秒就正常。
     // 以前只有「这一轮动过尺寸」才延后对账，宽度算错（尺寸没变）那种情况就漏了，
     // 表现正是用户说的「偶尔菜单显示不完整」。
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(Duration::from_millis(60))
-            .await;
-        // 不要 steal_focus：这次只是补尺寸，别去动前台
-        let _ = cx.update(|app| sync_with(app, false));
-    })
-    .detach();
+    // 对两三遍：字体度量 / 输入法窗口的出现都会把中键那一拍的行高推后一点，
+    // 只补 60ms 那一遍，偶尔还是会留下「最后一行被切掉」。
+    for delay in [60u64, 160] {
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay))
+                .await;
+            // 不要 steal_focus：这次只是补尺寸，别去动前台
+            let _ = cx.update(|app| sync_with(app, false));
+        })
+        .detach();
+    }
     // 6) 搜索框：每次打开都清空，并把焦点直接给它 ——
     //    用户弹菜单就是为了打字，不该还得先点一下输入框（点不到就等于「输入不了」）。
     if layout::search_place().enabled() && !no_focus {
