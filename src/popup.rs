@@ -833,7 +833,7 @@ fn open_with(cx: &mut App, source: Source) {
         if let Some(handle) = cx.global::<MenuHost>().slots.first().map(|slot| slot.handle) {
             let _ = handle.update(cx, |_, window, cx| {
                 let focus = input.read(cx).focus_handle(cx);
-                window.focus(&focus);
+                window.focus(&focus, cx);
             });
         }
     }
@@ -3031,8 +3031,6 @@ fn focus_snapshot(
             host.pinned,
         ))
     })
-    .ok()
-    .flatten()
 }
 
 fn spawn_watchdog(cx: &mut App) {
@@ -3125,8 +3123,7 @@ fn spawn_watchdog(cx: &mut App) {
                             .filter(|slot| slot.on_screen)
                             .filter_map(|slot| slot.hwnd)
                             .collect::<Vec<isize>>()
-                    })
-                    .unwrap_or_default();
+                    });
                 slots.into_iter().any(crate::win32::cursor_over_hwnd)
             } else {
                 false

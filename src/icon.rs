@@ -341,8 +341,9 @@ pub fn import_badge(source: &str) -> Option<String> {
 }
 
 /// 画一个图标位。`size` 是方框边长，`color` 给纯文字和 svg 用。
-pub fn render(text: &SharedString, size: f32, color: impl Into<Hsla>) -> AnyElement {
-    let color = color.into();
+pub fn render(text: &SharedString, size: f32, color: gpui::Rgba) -> AnyElement {
+    // gpui-ce 去掉了 `From<Rgba> for Hsla`，统一在这里转一次
+    let color: Hsla = gpui::rgb_to_hsla(color);
     let raw = text.to_string();
     // 相对路径（`Icon/badges/..`）按 exe 目录解析后才能读盘 / 交给 svg 渲染器
     let raw = if is_image(&raw) { resolve(&raw) } else { raw };

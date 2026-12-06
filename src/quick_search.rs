@@ -146,9 +146,7 @@ pub fn open(cx: &mut App) {
                         .flatten()
                         .unwrap_or(0);
                     Some(hwnd)
-                })
-                .ok()
-                .flatten();
+                });
             let Some(hwnd) = state else {
                 return;
             };
@@ -371,7 +369,7 @@ impl QuickSearch {
             cx.notify();
         });
         let focus = input.read(cx).focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let mut this = Self {
             input,
             mode,
@@ -395,7 +393,7 @@ impl QuickSearch {
 
     fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.input.read(cx).focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -1289,7 +1287,7 @@ impl Render for QuickSearch {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |_this, _: &gpui::MouseDownEvent, window, cx| {
-                            window.focus(&focus);
+                            window.focus(&focus, cx);
                             cx.notify();
                         }),
                     )

@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 # GPUI 由 Zed Industries 维护，0.2.x 系列已经发布到 crates.io
 gpui = { path = "D:/v/gpui-ce/crates/gpui", package = "gpui-ce" }
+gpui_platform = { path = "D:/v/gpui-ce/crates/gpui_platform", package = "gpui_ce_platform" }
 # 用于把后台线程的快捷键事件送进 GPUI 的 async 世界
 async-channel = "2"
 # 设置界面里的输入框：按「字形簇」移动光标（和 gpui 自带示例一致）
@@ -35,8 +36,14 @@ raw-window-handle = "0.6"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Com",
+    # 插件桥接要 DISPPARAMS + GetActiveObject + VARIANT（windows 0.61 里它们
+    # 分别挂在 Ole / Variant 两个 feature 门控下）
+    "Win32_System_Ole",
+    "Win32_System_Variant",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    # IMMDevice::Activate 的 impl 挂在 StructuredStorage + Variant 两个 feature 下
+    "Win32_System_Com_StructuredStorage",
     "Win32_Devices_Display",
     "Win32_Graphics_Gdi",
 ] }

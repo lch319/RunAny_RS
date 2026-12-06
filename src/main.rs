@@ -195,7 +195,7 @@ fn main() {
 
     boot_mark("进程入口");
 
-    Application::new().with_assets(Assets).run(|cx: &mut App| {
+    gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
         boot_mark("app 起来了");
         // 主窗口要显示的「最近执行」
         let state = cx.new(|_| host::AppState::default());
@@ -332,7 +332,7 @@ fn main() {
         // 但 Alt+F4、任务栏右键「关闭窗口」走系统 WM_CLOSE，gpui 的 Windows 后端
         // 没有「即将关闭」的钩子，只能在窗口真的没了之后检查一遍：
         // 哪个窗口不在了、而配置还停在没应用的状态，就退回打开时的快照。
-        let sub = cx.on_window_closed(|cx| {
+        let sub = cx.on_window_closed(|cx, _id| {
             if !settings_ui::window_alive(cx) {
                 settings_ui::revert_if_dirty(cx);
             }

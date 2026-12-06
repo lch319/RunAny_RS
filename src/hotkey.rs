@@ -467,7 +467,7 @@ pub fn install(cx: &mut App) {
                     Target::Item(_) | Target::Submenu(_) | Target::Magic
                 );
                 if close_first {
-                    let was_open = cx.update(|app| crate::popup::is_open(app)).unwrap_or(false);
+                    let was_open = cx.update(|app| crate::popup::is_open(app));
                     if was_open {
                         let _ = cx.update(|app| crate::popup::close_all(app));
                         cx.background_executor().timer(FOCUS_BACK).await;

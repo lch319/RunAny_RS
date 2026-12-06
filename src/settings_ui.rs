@@ -1510,7 +1510,7 @@ impl SettingsView {
                 cx.notify();
             }
         });
-        window.focus(&input.read(cx).focus_handle(cx));
+        window.focus(&input.read(cx).focus_handle(cx), cx);
         self.color_picker = Some(ColorPicker {
             dark,
             field,
@@ -2780,7 +2780,7 @@ impl SettingsView {
     /// 左侧导航那条细滚动条（只做指示，滚轮已经能滚，所以不做拖拽）。
     fn nav_bar(&self, _cx: &mut Context<Self>) -> AnyElement {
         let viewport = f32::from(self.nav_scroll.bounds().size.height);
-        let max = f32::from(self.nav_scroll.max_offset().height);
+        let max = f32::from(self.nav_scroll.max_offset().y);
         if max <= 1.0 || viewport <= 1.0 {
             return div().into_any_element();
         }
@@ -2815,7 +2815,7 @@ impl SettingsView {
     /// 2. 得自己挂鼠标事件，不然拖不动 —— 点轨道 = 跳到那里，按住滑块 = 跟着走。
     fn scrollbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let viewport = f32::from(self.scroll.bounds().size.height);
-        let max = f32::from(self.scroll.max_offset().height);
+        let max = f32::from(self.scroll.max_offset().y);
         if max <= 1.0 || viewport <= 1.0 {
             return div().into_any_element();
         }
@@ -2971,7 +2971,7 @@ impl SettingsView {
             return;
         };
         let viewport = f32::from(self.scroll.bounds().size.height);
-        let max = f32::from(self.scroll.max_offset().height);
+        let max = f32::from(self.scroll.max_offset().y);
         if max <= 1.0 || viewport <= 1.0 {
             return;
         }

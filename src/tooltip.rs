@@ -446,10 +446,11 @@ fn measure(
                 font,
                 color: gpui::black(),
                 background_color: None,
+            letter_spacing: None,
                 underline: None,
                 strikethrough: None,
             };
-            let shaped = text_system.shape_text(
+            let shaped = text_system.shape_text::<gpui::SharedString>(
                 line.text.clone().into(),
                 size,
                 &[run],

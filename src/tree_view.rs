@@ -2072,7 +2072,7 @@ impl TreeView {
                     // 单击还是只选一下 —— 拖动排序、框选都靠它。
                     if event.click_count() >= 2 {
                         this.select_only(&id);
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         crate::item_editor::open(&id, cx);
                         cx.notify();
                         return;
@@ -2089,7 +2089,7 @@ impl TreeView {
                     move |this, event: &MouseDownEvent, window, cx| {
                         // 点行就把键盘焦点收到列表上：不这么做，单选之后按 Ctrl+C
                         // 没有任何元素接得住这个键，看起来就是「复制没反应」
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         // 按住行体就能拖动排序（超过 DRAG_SLOP 才算拖动，否则还是「点一下」）。
                         // 曾经把拖动挪到左边一根把手上，好给「框选」腾地方 —— 结果整个
                         // 列表都不能拖了，用户直接报「菜单项不能拖动排序」。框选已经撤掉，

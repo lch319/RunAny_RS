@@ -346,7 +346,7 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         let index = self.index_for_mouse(event.position);
         if event.modifiers.shift {
@@ -390,7 +390,7 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let index = self.index_for_mouse(event.position);
         if !self.selected_range.contains(&index) {
             self.move_to(index, cx);
@@ -891,8 +891,9 @@ impl Element for AreaElement {
         let run = TextRun {
             len: content.len(),
             font: base,
-            color: theme::text_primary().into(),
+            color: gpui::rgb_to_hsla(theme::text_primary()),
             background_color: None,
+            letter_spacing: None,
             underline: None,
             strikethrough: None,
         };
@@ -905,7 +906,7 @@ impl Element for AreaElement {
                 TextRun {
                     len: marked.end - marked.start,
                     underline: Some(UnderlineStyle {
-                        color: Some(theme::accent().into()),
+                        color: Some(gpui::rgb_to_hsla(theme::accent())),
                         thickness: px(1.0),
                         wavy: false,
                     }),
@@ -935,8 +936,9 @@ impl Element for AreaElement {
             let run = TextRun {
                 len: placeholder.len(),
                 font: gpui::font(theme::font_family()),
-                color: theme::ui_text_tertiary().into(),
+                color: gpui::rgb_to_hsla(theme::ui_text_tertiary()),
                 background_color: None,
+            letter_spacing: None,
                 underline: None,
                 strikethrough: None,
             };
@@ -1044,7 +1046,7 @@ impl Element for AreaElement {
         let line_h = px(self.input.read(cx).line_height);
         if let Some(placeholder) = prepaint.placeholder.take() {
             placeholder
-                .paint(bounds.origin, line_h, window, cx)
+                .paint(bounds.origin, line_h, gpui::TextAlign::Left, None, window, cx)
                 .ok();
         }
 

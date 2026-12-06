@@ -329,7 +329,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let index = self.index_for_mouse_position(event.position);
         if !self.selected_range.contains(&index) {
             self.move_to(index, cx);
@@ -376,7 +376,7 @@ impl TextInput {
     ) {
         // 点一下就聚焦：外层容器有时候也会在 mouse_down 里抢焦点（菜单项页那张
         // 大卡片以前就是这样），自己先拿一次能保证输入框始终能打字。
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), cx);
@@ -747,7 +747,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), theme::ui_text_tertiary().into())
+            (input.placeholder.clone(), gpui::rgb_to_hsla(theme::ui_text_tertiary()))
         } else {
             (content, style.color)
         };
@@ -757,6 +757,7 @@ impl Element for TextElement {
             font: style.font(),
             color: text_color,
             background_color: None,
+            letter_spacing: None,
             underline: None,
             strikethrough: None,
         };
@@ -893,6 +894,8 @@ impl Element for TextElement {
         line.paint(
             bounds.origin - point(px(scroll), px(0.)),
             window.line_height(),
+            gpui::TextAlign::Left,
+            None,
             window,
             cx,
         )
@@ -976,7 +979,7 @@ impl Render for TextInput {
                         event.position,
                         cx,
                     );
-                    this.focus_handle.focus(window);
+                    this.focus_handle.focus(window, cx);
                 }),
             )
             // 长文本（比如图标的绝对路径）必须裁在框里，不然字形会画到框外面，

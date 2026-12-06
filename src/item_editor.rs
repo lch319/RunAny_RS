@@ -3417,7 +3417,7 @@ impl ItemEditor {
             ColumnBar::Picker => &self.picker_scroll,
         };
         let viewport = f32::from(handle.bounds().size.height);
-        let max = f32::from(handle.max_offset().height);
+        let max = f32::from(handle.max_offset().y);
         if std::env::var_os("GPUI_MENU_DEBUG_SCROLL").is_some() {
             eprintln!(
                 "[scroll] {which:?} origin={:?} size={:?} max={max} offset={:?}",
