@@ -881,7 +881,10 @@ fn capture_trying_at(attempts: usize, forced_target: isize) -> Option<Rc<Selecti
         clear();
         return None;
     }
-    if win32::window_process_id(foreground) == std::process::id() {
+    // **指定了目标窗口时不要被这段覆盖**：从悬浮按钮点开菜单时，前台
+    // 往往就是我们自己的浮按钮（我们刚点了它），这里一覆盖就把复制键
+    // 发回自己家，永远抓不到（用户实测「菜单第一项都没有」）。
+    if forced_target == 0 && win32::window_process_id(foreground) == std::process::id() {
         // 前台是我们自己的窗口（设置页 / 编辑窗口）。
         //
         // 以前的处理是「不抓」，理由是不想把设置窗口顶到后面去 —— 但那也意味着
