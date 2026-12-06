@@ -982,9 +982,13 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                     if crate::settings::read(|settings| settings.menu_no_focus) {
                         crate::win32::set_no_activate(hwnd, false);
                     }
-                    // 注意**不要**把菜单从置顶层降下来：降下来它会掉到别的窗口
-                    // 后面（看着像「菜单不见了」），输入法候选的问题另想办法。
                     crate::win32::set_foreground(hwnd);
+                    // 输入法候选窗是**置顶层**的独立窗口，我们的菜单如果也在置顶层，
+                    // 谁先出现谁在上面 —— 候选就被菜单压住了。
+                    // 这里把菜单退回「普通层的最上面」（前台窗口本来就该在最上），
+                    // 候选窗在置顶层，自然盖得住。
+                    let _ = crate::win32::set_topmost(hwnd, "off");
+                    crate::win32::bring_to_front(hwnd);
                 }
                 window.focus(&focus);
                 cx.notify();
