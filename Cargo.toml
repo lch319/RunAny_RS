@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 # GPUI 由 Zed Industries 维护，0.2.x 系列已经发布到 crates.io
-gpui = "0.2"
+gpui = { path = "D:/v/gpui-ce/crates/gpui", package = "gpui-ce" }
 # 用于把后台线程的快捷键事件送进 GPUI 的 async 世界
 async-channel = "2"
 # 设置界面里的输入框：按「字形簇」移动光标（和 gpui 自带示例一致）

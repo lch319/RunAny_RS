@@ -382,14 +382,10 @@ pub fn apply_search_ime_layers(cx: &mut App) {
         .filter_map(|slot| slot.hwnd)
         .collect();
     for hwnd in slots {
-        if on {
-            let _ = crate::win32::set_topmost(hwnd, "off");
-            crate::win32::bring_to_front(hwnd);
-        } else {
-            let _ = crate::win32::set_topmost(hwnd, "on");
-        }
+        // 菜单保持置顶（取消置顶会被别的置顶窗口覆盖），
+        // 只把候选窗抬到置顶层最前。
+        let _ = crate::win32::set_topmost(hwnd, "on");
     }
-    // 候选窗本身也是置顶层：顺手抬到最前，双保险
     if on {
         crate::win32::raise_ime_windows();
     }
@@ -2217,12 +2213,10 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         for slot in slots.iter().filter(|slot| slot.on_screen) {
             if let Some(hwnd) = slot.hwnd {
                 let t_one = std::time::Instant::now();
-                // 搜索框输入中：抬到普通层最上面就行（置顶层留给输入法候选窗）
-                if search_ime_active() {
-                    win32::raise_window_soft(hwnd);
-                } else {
-                    win32::raise_window(hwnd);
-                }
+                // **始终置顶**：降到普通层会被别的置顶窗口直接盖掉（用户实测
+                // 「菜单直接消失」）。输入法候选窗靠 `raise_ime_windows()` 压上来，
+                // 不靠我们让位。
+                win32::raise_window(hwnd);
                 if timing_enabled() {
                     println!("[timing]     raise 一列 {}ms", t_one.elapsed().as_millis());
                 }
@@ -2818,16 +2812,13 @@ fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
                     handle_key("escape", cx);
                 }
             }
-            // 其它键（可打印字符等）：直接写进搜索框。
+            // 其它键：**什么都不做**，交给 TextInput / 输入法走正常路径。
             //
-            // 正常路径是 WM_CHAR → input_handler → TextInput，但菜单窗口是 PopUp、
-            // 又经常在抢前台，那条路径偶尔到不了。这里在拦截器里兜底，
-            // 只要能识别出「打出来的那个字符」就喂给搜索框，保证一定能输入。
-            _ => {
-                if let Some(ch) = typed_char(key) {
-                    input.update(cx, |input, cx| input.insert_text(&ch.to_string(), cx));
-                }
-            }
+            // 这里以前是「自己把字符塞进输入框」兜底。副作用：输入法组字被取消
+            // （比如选了别的候选、按 Esc 取消）时，我们塞进去的英文字母没有人
+            // 负责回退，就留在框里了（用户报的「英文不回退」）。
+            // gpui-ce 自己会把 WM_CHAR / 组字消息喂给输入框，兜底不再需要。
+            _ => {}
         }
         return;
     }
