@@ -883,11 +883,14 @@ fn on_mouse(raw: RawMouse) -> bool {
     // 这颗键要是某条「鼠标键 + 别的键」组合的第一颗，就先记上：
     // 等会儿真触发了，抬起时要吞掉，别让目标程序弹它的右键菜单
     let combo_key = |binding: &Binding| matches!(binding.combo.key, Key::Mouse(p) if p == part);
-    if table
+    let armed_for_combo = table
         .iter()
-        .any(|binding| combo_key(binding) && binding.combo.second.is_some())
-    {
+        .any(|binding| combo_key(binding) && binding.combo.second.is_some());
+    if armed_for_combo {
         crate::win32::arm_mouse_combo(mouse_bit(part));
+        // 按下就吞：目标程序收不到 down，抬起时我们再看情况补发一次点击。
+        // 这样「右键一直按住」的状态不会出现。
+        return true;
     }
     for binding in table.iter() {
         if !binding.combo.fits(Key::Mouse(part), &physical, binding.sided) {

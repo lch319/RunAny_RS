@@ -861,7 +861,7 @@ fn open_with(cx: &mut App, source: Source) {
 }
 
 /// 按 `Slot` 里记着的目标位置再搬一遍（见 `open_with` 结尾的说明）。
-fn reassert_positions(cx: &mut App) {
+pub fn reassert_positions(cx: &mut App) {
     let Some(scale) = cx
         .try_global::<MenuHost>()
         .and_then(|host| host.live.as_ref().map(|live| live.scale))

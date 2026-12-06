@@ -2440,8 +2440,17 @@ mod imp {
                             .fetch_and(!up_bit, std::sync::atomic::Ordering::Relaxed)
                             & up_bit
                             != 0;
-                        MOUSE_ARMED.fetch_and(!up_bit, std::sync::atomic::Ordering::Relaxed);
-                        if used {
+                        let armed = MOUSE_ARMED
+                            .fetch_and(!up_bit, std::sync::atomic::Ordering::Relaxed)
+                            & up_bit
+                            != 0;
+                        // 按下时被我们吞了（因为它在等 `右键+X` 这种组合）：
+                        // - 组合用掉了 → up 也吞，目标程序一次都收不到（不会「按着不放」）
+                        // - 组合没用上 → 把这次点击**补发**回去，单按右键照旧弹它自己的菜单
+                        if armed && !used {
+                            replay_mouse_click(up_bit);
+                        }
+                        if used || armed {
                             return 1;
                         }
                     }
@@ -3743,6 +3752,48 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     /// 「这次按下已经被组合用掉了」——抬起时要吞掉，别让目标程序收到右键
     /// （否则 `RButton+A` 触发之后，松开右键会弹它自己的右键菜单）
     static MOUSE_USED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+    /// 补发一次鼠标点击（我们自己注入的，钩子会放行）。
+    ///
+    /// 用在「按下被组合吞掉了、但组合没触发」的情况：用户在别的程序里
+    /// 单按右键，本来该弹它的菜单，我们吞了 down 就得把这次点击补回去。
+    pub fn replay_mouse_click(bit: u8) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+            MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
+            MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+        };
+        let (down, up, data) = match bit {
+            1 => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0u32),
+            2 => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+            4 => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+            8 => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 1),
+            _ => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2),
+        };
+        let mut events: Vec<INPUT> = Vec::new();
+        for flags in [down, up] {
+            events.push(INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: 0,
+                        dy: 0,
+                        mouseData: data,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: INJECT_MAGIC,
+                    },
+                },
+            });
+        }
+        unsafe {
+            SendInput(
+                events.len() as u32,
+                events.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+    }
 
     /// 标「这颗鼠标键可能要用在 RButton+X 这类组合里」。
     pub fn arm_mouse_combo(bit: u8) {

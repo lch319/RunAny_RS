@@ -987,10 +987,14 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
                     }
                     crate::win32::set_foreground(hwnd);
                 }
-                // 进入「搜索框输入」模式：下次 sync/place 时菜单会退到普通层，
-                // 让输入法候选窗（置顶层）盖上来；焦点走了或菜单关掉就恢复。
+                // 进入「搜索框输入」模式：菜单退到普通层，让输入法候选窗
+                // （置顶层）盖上来；点了菜单项或菜单关掉就恢复。
                 crate::popup::set_search_ime_mode(true);
+                // 照「极简搜索框」那套来：走 GPUI 自己的窗口激活（IME 才会挂上来），
+                // 激活完立刻把几何再钉一次（激活会让系统挪窗口，不补就跑到别处）。
+                window.activate_window();
                 window.focus(&focus);
+                cx.defer(|cx| crate::popup::reassert_positions(cx));
                 cx.notify();
             }),
         )
