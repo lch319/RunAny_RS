@@ -4597,6 +4597,15 @@ pub fn submenu_entries(id: &str) -> Vec<MenuEntry> {
     if entries.is_empty() {
         return entries;
     }
+    // 「只弹这一支」也要有第一项「复制选中内容」：加上它之后
+    // `{selection}` 才有出处，用户才能一眼看到「这次抓到的是什么」
+    // （直接用子菜单的触发键执行时，这条以前是缺的）。
+    if let Some(entry) = crate::selection::menu_entry() {
+        entries.insert(0, entry);
+        if read(|settings| settings.show_separators) && entries.len() > 1 {
+            entries.insert(1, MenuEntry::Separator);
+        }
+    }
     // 快捷键直接呼出的子菜单里要不要也带「最近运行」（设置里可关）
     if read(|settings| settings.recent.in_submenu) {
         append_recent(&mut entries);

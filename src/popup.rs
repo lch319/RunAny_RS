@@ -204,7 +204,14 @@ pub fn set_pinned(pinned: bool, cx: &mut App) {
         host.pinned = pinned;
     });
     if pinned {
-        // 刚打开时可能已经因为失焦被收掉了，这里不主动开菜单，只保证下一次不看焦点
+        // 置顶之后菜单会长期挂在桌面上，**选中内容随时可能变**：
+        // 1) 把这次打开时抓到的那份作废（否则点菜单项会用到过期内容）
+        // 2) 换成不筛的完整菜单，顺带把第一项「复制选中内容」去掉
+        //    （它代表的是「打开那一刻」的内容，置顶后就没意义了）
+        // 3) 请求重抓：真正执行菜单项时现场抓一次
+        crate::selection::clear();
+        crate::selection::request_recapture();
+        cx.defer(apply_show_all);
         return;
     }
     // 关掉「保持」后**不要**在这里判死。
@@ -1062,6 +1069,11 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         state.hits += 1;
         cx.notify();
     });
+    // 置顶的菜单放了一会儿、用户可能中途重选过内容：这次按现场抓
+    // （未置顶的菜单用打开那一刻抓到的，光标正压在菜单上，重抓只会抓空）
+    if is_pinned(cx) {
+        crate::selection::request_recapture();
+    }
     // 置顶 + 「点了也不收」：连续点几项时菜单不该每点一次就消失
     let stay_open = is_pinned(cx) && crate::settings::read(|settings| settings.pin_stays_open);
     if !stay_open {
@@ -1133,6 +1145,9 @@ pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
     });
     crate::settings::record_recent(cx, &id);
     let append = crate::settings::appends_selection(&id);
+    // 没经过菜单（触发键 / 悬浮按钮 / 搜索框直达）：没有「打开那一刻」的内容，
+    // 必须现场抓一次
+    crate::selection::request_recapture();
     run_actions(actions, append, None, false, cx);
 }
 
@@ -1152,6 +1167,8 @@ fn ctx_changes_menu(command: &str) -> bool {
 pub fn run_ctx_command(command: &str, id: &str, cx: &mut App) {
     // 先把右键小窗收掉（如果开着），再按普通路径执行
     crate::quick_menu::close(cx);
+    // 这是「绕过菜单直达」的一种，选中内容按现场抓
+    crate::selection::request_recapture();
     run_context_action(&format!("{command}:{id}"), cx);
 }
 

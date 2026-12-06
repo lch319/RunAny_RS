@@ -711,6 +711,25 @@ pub fn capture() -> Option<Rc<Selection>> {
 /// 给「用快捷键直接执行菜单项」这类场景用：那里要的只是命令后面那个路径，
 /// 抓不到顶多少一个参数；而重试意味着往目标程序里连发 3 次 `Ctrl+C`
 /// ——在终端里那就是三次中断，用户看到的「按一下发了三次 Ctrl+C」就是这么来的。
+thread_local! {
+    /// 「下一次要重新抓」的请求：置顶菜单 / 直接跑菜单项时置位。
+    ///
+    /// 普通菜单（未置顶）点菜单项**不**该重抓：那一刻光标在菜单上，
+    /// 重抓只会把好好的内容换成空。只有「菜单置顶放了一会儿」或
+    /// 「根本没经过菜单（触发键 / 悬浮按钮）」才需要现场抓。
+    static RECAPTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 请求下一次用到 `{selection}` 时重新抓一次。
+pub fn request_recapture() {
+    RECAPTURE.with(|flag| flag.set(true));
+}
+
+/// 取走请求（取一次就清掉，后续占位符复用这次的结果）。
+pub fn take_recapture() -> bool {
+    RECAPTURE.with(|flag| flag.replace(false))
+}
+
 pub fn capture_quick() -> Option<Rc<Selection>> {
     capture_trying(1)
 }

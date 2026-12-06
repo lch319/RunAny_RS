@@ -162,7 +162,11 @@ pub fn value(name: &str) -> Option<String> {
             //
             // 另外：用户开了「执行前重新抓取」时，**无条件**重抓一次 ——
             // 置顶菜单放了一整天，期间又选了别的东西，他要的是后来选的那个。
-            let current = if crate::settings::read(|settings| settings.recapture_before_run) {
+            // 什么时候重抓，见 `selection::request_recapture` 的注释：
+            // 未置顶的菜单点项 → 用打开时抓到的；置顶菜单 / 直接执行 → 现场抓。
+            let force = crate::settings::read(|settings| settings.recapture_before_run)
+                || selection::take_recapture();
+            let current = if force {
                 selection::capture_quick()
             } else {
                 selection::current()
