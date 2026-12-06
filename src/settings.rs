@@ -1576,6 +1576,9 @@ pub struct MenuSettings {
     /// 新悬浮按钮的初始边长（逻辑像素，正方形）
     #[serde(default = "default_floating_size")]
     pub floating_size: f32,
+    /// 软件启动时是否把上次没关的悬浮按钮一起摆出来
+    #[serde(default = "default_true")]
+    pub floating_restore: bool,
     /// 悬浮按钮「算点击」的最大位移（像素）：不超过它 = 执行，超过 = 只拖动
     #[serde(default = "default_floating_slop")]
     pub floating_click_slop: f32,
@@ -2389,6 +2392,7 @@ impl MenuSettings {
             profile_hotkeys: std::collections::BTreeMap::new(),
             floating: Vec::new(),
             floating_size: default_floating_size(),
+            floating_restore: true,
             floating_click_slop: default_floating_slop(),
             ctx_shortcuts: CtxShortcuts::default(),
             plugin_kill_registered: true,

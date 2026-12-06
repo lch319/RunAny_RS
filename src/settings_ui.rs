@@ -5889,6 +5889,18 @@ impl SettingsView {
                         |settings, value| settings.floating_size = value,
                         cx,
                     ),
+                    toggle_row(
+                        "跟随软件启动",
+                        "关掉：软件重启后不摆出上次没关的悬浮按钮（记录还在，手动悬浮仍是原位）",
+                        settings.floating_restore,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.floating_restore = !settings.floating_restore
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
                     self.slider(
                         "float-slop",
                         "点击判定",
@@ -5908,6 +5920,7 @@ impl SettingsView {
                 vec![
                     self.ctx_shortcut_row(
                         "ctx-ctrl",
+                        "ctrl",
                         "按住 Ctrl",
                         settings.ctx_shortcuts.ctrl.clone(),
                         |settings, command| settings.ctx_shortcuts.ctrl = command,
@@ -5915,6 +5928,7 @@ impl SettingsView {
                     ),
                     self.ctx_shortcut_row(
                         "ctx-shift",
+                        "shift",
                         "按住 Shift",
                         settings.ctx_shortcuts.shift.clone(),
                         |settings, command| settings.ctx_shortcuts.shift = command,
@@ -5922,6 +5936,7 @@ impl SettingsView {
                     ),
                     self.ctx_shortcut_row(
                         "ctx-alt",
+                        "alt",
                         "按住 Alt",
                         settings.ctx_shortcuts.alt.clone(),
                         |settings, command| settings.ctx_shortcuts.alt = command,
@@ -5929,6 +5944,7 @@ impl SettingsView {
                     ),
                     self.ctx_shortcut_row(
                         "ctx-middle",
+                        "middle",
                         "鼠标中键单击",
                         settings.ctx_shortcuts.middle.clone(),
                         |settings, command| settings.ctx_shortcuts.middle = command,
@@ -5946,14 +5962,19 @@ impl SettingsView {
     }
 
     /// 「按住 X 点菜单项 → 执行右键菜单里的哪一条」。
+    ///
+    /// 用下拉（点开一个小菜单）而不是把 7 个选项摊在一行：条目一多，
+    /// 一行根本放不下，也看不清当前选的是哪个。
     fn ctx_shortcut_row(
         &mut self,
         id: &'static str,
+        slot: &'static str,
         title: &'static str,
         current: String,
         apply: impl Fn(&mut crate::settings::MenuSettings, String) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let _ = apply;
         const OPTIONS: [(&str, &str); 7] = [
             ("", "不启用"),
             ("float", "悬浮为按钮"),
@@ -5963,35 +5984,56 @@ impl SettingsView {
             ("paste", "粘贴到下面"),
             ("fav", "加入收藏"),
         ];
-        let index = OPTIONS
+        let label = OPTIONS
             .iter()
-            .position(|(command, _)| *command == current)
-            .unwrap_or(0) as u32;
-        let options: Vec<(u32, &'static str)> = OPTIONS
-            .iter()
-            .enumerate()
-            .map(|(i, (_, label))| (i as u32, *label))
-            .collect();
-        let apply = std::rc::Rc::new(apply);
-        row_with_control(
-            title,
-            "",
-            segmented(
-                id,
-                &options,
-                index,
-                cx.listener(move |_this, value: &u32, window, cx| {
-                    let command = OPTIONS
-                        .get(*value as usize)
-                        .map(|(command, _)| command.to_string())
-                        .unwrap_or_default();
-                    let apply = apply.clone();
-                    settings::update(cx, |settings| apply(settings, command));
-                    window.refresh();
-                    cx.notify();
-                }),
-            ),
-        )
+            .find(|(command, _)| *command == current)
+            .map(|(_, label)| crate::i18n::t(label).to_string())
+            .unwrap_or_else(|| crate::i18n::t("不启用").to_string());
+        let control = div()
+            .id(SharedString::from(format!("pick-{id}")))
+            .h(px(26.))
+            .min_w(px(118.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .bg(theme::surface_elevated())
+            .border_1()
+            .border_color(theme::border_strong())
+            .cursor_pointer()
+            .hover(|style| style.border_color(theme::accent()))
+            .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                let entries: Vec<crate::menu::MenuEntry> = OPTIONS
+                    .iter()
+                    .map(|(command, label)| {
+                        crate::menu::item(
+                            format!("__pick:{slot}:{command}"),
+                            crate::i18n::t(label).to_string(),
+                        )
+                    })
+                    .collect();
+                crate::quick_menu::open(entries, cx);
+                window.refresh();
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(theme::text_primary())
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(9.))
+                    .text_color(theme::ui_text_tertiary())
+                    .child("▾"),
+            );
+        row_with_control(title, "", control.into_any_element())
     }
 
     // -----------------------------------------------------------------------

@@ -27,6 +27,36 @@ thread_local! {
     static OPEN: std::cell::RefCell<Vec<Open>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// 跨线程的句柄表（看门狗线程读它，定期把按钮抬回置顶层）。
+static HWNDS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+static WATCHDOG: std::sync::Once = std::sync::Once::new();
+
+fn sync_hwnds() {
+    let list: Vec<isize> = OPEN.with(|slot| slot.borrow().iter().map(|o| o.hwnd).collect());
+    if let Ok(mut slot) = HWNDS.lock() {
+        *slot = list;
+    }
+}
+
+/// 每隔 1 秒把悬浮按钮重新抬到置顶层最前。
+///
+/// 别的程序也有置顶窗口时（播放器、悬浮工具、某些输入法），它们的置顶窗
+/// 后出现就会盖住我们的按钮 —— 菜单是靠「每次 sync 都抬一次」解决的，
+/// 悬浮按钮没有 sync，所以给它一个常驻的小看门狗。全是 Win32 调用，不碰 App。
+fn start_watchdog() {
+    WATCHDOG.call_once(|| {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let list = HWNDS.lock().map(|slot| slot.clone()).unwrap_or_default();
+            for hwnd in list {
+                if hwnd != 0 && crate::win32::window_alive(hwnd) {
+                    let _ = crate::win32::set_topmost(hwnd, "on");
+                }
+            }
+        });
+    });
+}
+
 struct Open {
     id: String,
     hwnd: isize,
@@ -150,13 +180,25 @@ impl Render for FloatingView {
                     let id = this.item_id.clone();
                     // 悬浮的是**子菜单**：点它直接展开那一支（不显示父项、不执行）
                     if is_branch(&id) {
-                        crate::popup::open_submenu(cx, &id);
+                        // 先抓一次选中内容（点按钮时前台还是用户那个程序，
+                        // 抓得到），再让菜单**复用**这份 —— 以前直接开子菜单，
+                        // 菜单里的 {selection} 是空的（用户实测）。
+                        let _ = crate::selection::capture_quick();
+                        crate::popup::open_submenu_keeping_selection(cx, &id);
                         return;
                     }
                     let label = this.label.clone();
                     crate::popup::run_entry(SharedString::from(id), SharedString::from(label), cx);
                 }),
             )
+            // ---- 悬停：弹和主菜单同款的提示卡（备注 / 路径 / 快捷键都在里面）
+            .on_hover(cx.listener(|this, hovered, _window, cx| {
+                if *hovered {
+                    crate::tooltip::schedule(cx, &this.item_id);
+                } else {
+                    crate::tooltip::cancel(cx, &this.item_id);
+                }
+            }))
             // ---- 右键：弹快捷菜单（不是直接关掉）
             .on_mouse_down(
                 MouseButton::Right,
@@ -372,6 +414,8 @@ fn spawn(
             handle: any,
         })
     });
+    sync_hwnds();
+    start_watchdog();
 }
 
 /// 右键小菜单（`__ctx:` 那几条交给 `popup::run_context_action`）。
@@ -440,6 +484,7 @@ fn close_window_only(item_id: &str, cx: &mut App) {
             .handle
             .update(cx, |_view, window, _cx| window.remove_window());
     }
+    sync_hwnds();
 }
 
 /// 收掉（也从设置里删）。
@@ -478,6 +523,10 @@ pub fn run(item_id: &str, cx: &mut App) {
 
 /// 启动时把存着的悬浮按钮都摆出来。
 pub fn restore_all(cx: &mut App) {
+    // 设置里关掉「跟随启动」就不摆（按钮记录保留，下次手动悬浮还是原位）
+    if !settings::read(|settings| settings.floating_restore) {
+        return;
+    }
     let buttons = settings::read(|settings| settings.floating.clone());
     for button in buttons {
         let Some((label, badge)) = lookup(&button.id) else {

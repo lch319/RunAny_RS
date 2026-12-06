@@ -1009,6 +1009,20 @@ fn spawn_key_script(cx: &mut App) {
 /// 「发送按键 / 发送文本」这类动作打的正是那个窗口。
 pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, cx: &mut App) {
     // 右键菜单里那几条不是普通动作：id 前缀认出来交给专门的处理器
+    // 设置页的「下拉选择」：`__pick:<槽位>:<命令>`，选中后直接写进设置
+    if let Some(rest) = id.strip_prefix("__pick:") {
+        let mut parts = rest.splitn(2, ':');
+        let slot = parts.next().unwrap_or("").to_string();
+        let command = parts.next().unwrap_or("").to_string();
+        crate::settings::update(cx, |settings| match slot.as_str() {
+            "ctrl" => settings.ctx_shortcuts.ctrl = command.clone(),
+            "shift" => settings.ctx_shortcuts.shift = command.clone(),
+            "alt" => settings.ctx_shortcuts.alt = command.clone(),
+            "middle" => settings.ctx_shortcuts.middle = command.clone(),
+            _ => {}
+        });
+        return;
+    }
     if let Some(rest) = id.strip_prefix("__ctx:") {
         // 先把这个右键菜单收掉（quick_menu 那扇小窗）。
         //
