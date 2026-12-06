@@ -730,6 +730,31 @@ pub fn take_recapture() -> bool {
     RECAPTURE.with(|flag| flag.replace(false))
 }
 
+/// 「这次执行到底用哪份选中内容」。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RunPolicy {
+    /// 按设置 / 请求决定（默认）
+    Auto,
+    /// **必须**用当前这份，不许重抓（未置顶菜单点菜单项就是它）
+    UseCaptured,
+    /// **必须**现场重抓（置顶菜单 / 直达执行）
+    Fresh,
+}
+
+thread_local! {
+    static POLICY: std::cell::Cell<RunPolicy> = const { std::cell::Cell::new(RunPolicy::Auto) };
+}
+
+/// 设定这次执行的取值方式（`finish()` / `run_entry()` 里调）。
+pub fn set_run_policy(policy: RunPolicy) {
+    POLICY.with(|slot| slot.set(policy));
+}
+
+/// 取走设定（取一次就回 Auto）。
+pub fn take_run_policy() -> RunPolicy {
+    POLICY.with(|slot| slot.replace(RunPolicy::Auto))
+}
+
 pub fn capture_quick() -> Option<Rc<Selection>> {
     capture_trying(1)
 }

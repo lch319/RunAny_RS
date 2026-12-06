@@ -1069,9 +1069,21 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         state.hits += 1;
         cx.notify();
     });
-    // 置顶的菜单放了一会儿、用户可能中途重选过内容：这次按现场抓
-    // （未置顶的菜单用打开那一刻抓到的，光标正压在菜单上，重抓只会抓空）
-    if is_pinned(cx) {
+    // 这次执行用哪份选中内容：
+    // - 置顶菜单：放了一会儿，内容可能已经换了 → 现场抓
+    // - 未置顶菜单且打开时抓到了：**就用那份**，连「执行前重新抓取」都不许覆盖
+    //   （重抓时光标压在菜单上 / 资源管理器的重命名框已经关了，只会抓到别的东西）
+    // - 其它（打开时就没抓到）：现场抓
+    let pinned = is_pinned(cx);
+    let policy = if pinned {
+        crate::selection::RunPolicy::Fresh
+    } else if crate::selection::current().is_some() {
+        crate::selection::RunPolicy::UseCaptured
+    } else {
+        crate::selection::RunPolicy::Fresh
+    };
+    crate::selection::set_run_policy(policy);
+    if pinned {
         crate::selection::request_recapture();
     }
     // 置顶 + 「点了也不收」：连续点几项时菜单不该每点一次就消失
@@ -1147,6 +1159,7 @@ pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
     let append = crate::settings::appends_selection(&id);
     // 没经过菜单（触发键 / 悬浮按钮 / 搜索框直达）：没有「打开那一刻」的内容，
     // 必须现场抓一次
+    crate::selection::set_run_policy(crate::selection::RunPolicy::Fresh);
     crate::selection::request_recapture();
     run_actions(actions, append, None, false, cx);
 }
@@ -1168,6 +1181,7 @@ pub fn run_ctx_command(command: &str, id: &str, cx: &mut App) {
     // 先把右键小窗收掉（如果开着），再按普通路径执行
     crate::quick_menu::close(cx);
     // 这是「绕过菜单直达」的一种，选中内容按现场抓
+    crate::selection::set_run_policy(crate::selection::RunPolicy::Fresh);
     crate::selection::request_recapture();
     run_context_action(&format!("{command}:{id}"), cx);
 }
