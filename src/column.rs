@@ -607,6 +607,17 @@ impl Render for ColumnView {
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
                 this.wheel(event, window, cx);
             }))
+            // 右键小窗开着（冻结状态）时，点主菜单**任何位置**都只收那个小窗：
+            // 空白处、搜索框、顶栏都算。挂在卡片根上（size_full）才盖得住空白，
+            // 以前挂在搜索框上，所以点空白处那个小窗一直赖着。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
+                    if crate::popup::is_frozen() {
+                        crate::quick_menu::close(cx);
+                    }
+                }),
+            )
             // 拖动滚动条时，指针几乎一定已经离开那条 12px 的滑轨了，
             // 所以 move / up 挂在铺满窗口的卡片上（父 hitbox 也在命中链里）。
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
@@ -978,17 +989,6 @@ fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> Any
         // 2) TOPMOST   → 候选窗也是置顶层，被菜单压住
         // 所以这里做三件事：解除 NOACTIVATE、走 GPUI 的窗口激活、进「搜索输入模式」
         // （模式生效时菜单整体退到普通层，见 popup::apply_search_ime_layers）。
-        // 右键小窗开着（冻结状态）时，点主菜单的任何位置都该只把那个小窗收掉。
-        // 以前只靠右键小窗自己的监视线程，多列时它判不出「点在主菜单里」，
-        // 于是点了空白处小窗还赖着。这里在菜单自己的窗口上兜一层。
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|_this, _event: &MouseDownEvent, _window, cx| {
-                if crate::popup::is_frozen() {
-                    crate::quick_menu::close(cx);
-                }
-            }),
-        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_this, _event: &MouseDownEvent, window, cx| {

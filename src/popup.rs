@@ -2673,6 +2673,14 @@ fn create_slot(
                 cx.notify();
             })
             .ok();
+        // 把 GPUI 的「初始摆放」先吃掉。
+        //
+        // gpui 的 `activate()` 内部会 `set_window_placement()`，而那份 placement
+        // 是 `Option`、**第一次激活时 take 掉**就不再有 —— 也就是说用户第一次
+        // 点搜索框调用 `activate_window()` 时，窗口会被摆回创建时的位置
+        // （表现：第一次点搜索框，菜单必跳到右上角，之后都正常）。
+        // 趁它还没显示、还藏着，先激活一次把这份 placement 消耗掉。
+        let _ = handle.update(cx, |_view, window, _cx| window.activate_window());
         win32::set_rounded_corners(hwnd, scale);
         // GPUI 建窗走 `CW_USEDEFAULT`，我们给的 bounds 这时还没落到窗口上 ——
         // 真实窗口是「整块屏幕」那么大（一张 1424×744 的交换链 + 缓冲 ≈ 8 MB）。
