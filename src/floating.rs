@@ -64,11 +64,23 @@ fn start_watchdog() {
             if ms == 0 {
                 continue;
             }
+            // 菜单 / 右键小窗开着时不抬：按钮是置顶层，抬上去会盖住菜单，
+            // 表现就是「右键按钮时按钮一直闪、挡住右键菜单」。
+            if crate::popup::is_open_flag() || crate::quick_menu::is_open() {
+                continue;
+            }
             let list = HWNDS.lock().map(|slot| slot.clone()).unwrap_or_default();
             for hwnd in list {
-                if hwnd != 0 && crate::win32::window_alive(hwnd) {
-                    let _ = crate::win32::set_topmost(hwnd, "on");
+                if hwnd == 0 || !crate::win32::window_alive(hwnd) {
+                    continue;
                 }
+                // 光标正停在按钮上：别动它（`SetWindowPos` 会让 GPUI 重发
+                // hover(false)/hover(true)，悬停提示的等待被反复取消，
+                // 于是「有时候移上去不显示」）
+                if crate::win32::cursor_over_hwnd(hwnd) {
+                    continue;
+                }
+                let _ = crate::win32::set_topmost(hwnd, "on");
             }
         });
     });
@@ -222,10 +234,11 @@ impl Render for FloatingView {
             )
             // ---- 悬停：弹和主菜单同款的提示卡（备注 / 路径 / 快捷键都在里面）
             .on_hover(cx.listener(|this, hovered, _window, cx| {
+                // 只在「进入」时排一次；离开**不**取消 —— 看门狗 / 重绘都会
+                // 让 GPUI 补发一对 hover(false)+hover(true)，取消掉就会永远等不到。
+                // 真的移走了，提示卡自己那条「光标还在自己人窗口上吗」的轮询会收掉它。
                 if *hovered {
                     crate::tooltip::schedule(cx, &this.item_id);
-                } else {
-                    crate::tooltip::cancel(cx, &this.item_id);
                 }
             }))
             // ---- 右键：弹快捷菜单（不是直接关掉）

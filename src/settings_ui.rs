@@ -622,6 +622,8 @@ pub struct SettingsView {
     selection_keys: Entity<TextInput>,
     /// 「复制后最多等待」输入框（毫秒）
     selection_wait: Entity<TextInput>,
+    /// 悬浮按钮「保持最前」的间隔（毫秒，可自由填）
+    float_topmost: Entity<TextInput>,
     /// 「按程序覆盖等待时长」每一行的输入框（键是 `proc|0` / `ms|0`）
     wait_inputs: std::collections::HashMap<String, Entity<TextInput>>,
     wait_subs: Vec<Subscription>,
@@ -782,6 +784,23 @@ impl SettingsView {
         // 「复制后最多等待」：毫秒数，输个非法值就不写回（保持上一个有效值）
         let wait_text = settings::read(|settings| settings.selection_wait_ms.to_string());
         let selection_wait = cx.new(|cx| TextInput::new(wait_text, "120", 11.5, cx));
+        // 「保持最前的间隔」：自由填数字（以前是 100 一档的滑块，调不到 250 这种值）
+        let topmost_text = settings::read(|settings| settings.floating_topmost_ms.to_string());
+        let float_topmost = cx.new(|cx| TextInput::new(topmost_text, "300", 11.5, cx));
+        let topmost_sub = {
+            let input = float_topmost.clone();
+            cx.observe(&input, move |_this, input, cx| {
+                let text = input.read(cx).text();
+                let Some(ms) = text.trim().parse::<u32>().ok() else {
+                    return;
+                };
+                let ms = ms.min(10_000);
+                if settings::read(|settings| settings.floating_topmost_ms) == ms {
+                    return;
+                }
+                settings::update(cx, |settings| settings.floating_topmost_ms = ms);
+            })
+        };
         let wait_sub = {
             let input = selection_wait.clone();
             cx.observe(&input, move |_this, input, cx| {
@@ -1119,6 +1138,7 @@ impl SettingsView {
             font_scroll: ScrollHandle::new(),
             selection_keys,
             selection_wait,
+            float_topmost,
             wait_inputs: std::collections::HashMap::new(),
             wait_subs: Vec::new(),
             popup_hotkey,
@@ -6001,16 +6021,34 @@ impl SettingsView {
                             cx.notify();
                         }),
                     ),
-                    self.slider(
-                        "float-topmost",
+                    row_with_control(
                         "保持最前的间隔",
-                        settings.floating_topmost_ms as f32,
-                        0.0,
-                        5000.0,
-                        100.0,
-                        "ms",
-                        |settings, value| settings.floating_topmost_ms = value as u32,
-                        cx,
+                        "每隔多久把悬浮按钮重新钉回置顶层最前；0 = 不管（可自由填，100~10000 合适）",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .w(px(70.))
+                                    .h(px(24.))
+                                    .px(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .bg(theme::surface_sunken())
+                                    .border_1()
+                                    .border_color(theme::border_strong())
+                                    .child(self.float_topmost.clone())
+                                    .into_any_element(),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme::ui_text_tertiary())
+                                    .child(crate::i18n::t("毫秒")),
+                            )
+                            .into_any_element(),
                     ),
                     self.slider(
                         "float-slop",

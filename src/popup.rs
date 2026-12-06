@@ -125,6 +125,17 @@ impl MenuHost {
 }
 
 /// 菜单开着吗（设置界面读它决定按钮文案）。
+/// 菜单现在开着吗（跨线程可读：悬浮按钮的看门狗据此避开菜单）。
+static OPEN_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_open_flag() -> bool {
+    OPEN_FLAG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn set_open_flag(open: bool) {
+    OPEN_FLAG.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn is_open(cx: &App) -> bool {
     cx.try_global::<MenuHost>()
         .map(|host| host.is_open())
@@ -557,6 +568,7 @@ fn open_with(cx: &mut App, source: Source) {
     if cx.global::<MenuHost>().live.is_some() {
         return;
     }
+    set_open_flag(true);
     // 只有「完整菜单 / 单支子菜单」带搜索框和快捷栏；
     // 右键某一项、托盘右键、第二问都是小窗，不该有那两条
     crate::layout::set_full_menu(matches!(
@@ -1891,6 +1903,7 @@ pub fn show_all_now(cx: &mut App) {
 }
 
 pub fn close_all(cx: &mut App) {
+    set_open_flag(false);
     // 搜索框那套层级设定要复原，不然下次打开菜单它就是普通层
     set_search_ime_mode(false);
     // 搜索框里的词跟着菜单一起清掉：下次呼出应该是干净的完整菜单

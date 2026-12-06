@@ -204,6 +204,11 @@ impl Combo {
         if self.key != other.key {
             return false;
         }
+        // 双键组合（`RButton+X` / `CapsLock+Q`）还要**第二颗也一样**才算冲突。
+        // 以前只比第一颗，于是所有 `RButton+*` 互相判成重复（用户看到一屏红色）。
+        if self.second != other.second {
+            return false;
+        }
         let allowed = |requirement: Option<Side>, sided: bool| -> Vec<Side> {
             match requirement {
                 None => Vec::new(),
@@ -522,7 +527,10 @@ pub fn sync(cx: &mut App) {
     // （按下先问规则，一条不中再照常弹菜单），所以这里不建绑定 —— 共用同一颗时
     // 再建一条就是「一个键两条绑定」，后建的那条永远轮不到。
     let magic = settings::read(|settings| settings.magic.clone());
-    if magic.enabled && !magic.hotkey.trim().is_empty() {
+    // 一键直达**有意**和弹出菜单共用同一颗键（`shares_popup_hotkey()`）：
+    // 那种情况下它不该算「占用」，否则设置页一直红着报重复。
+    let magic_shares = magic.hotkey.trim().is_empty() || crate::magic::shares_popup_hotkey();
+    if magic.enabled && !magic_shares {
         wanted.push(Wanted {
             text: magic.hotkey.trim().to_string(),
             target: Target::Magic,
@@ -894,8 +902,13 @@ fn on_mouse(raw: RawMouse) -> bool {
         .iter()
         .any(|binding| combo_key(binding) && binding.combo.second.is_some());
     if armed_for_combo {
+        // **左键不吞**：吞了 down 就等于全系统的「拖选 / 框选 / 拖拽」都失效
+        // （用户实测）。左键的组合靠「按住左键再按第二颗」触发，见 `on_key`。
+        if part == MousePart::Left {
+            return false;
+        }
         crate::win32::arm_mouse_combo(mouse_bit(part));
-        // 按下就吞：目标程序收不到 down，抬起时我们再看情况补发一次点击。
+        // 其它鼠标键按下就吞：目标程序收不到 down，抬起时我们再看情况补发一次点击。
         // 这样「右键一直按住」的状态不会出现。
         return true;
     }
