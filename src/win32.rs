@@ -1022,6 +1022,24 @@ mod imp {
     static RECENT_FOREGROUND: std::sync::atomic::AtomicIsize =
         std::sync::atomic::AtomicIsize::new(0);
 
+    /// 抓选中内容之前先把前台「还给别人」。
+    ///
+    /// 场景：置顶菜单 + 「不抢焦点」关闭 —— 点菜单项时前台就是我们自己的菜单窗口，
+    /// 这时候发 Ctrl+C 等于往自己家窗口发，什么都抓不到（用户实测）。
+    /// 这里把前台交回「最近一个别人家的前台窗口」，并等它真的拿到前台。
+    pub fn release_foreground_for_capture() {
+        let fg = foreground_window();
+        if fg == 0 || window_process_id(fg) != std::process::id() {
+            return;
+        }
+        let recent = RECENT_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed);
+        if recent == 0 || window_is_self(recent) || is_desktop_window(recent) || !window_alive(recent) {
+            return;
+        }
+        set_foreground(recent);
+        let _ = wait_foreground(recent, 200);
+    }
+
     /// 最近一个「属于别人」的前台窗口（悬浮按钮点开菜单时用它收复制键：
     /// 光标停在按钮上，`selection_target()` 会返回我们自己的窗口）。
     pub fn last_foreign_foreground() -> isize {
@@ -5156,7 +5174,7 @@ pub use imp::{
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
-    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, set_tool_window,
+    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,

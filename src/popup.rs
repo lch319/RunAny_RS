@@ -1092,6 +1092,11 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         close_all(cx);
     }
     let append = crate::settings::appends_selection(&id);
+    // 要现场抓的话，先把前台还给别人：置顶菜单 + 「不抢焦点」关闭时，
+    // 此刻前台就是我们自己的菜单窗口，Ctrl+C 发过去抓不到任何东西。
+    if policy == crate::selection::RunPolicy::Fresh {
+        crate::win32::release_foreground_for_capture();
+    }
     run_actions(actions, append, None, false, cx);
 }
 
