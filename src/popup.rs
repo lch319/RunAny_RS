@@ -464,6 +464,21 @@ pub fn open_submenu_keeping_selection(cx: &mut App, id: &str) {
 ///
 /// 树根就换成这个子菜单里的那几项 —— 按快捷键的人要的是「这一支的项」，
 /// 直接摊开摆着，不用再移上去展开一次。尾巴上会有一条「显示全部菜单」。
+/// 不抓选中内容地弹出完整菜单（鼠标组合键触发时用）。
+///
+/// 鼠标键还按着（`RButton+1` 这种）的时候去抓选中内容会额外等焦点 / 等剪贴板，
+/// 菜单要几百毫秒才出来，用户体感就是「按住不放不弹，松手才蹦出来」。
+pub fn open_without_capture(cx: &mut App) {
+    crate::selection::clear();
+    open_with(
+        cx,
+        Source::All {
+            capture: false,
+            filter: true,
+        },
+    );
+}
+
 pub fn open_submenu(cx: &mut App, id: &str) {
     open_with(cx, Source::Submenu(id.to_string()));
 }

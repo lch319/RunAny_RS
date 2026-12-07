@@ -3997,6 +3997,11 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         out
     }
 
+    /// 现在有没有任何鼠标键按着（组合键触发时用来避开「抓选中内容」那段等待）。
+    pub fn any_mouse_button_down() -> bool {
+        mouse_buttons_down().iter().any(|down| *down)
+    }
+
     pub fn mouse_buttons_down() -> [bool; 5] {
         // 优先用钩子自己记的位图（物理按下立刻就能读到）；
         // 钩子还没收到过事件（比如刚启动）时再退回系统查询。
@@ -5187,7 +5192,7 @@ pub use imp::{
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
-    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, set_tool_window,
+    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
