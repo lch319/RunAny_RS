@@ -5219,9 +5219,9 @@ fn repeat_row(
     let on = node.repeat;
     let (delay, rate) = settings::read(|settings| (settings.repeat_delay_ms, settings.repeat_rate_hz));
     let hint = if on {
-        format!("按住 {delay}ms 后开始，每秒 {rate} 次")
+        format!("按住 {delay}ms 后开始，每秒 {rate} 次（默认开着；只想触发一次就关掉）")
     } else {
-        "关着：按住只触发一次（调音量、翻页这类想连续跑的打开它）".to_string()
+        "关着：按住也只触发一次".to_string()
     };
     div()
         .flex()

@@ -808,7 +808,7 @@ pub struct ItemSetting {    pub kind: ItemKind,
     /// 「按住连发」：触发键按住不放时按 `repeat_delay_ms` / `repeat_rate_hz`
     /// 反复执行这一项（调音量、滚页那种用法；Windows 自己那套长按重复的默认
     /// 是 500ms 延迟 + 约 30 次/秒，这里默认照抄）。
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub repeat: bool,
     /// 这个触发键要不要**区分左右修饰键**：开着时 `RAlt+0` 只认右边那颗 Alt。
     ///
@@ -1054,7 +1054,7 @@ impl Default for ItemSetting {
             accel: String::new(),
             shortcut: String::new(),
             hotkey: String::new(),
-            repeat: false,
+            repeat: true,
             hotkey_sided: true,
             hotkey_local: String::new(),
             hotkey_local_sided: true,
