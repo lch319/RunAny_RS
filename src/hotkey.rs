@@ -214,6 +214,10 @@ impl Combo {
         if self.second != other.second {
             return false;
         }
+        // 按下触发 vs 松开触发（`Up`）不冲突：这两条永远不会在同一刻发生
+        if self.on_up != other.on_up {
+            return false;
+        }
         let allowed = |requirement: Option<Side>, sided: bool| -> Vec<Side> {
             match requirement {
                 None => Vec::new(),
@@ -808,7 +812,28 @@ fn on_key_up(raw: RawKey) -> bool {
         if trigger != Key::Vk(raw.vk) {
             continue;
         }
-        // 只比修饰键：这一刻「先按住的那颗」可能已经松开，不再要求它还按着
+        // 组合的第一颗**必须还按着**：否则单按 A 就会触发 `RButton+A Up`
+        // （用户实测：「没按右键，只按 1 也弹菜单」）。
+        if let Some(first) = binding.combo.second.map(|_| binding.combo.key) {
+            let keys = held_now();
+            // 用「只问系统」的那份：预吞会把钩子位图里的右键抹掉
+            let buttons = win32::async_mouse_buttons();
+            let still_down = |key: Key| match key {
+                Key::Vk(vk) => keys.contains(&vk),
+                Key::Mouse(part) => match part {
+                    MousePart::Left => buttons[0],
+                    MousePart::Right => buttons[1],
+                    MousePart::Middle => buttons[2],
+                    MousePart::X1 => buttons[3],
+                    MousePart::X2 => buttons[4],
+                    MousePart::WheelUp | MousePart::WheelDown => false,
+                },
+            };
+            if !still_down(first) {
+                continue;
+            }
+        }
+        // 修饰键按当前状态比（松手的先后顺序不同，这里不做额外要求）
         let probe = Combo { key: trigger, second: None, ..binding.combo };
         if !probe.fits_with(Key::Vk(raw.vk), &physical, binding.sided, caps_on, &|_| true) {
             continue;
@@ -821,6 +846,13 @@ fn on_key_up(raw: RawKey) -> bool {
         }
         if crate::settings::foreground_blocked() {
             return false;
+        }
+        // 组合的第一颗是鼠标键时：它的 up 要吞掉，否则松开右键会弹出
+        // 目标程序自己的右键菜单（down 那一下已经按组合预吞了）
+        if let Key::Mouse(p) = binding.combo.key {
+            if binding.combo.second.is_some() && !binding.combo.gentle {
+                crate::win32::consume_mouse_combo(mouse_bit(p));
+            }
         }
         send(binding.id);
         swallow = !binding.combo.gentle;

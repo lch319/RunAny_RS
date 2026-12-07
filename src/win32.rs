@@ -3984,6 +3984,21 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     ///
     /// 双键组合 `RButton+A` 要判断「右键还按着吗」——以前只查键盘的 HELD 集合，
     /// 鼠标键永远算「没按住」，所以这类写法怎么按都不触发。
+    /// 「物理上还按着哪几颗鼠标键」——**只问系统**，不看钩子自己记的位图。
+    ///
+    /// 钩子里被吞掉的那一下（比如 `RButton+X` 组合预吞了右键 down）不会写进
+    /// `MOUSE_BITS`，于是 `mouse_buttons_down()` 会报「右键没按」。
+    /// `Up` 组合判定「第一颗还按着没」必须用这个。
+    pub fn async_mouse_buttons() -> [bool; 5] {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        const VKS: [i32; 5] = [0x01, 0x02, 0x04, 0x05, 0x06];
+        let mut out = [false; 5];
+        for (index, vk) in VKS.iter().enumerate() {
+            out[index] = unsafe { GetAsyncKeyState(*vk) } as u16 & 0x8000 != 0;
+        }
+        out
+    }
+
     pub fn mouse_buttons_down() -> [bool; 5] {
         // 优先用钩子自己记的位图（物理按下立刻就能读到）；
         // 钩子还没收到过事件（比如刚启动）时再退回系统查询。
@@ -5174,7 +5189,7 @@ pub use imp::{
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
-    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, set_tool_window,
+    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
