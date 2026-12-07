@@ -680,7 +680,7 @@ pub fn open(target: Entity<TextInput>, append: bool, sided: Option<SidedTarget>,
                 sided: sided_on,
                 sided_target: sided,
                 media_open: false,
-                tilde: tilde_on,
+                tilde: if tilde_on { Some(true) } else { None },
                 on_up: up_on,
                 zoom: 1.0,
                 _subs: Vec::new(),
@@ -769,8 +769,10 @@ pub struct KeyPadView {
     sided_target: Option<SidedTarget>,
     /// 键盘上没画的那一片（音量 / 播放 / 浏览器）是不是展开着
     media_open: bool,
-    /// AHK 的 `~` 前缀：触发时**不屏蔽**按键原有功能
-    tilde: bool,
+    /// AHK 的 `~` 前缀：触发时**不屏蔽**按键原有功能。
+    ///
+    /// 三态：`None` = 跟着规则自动（没有修饰键就开），`Some(true/false)` = 用户明确开关过
+    tilde: Option<bool>,
     /// AHK 的 `Up` 后缀：**松开**时触发，而不是按下
     on_up: bool,
     _subs: Vec<gpui::Subscription>,
@@ -804,6 +806,20 @@ impl KeyPadView {
         }
     }
 
+    /// 没写任何修饰键（`1` / `F1` / `MButton` 这种）：自动带上 `~`，
+    /// 免得用户点个单键就把全系统的这颗键吞掉。
+    fn auto_tilde(&self) -> bool {
+        !self.append && self.mods.is_empty()
+    }
+
+    /// 单按左键 / 右键：`~` 是**强制**的（不带就把全系统的点击吃了），开关不许点。
+    fn forced_tilde(&self) -> bool {
+        !self.append
+            && self.mods.is_empty()
+            && self.mains.len() == 1
+            && matches!(self.mains[0].as_str(), "LButton" | "RButton")
+    }
+
     fn commit(&mut self, window: &mut Window, cx: &mut App) {
         // 没选任何键 = 清空这一条（以前 `compose` 返回 None 就直接 return，
         // 表现成「清空后点了没反应」）
@@ -815,7 +831,8 @@ impl KeyPadView {
         };
         // AHK 的 `~` / `Up`：只对「一条快捷键」有意义，追加序列（发送按键）不加
         if !self.append {
-            if self.tilde {
+            let tilde = self.tilde.unwrap_or_else(|| self.auto_tilde()) || self.forced_tilde();
+            if tilde {
                 text = format!("~{text}");
             }
             if self.on_up {
@@ -1047,7 +1064,8 @@ impl Render for KeyPadView {
         // AHK 的两个前缀/后缀开关：`~`（触发时保留按键原有功能）和 `Up`（松开时触发）。
         // 只对「一条快捷键」有意义，追加序列（发送按键）里不出现。
         if !self.append {
-            let tilde = self.tilde;
+            let forced = self.forced_tilde();
+            let tilde = self.tilde.unwrap_or_else(|| self.auto_tilde()) || forced;
             header = header.child(
                 div()
                     .id("kp-tilde")
@@ -1066,8 +1084,15 @@ impl Render for KeyPadView {
                         theme::ui_text_secondary()
                     })
                     .hover(|style| style.bg(theme::surface_hover()))
+                    .when(forced, |style| style.cursor_default())
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.tilde = !this.tilde;
+                        // 单按左右键时「~」是硬性要求，开关不给点
+                        if this.forced_tilde() {
+                            return;
+                        }
+                        // 点一下 = 明确设成「和当前显示相反」，从此不再跟着自动规则走
+                        let shown = this.tilde.unwrap_or_else(|| this.auto_tilde());
+                        this.tilde = Some(!shown);
                         window.refresh();
                         cx.notify();
                     }))

@@ -384,16 +384,17 @@ pub fn reason(text: &str) -> Option<&'static str> {
             "Not a hotkey - modifiers plus one main key, e.g. Ctrl+Alt+1 or XButton2",
         ));
     };
-    // 只禁「**纯**单按左键 / 右键」：单按会把全系统的点击都吃掉。
-    // 其余写法（`RButton+A`、`XButton1+Q`、单按中键、鼠标键 + 修饰键）都放行 ——
-    // 那么写是用户自己知道在干什么。
+    // 单按左键 / 右键：允许，但**必须**带 `~`（保留原功能）。
+    // 不带 ~ 就等于把全系统的点击吞掉 —— 连菜单自己都点不动。
+    // 单按中键放行：中键本来就没多少程序依赖，用户想屏蔽掉它也是合理的用法。
     if combo.second.is_none()
-        && matches!(combo.key, Key::Mouse(MousePart::Left | MousePart::Right))
         && combo.mods == Mods::default()
+        && matches!(combo.key, Key::Mouse(MousePart::Left | MousePart::Right))
+        && !combo.gentle
     {
         return Some(crate::i18n::either(
-            "左键 / 右键 / 中键要配着 Ctrl、Alt、Shift 或 Win 才能当快捷键：单按会把全系统的点击都吃掉",
-            "Left / right / middle click needs a modifier - on its own it would swallow every click",
+            "单按左键 / 右键要带 `~`（保留原功能），例如 `~RButton`：不带它会把全系统的点击都吞掉",
+            "A bare left/right click must use `~` (keep native function), e.g. `~RButton`",
         ));
     }
     None
@@ -815,21 +816,7 @@ fn on_key_up(raw: RawKey) -> bool {
         // 组合的第一颗**必须还按着**：否则单按 A 就会触发 `RButton+A Up`
         // （用户实测：「没按右键，只按 1 也弹菜单」）。
         if let Some(first) = binding.combo.second.map(|_| binding.combo.key) {
-            let keys = held_now();
-            // 用「只问系统」的那份：预吞会把钩子位图里的右键抹掉
-            let buttons = win32::async_mouse_buttons();
-            let still_down = |key: Key| match key {
-                Key::Vk(vk) => keys.contains(&vk),
-                Key::Mouse(part) => match part {
-                    MousePart::Left => buttons[0],
-                    MousePart::Right => buttons[1],
-                    MousePart::Middle => buttons[2],
-                    MousePart::X1 => buttons[3],
-                    MousePart::X2 => buttons[4],
-                    MousePart::WheelUp | MousePart::WheelDown => false,
-                },
-            };
-            if !still_down(first) {
+            if !first_still_armed(first) {
                 continue;
             }
         }
@@ -855,6 +842,8 @@ fn on_key_up(raw: RawKey) -> bool {
             }
         }
         send(binding.id);
+        // 用掉了：把「第一颗按下」的时间戳清掉，免得紧接着再按同一颗时误判
+        clear_mouse_armed();
         swallow = !binding.combo.gentle;
         break;
     }
@@ -964,6 +953,67 @@ fn on_key(raw: RawKey) -> bool {
 }
 
 /// 鼠标键 → 内部状态位（和 win32 里那份一致）。
+
+/// 「组合的第一颗现在还算按着吗」。
+///
+/// 鼠标那一颗**不能**问系统：组合会在按下时预吞，`GetAsyncKeyState` 和钩子位图
+/// 都可能报成「没按」（用户实测：`RButton+1 Up` 永远不触发）。
+/// 所以鼠标的第一颗由我们自己记时间戳（按下那一刻），1.5 秒内都算数。
+/// 键盘的第一颗用按住表判断（抬起时会及时移除）。
+fn first_still_armed(key: Key) -> bool {
+    match key {
+        Key::Vk(vk) => held_now().contains(&vk),
+        Key::Mouse(part) => {
+            let bits = MOUSE_ARMED_AT
+                .get_or_init(|| std::sync::Mutex::new([None; 5]))
+                .lock()
+                .map(|slot| *slot)
+                .unwrap_or([None; 5]);
+            let index = match part {
+                MousePart::Left => 0,
+                MousePart::Right => 1,
+                MousePart::Middle => 2,
+                MousePart::X1 => 3,
+                MousePart::X2 => 4,
+                MousePart::WheelUp | MousePart::WheelDown => return false,
+            };
+            bits[index].is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(1500))
+        }
+    }
+}
+
+/// 鼠标键「作为组合第一颗」按下时的时刻（收尾 1.5 秒内都算「还按着」）。
+static MOUSE_ARMED_AT: std::sync::OnceLock<
+    std::sync::Mutex<[Option<std::time::Instant>; 5]>,
+> = std::sync::OnceLock::new();
+
+/// 清掉所有「鼠标第一颗按下时刻」（组合用掉之后调）。
+fn clear_mouse_armed() {
+    if let Ok(mut slot) = MOUSE_ARMED_AT
+        .get_or_init(|| std::sync::Mutex::new([None; 5]))
+        .lock()
+    {
+        *slot = [None; 5];
+    }
+}
+
+fn note_mouse_armed(part: MousePart) {
+    let index = match part {
+        MousePart::Left => 0,
+        MousePart::Right => 1,
+        MousePart::Middle => 2,
+        MousePart::X1 => 3,
+        MousePart::X2 => 4,
+        MousePart::WheelUp | MousePart::WheelDown => return,
+    };
+    if let Ok(mut slot) = MOUSE_ARMED_AT
+        .get_or_init(|| std::sync::Mutex::new([None; 5]))
+        .lock()
+    {
+        slot[index] = Some(std::time::Instant::now());
+    }
+}
+
 fn mouse_bit(part: MousePart) -> u8 {
     match part {
         MousePart::Left => 1,
@@ -1007,6 +1057,8 @@ fn on_mouse(raw: RawMouse) -> bool {
         combo_key(binding) && binding.combo.second.is_some() && !binding.combo.gentle
     });
     if armed_for_combo {
+        // 记下「这一颗是什么时候按下的」：`RButton+1 Up` 松开 1 时要靠它判断第一个还按着
+        note_mouse_armed(part);
         // **左键不吞**：吞了 down 就等于全系统的「拖选 / 框选 / 拖拽」都失效
         // （用户实测）。左键的组合靠「按住左键再按第二颗」触发，见 `on_key`。
         if part == MousePart::Left {
@@ -1450,6 +1502,19 @@ mod tests {
     }
 
     #[test]
+    /// 单按左右键必须带 `~`；中键可以不带（用户要「屏蔽中键」这个用法）
+    #[test]
+    fn single_clicks_need_tilde_except_middle() {
+        assert!(reason("LButton").is_some());
+        assert!(reason("RButton").is_some());
+        assert!(reason("~LButton").is_none());
+        assert!(reason("~RButton").is_none());
+        assert!(reason("MButton").is_none());
+        assert!(reason("~MButton").is_none());
+        // 配了修饰键就不需要 ~
+        assert!(reason("Ctrl+LButton").is_none());
+    }
+
     /// `~` 前缀与 ` Up` 后缀（AHK 语法）
     #[test]
     fn tilde_prefix_and_up_suffix_parse() {
