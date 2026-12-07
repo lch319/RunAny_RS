@@ -321,8 +321,23 @@ pub fn parse(text: &str) -> Option<Combo> {
         }
         // CapsLock 是开关量的「修饰键」：`CapsLock+Q`
         let lower = part.to_ascii_lowercase();
+        // **CapsLock 按 AHK 的「前缀键」处理**（`CapsLock & Q` 的语义）：
+        // 它是物理键，必须**按住**才算数，不是「CapsLock 开着」这个开关量。
+        //
+        // 以前这里写成 `caps = true`（要求 CapsLock 处于开启状态），于是
+        // 「按一下 CapsLock 松开、再按 Q」也会触发 —— 因为 CapsLock 被按过就亮了
+        // （用户实测：「按了 CapsLock 后松开，再按 Q 也执行」）。
+        // AHK 文档：前缀键要和后缀键**同时**按着，松开前缀再按后缀不算。
         if lower == "capslock" || lower == "caps" || part == "大写" {
-            caps = true;
+            const VK_CAPITAL: u16 = 0x14;
+            if key.is_some() {
+                if second.is_some() {
+                    return None;
+                }
+                second = Some(Key::Vk(VK_CAPITAL));
+            } else {
+                key = Some(Key::Vk(VK_CAPITAL));
+            }
             continue;
         }
         if let Some((slot, side)) = modifier_token(part) {
@@ -1772,12 +1787,34 @@ mod tests {
         assert!(a.overlaps(&same, false, false));
     }
 
+    /// `CapsLock+Q` = AHK 的 `CapsLock & Q`：CapsLock 是**按住**的前缀键，
+    /// 不是「CapsLock 开着」这个开关量。
+    #[test]
+    fn caps_lock_is_a_held_prefix_key() {
+        let caps = parse("CapsLock+Q").expect("CapsLock 前缀 + Q");
+        assert_eq!(caps.key, Key::Vk(0x14), "CapsLock 是前缀");
+        assert_eq!(caps.second, Some(Key::Vk(0x51)), "Q 是后缀");
+        assert!(!caps.caps, "不再要求 CapsLock 处于开启状态");
+
+        // **松开 CapsLock 之后再按 Q 不该触发**（用户报的那个 bug）
+        assert!(!caps.fits_with(Key::Vk(0x51), &[false; 8], true, false, &|_| false));
+        // 按住 CapsLock 时按 Q 才算
+        assert!(caps.fits_with(
+            Key::Vk(0x51),
+            &[false; 8],
+            true,
+            true,
+            &|key| key == Key::Vk(0x14)
+        ));
+
+        // 反过来写（Q+CapsLock）也认
+        let flipped = parse("Q+CapsLock").expect("Q + CapsLock");
+        assert_eq!(flipped.key, Key::Vk(0x51));
+        assert_eq!(flipped.second, Some(Key::Vk(0x14)));
+    }
+
     #[test]
     fn caps_lock_and_chords_parse() {
-        let caps = parse("CapsLock+Q").expect("CapsLock 当修饰键");
-        assert!(caps.caps);
-        assert_eq!(caps.key, Key::Vk(0x51));
-        assert!(caps.second.is_none());
 
         let chord = parse("1+2").expect("双键组合");
         assert_eq!(chord.key, Key::Vk(0x31));
