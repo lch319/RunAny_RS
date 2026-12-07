@@ -165,22 +165,6 @@ pub fn layer<T: 'static>(window: &Window, cx: &mut Context<T>) -> Vec<AnyElement
         return Vec::new();
     };
 
-    // 点在别处 = 关掉（和系统右键菜单一样，这一下不穿透到下面的界面）
-    let backdrop = div()
-        .id("text-menu-backdrop")
-        .occlude()
-        .absolute()
-        .left_0()
-        .top_0()
-        .size_full()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
-                close(cx);
-            }),
-        )
-        .into_any_element();
-
     let has_selection = menu.input.has_selection(cx);
     let can_undo = menu.input.can_undo(cx);
     let can_redo = menu.input.can_redo(cx);
@@ -216,6 +200,12 @@ pub fn layer<T: 'static>(window: &Window, cx: &mut Context<T>) -> Vec<AnyElement
         (crate::i18n::t("全选"), "Ctrl+A", true, Verb::SelectAll),
         (crate::i18n::t("清空"), "", true, Verb::Clear),
     ];
+
+    // 每一行能不能点（顺序和 `items` 一致），背板按坐标分派时用它
+    let verbs: Vec<(Verb, bool)> = items
+        .iter()
+        .map(|(_, _, enabled, verb)| (*verb, *enabled))
+        .collect();
 
     let mut panel = div()
         .id("text-menu-panel")
@@ -259,12 +249,7 @@ pub fn layer<T: 'static>(window: &Window, cx: &mut Context<T>) -> Vec<AnyElement
             row = row
                 .text_color(theme::text_primary())
                 .cursor_pointer()
-                .hover(|style| style.bg(theme::surface_hover()))
-                .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
-                    input.run(verb, window, cx);
-                    close(cx);
-                    window.refresh();
-                }));
+                .hover(|style| style.bg(theme::surface_hover()));
         } else {
             row = row.text_color(theme::ui_text_tertiary());
         }
@@ -280,6 +265,64 @@ pub fn layer<T: 'static>(window: &Window, cx: &mut Context<T>) -> Vec<AnyElement
         }
         panel = panel.child(row);
     }
+
+    // 点在哪一行 → 直接按坐标算出来执行。
+    //
+    // 为什么不用每行自己的 `on_click`：这层背板带 `occlude()`，在 gpui 里它
+    // **总是先拿到 mouse_down**，行上的点击根本收不到（用户实测：输入框右键
+    // 菜单里点什么都没反应）。既然这层必收事件，就让它把点击分派给对应的行。
+    //
+    // 行高 26，前面有 4px 内边距；撤销/重做与后面几条之间隔一条 9px 的分隔线。
+    let row_height = 26.0_f32;
+    let top_pad = 4.0_f32;
+    let sep_extra = 9.0_f32;
+    let target_for_backdrop = menu.input.clone();
+    let backdrop = div()
+        .id("text-menu-backdrop")
+        .occlude()
+        .absolute()
+        .left_0()
+        .top_0()
+        .size_full()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_this, event: &MouseDownEvent, window, cx| {
+                let x = f32::from(event.position.x);
+                let y = f32::from(event.position.y);
+                let inside = x >= left && x <= left + width && y >= top && y <= top + height;
+                if !inside {
+                    close(cx);
+                    return;
+                }
+                // 判断落在第几行
+                let mut offset = y - top - top_pad;
+                if offset < 0.0 {
+                    close(cx);
+                    return;
+                }
+                let mut index = 0usize;
+                while index < verbs.len() {
+                    if offset < sep_extra && index == 2 {
+                        // 分隔线：点了等于没点
+                        return;
+                    }
+                    let row_h = row_height + if index == 1 { sep_extra } else { 0.0 };
+                    if offset < row_h {
+                        break;
+                    }
+                    offset -= row_h;
+                    index += 1;
+                }
+                if let Some((verb, enabled)) = verbs.get(index) {
+                    if *enabled {
+                        target_for_backdrop.run(*verb, window, cx);
+                        close(cx);
+                        window.refresh();
+                    }
+                }
+            }),
+        )
+        .into_any_element();
 
     vec![backdrop, panel.into_any_element()]
 }

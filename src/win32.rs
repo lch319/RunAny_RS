@@ -2562,6 +2562,23 @@ mod imp {
                     message,
                     WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP
                 );
+                // **先把位图更新掉，再决定吞不吞**：以前吞掉 up 时提前 return，
+                // 位图里的「右键按着」就永远清不掉（`RButton+X Up` 因此判不出第一颗）。
+                let bit_now = match message {
+                    WM_LBUTTONDOWN | WM_LBUTTONUP => 1u8,
+                    WM_RBUTTONDOWN | WM_RBUTTONUP => 2u8,
+                    WM_MBUTTONDOWN | WM_MBUTTONUP => 4u8,
+                    WM_XBUTTONDOWN | WM_XBUTTONUP => match (info.mouseData >> 16) as u16 {
+                        1 => 8u8,
+                        _ => 16u8,
+                    },
+                    _ => 0u8,
+                };
+                if bit_now != 0 {
+                    let mut now = MOUSE_BITS.load(std::sync::atomic::Ordering::Relaxed);
+                    now = if is_up { now & !bit_now } else { now | bit_now };
+                    MOUSE_BITS.store(now, std::sync::atomic::Ordering::Relaxed);
+                }
                 if is_up {
                     let up_bit = match message {
                         WM_LBUTTONUP => 1u8,
@@ -2592,25 +2609,6 @@ mod imp {
                             return 1;
                         }
                     }
-                }
-                let bit = match message {
-                    WM_LBUTTONDOWN | WM_LBUTTONUP => 1u8,
-                    WM_RBUTTONDOWN | WM_RBUTTONUP => 2u8,
-                    WM_MBUTTONDOWN | WM_MBUTTONUP => 4u8,
-                    WM_XBUTTONDOWN | WM_XBUTTONUP => match (info.mouseData >> 16) as u16 {
-                        1 => 8u8,
-                        _ => 16u8,
-                    },
-                    _ => 0u8,
-                };
-                let down = matches!(
-                    message,
-                    WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-                );
-                if bit != 0 {
-                    let mut now = MOUSE_BITS.load(std::sync::atomic::Ordering::Relaxed);
-                    now = if down { now | bit } else { now & !bit };
-                    MOUSE_BITS.store(now, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             if matches!(

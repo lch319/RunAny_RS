@@ -842,8 +842,6 @@ fn on_key_up(raw: RawKey) -> bool {
             }
         }
         send(binding.id);
-        // 用掉了：把「第一颗按下」的时间戳清掉，免得紧接着再按同一颗时误判
-        clear_mouse_armed();
         swallow = !binding.combo.gentle;
         break;
     }
@@ -954,63 +952,25 @@ fn on_key(raw: RawKey) -> bool {
 
 /// 鼠标键 → 内部状态位（和 win32 里那份一致）。
 
-/// 「组合的第一颗现在还算按着吗」。
+/// 「组合的第一颗现在还按着吗」。
 ///
-/// 鼠标那一颗**不能**问系统：组合会在按下时预吞，`GetAsyncKeyState` 和钩子位图
-/// 都可能报成「没按」（用户实测：`RButton+1 Up` 永远不触发）。
-/// 所以鼠标的第一颗由我们自己记时间戳（按下那一刻），1.5 秒内都算数。
-/// 键盘的第一颗用按住表判断（抬起时会及时移除）。
+/// 鼠标那一颗用**钩子自己记的位图**（`MOUSE_BITS`）：现在吞键前后都会更新，
+/// 所以它反映的是真实物理状态 —— 和 AHK 的做法一致（自己维护按键状态，
+/// 不问系统、也不靠计时）。键盘的第一颗用按住表。
 fn first_still_armed(key: Key) -> bool {
     match key {
         Key::Vk(vk) => held_now().contains(&vk),
         Key::Mouse(part) => {
-            let bits = MOUSE_ARMED_AT
-                .get_or_init(|| std::sync::Mutex::new([None; 5]))
-                .lock()
-                .map(|slot| *slot)
-                .unwrap_or([None; 5]);
-            let index = match part {
-                MousePart::Left => 0,
-                MousePart::Right => 1,
-                MousePart::Middle => 2,
-                MousePart::X1 => 3,
-                MousePart::X2 => 4,
-                MousePart::WheelUp | MousePart::WheelDown => return false,
-            };
-            bits[index].is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(1500))
+            let buttons = win32::mouse_buttons_down();
+            match part {
+                MousePart::Left => buttons[0],
+                MousePart::Right => buttons[1],
+                MousePart::Middle => buttons[2],
+                MousePart::X1 => buttons[3],
+                MousePart::X2 => buttons[4],
+                MousePart::WheelUp | MousePart::WheelDown => false,
+            }
         }
-    }
-}
-
-/// 鼠标键「作为组合第一颗」按下时的时刻（收尾 1.5 秒内都算「还按着」）。
-static MOUSE_ARMED_AT: std::sync::OnceLock<
-    std::sync::Mutex<[Option<std::time::Instant>; 5]>,
-> = std::sync::OnceLock::new();
-
-/// 清掉所有「鼠标第一颗按下时刻」（组合用掉之后调）。
-fn clear_mouse_armed() {
-    if let Ok(mut slot) = MOUSE_ARMED_AT
-        .get_or_init(|| std::sync::Mutex::new([None; 5]))
-        .lock()
-    {
-        *slot = [None; 5];
-    }
-}
-
-fn note_mouse_armed(part: MousePart) {
-    let index = match part {
-        MousePart::Left => 0,
-        MousePart::Right => 1,
-        MousePart::Middle => 2,
-        MousePart::X1 => 3,
-        MousePart::X2 => 4,
-        MousePart::WheelUp | MousePart::WheelDown => return,
-    };
-    if let Ok(mut slot) = MOUSE_ARMED_AT
-        .get_or_init(|| std::sync::Mutex::new([None; 5]))
-        .lock()
-    {
-        slot[index] = Some(std::time::Instant::now());
     }
 }
 
@@ -1057,8 +1017,6 @@ fn on_mouse(raw: RawMouse) -> bool {
         combo_key(binding) && binding.combo.second.is_some() && !binding.combo.gentle
     });
     if armed_for_combo {
-        // 记下「这一颗是什么时候按下的」：`RButton+1 Up` 松开 1 时要靠它判断第一个还按着
-        note_mouse_armed(part);
         // **左键不吞**：吞了 down 就等于全系统的「拖选 / 框选 / 拖拽」都失效
         // （用户实测）。左键的组合靠「按住左键再按第二颗」触发，见 `on_key`。
         if part == MousePart::Left {
@@ -1069,8 +1027,35 @@ fn on_mouse(raw: RawMouse) -> bool {
         // 这样「右键一直按住」的状态不会出现。
         return true;
     }
+    // 「第二颗也是鼠标」的组合（`RButton+LButton`）要靠这一份真实按键状态判：
+    // 以前这里用的是 `fits()`，它内部把「第一颗按着吗」当成 false，
+    // 于是所有鼠标+鼠标的组合永远匹配不上（用户实测）。
+    let held_keys = held_now();
+    let held_mouse = win32::mouse_buttons_down();
+    let caps_on = win32::caps_lock_on();
     for binding in table.iter() {
-        if !binding.combo.fits(Key::Mouse(part), &physical, binding.sided) {
+        // `Up` 后缀的鼠标组合等抬起那一拍（这里只管按下）
+        if binding.combo.on_up {
+            continue;
+        }
+        let is_held = |key: Key| match key {
+            Key::Vk(vk) => held_keys.contains(&vk),
+            Key::Mouse(p) => match p {
+                MousePart::Left => held_mouse[0],
+                MousePart::Right => held_mouse[1],
+                MousePart::Middle => held_mouse[2],
+                MousePart::X1 => held_mouse[3],
+                MousePart::X2 => held_mouse[4],
+                MousePart::WheelUp | MousePart::WheelDown => false,
+            },
+        };
+        if !binding.combo.fits_with(
+            Key::Mouse(part),
+            &physical,
+            binding.sided,
+            caps_on,
+            &is_held,
+        ) {
             continue;
         }
         // 只有条件里写了 `mouse.` 才去取鼠标下那扇窗口：钩子里每按一个键都要判，

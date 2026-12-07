@@ -650,9 +650,16 @@ pub fn open(target: Entity<TextInput>, append: bool, sided: Option<SidedTarget>,
         height = height.min(f32::from(screen.size.height) - 60.0);
     }
     // 打开面板时按输入框里现有的写法恢复两个开关（`~` 前缀 / `Up` 后缀）
-    let (tilde_on, up_on) = {
+    // 面板反映**当前保存的那一条**：存的时候没 `~`（例如你手动关掉过），
+    // 打开时就必须还是「关」，不能因为「没写修饰键」又被自动打开。
+    // 只有输入框本来是空的（新配一条）才交给自动规则。
+    let (tilde_state, up_on) = {
         let text = target.read(cx).text().trim().to_string();
-        let tilde = text.starts_with('~');
+        let tilde = if text.is_empty() {
+            None
+        } else {
+            Some(text.starts_with('~'))
+        };
         let up = text.to_ascii_lowercase().ends_with(" up");
         (tilde, up)
     };
@@ -680,7 +687,7 @@ pub fn open(target: Entity<TextInput>, append: bool, sided: Option<SidedTarget>,
                 sided: sided_on,
                 sided_target: sided,
                 media_open: false,
-                tilde: if tilde_on { Some(true) } else { None },
+                tilde: tilde_state,
                 on_up: up_on,
                 zoom: 1.0,
                 _subs: Vec::new(),
