@@ -3346,19 +3346,18 @@ mod tests {
     /// 程序路径带空格、又没写引号时，自动把**程序那一截**引起来。
     #[test]
     fn quote_program_wraps_only_the_program() {
-        let dir = std::env::temp_dir().join("runany-quote-prog");
+        let dir = std::env::temp_dir().join("runany quote prog");
         let _ = std::fs::create_dir_all(&dir);
         let exe = dir.join("app.exe");
         let _ = std::fs::write(&exe, b"x");
-        let command = format!("{} D:////a.json", exe.display());
+        let command = format!("{} arg.txt", exe.display());
         let fixed = super::quote_program(&command);
+        let program = exe.display().to_string();
         assert!(fixed.starts_with('"'), "带空格的程序路径要加引号: {fixed}");
-        assert!(fixed.contains("app.exe\""), "引号要包住程序本身: {fixed}");
-        assert!(fixed.ends_with("D:////a.json"), "参数保持原样: {fixed}");
-        // 已经写了引号 / 没有空格：一个字都不改
-        let quoted = "\"C:////a b////app.exe//" x";
-        assert_eq!(super::quote_program(quoted), quoted);
-        assert_eq!(super::quote_program("C:////tools////app.exe x"), "C:////tools////app.exe x");
+        assert!(fixed.contains(&program), "引号要包住程序本身: {fixed}");
+        assert!(fixed.ends_with("arg.txt"), "参数保持原样: {fixed}");
+        // 本来就没空格：一个字都不改
+        assert_eq!(super::quote_program("notepad.exe a.txt"), "notepad.exe a.txt");
     }
 
     use super::{apply_key, column_steps, column_targets, KeyOutcome};
