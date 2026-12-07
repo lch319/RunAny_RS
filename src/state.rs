@@ -198,7 +198,9 @@ impl MenuState {
                 self.path.truncate(level + 1);
                 break;
             }
-            let current = self.path[level];
+            let Some(current) = self.path.get(level).copied() else {
+                break;
+            };
             if current >= count || !self.entries(level)[current].is_selectable() {
                 let fallback = self
                     .entries(level)
@@ -269,7 +271,9 @@ impl MenuState {
                 .map(|offset| start + first + offset)
         };
         if let Some(target) = target {
-            self.path[level] = target;
+            if let Some(slot) = self.path.get_mut(level) {
+                *slot = target;
+            }
         }
     }
 
@@ -319,6 +323,12 @@ impl MenuState {
     }
 
     pub fn hover(&mut self, level: usize, idx: usize) -> bool {
+        // **这一列还没建出来就别动**：菜单刚重建（搜索词变了 / 换了数据）时，
+        // 上一帧布局发出的 hover 会晚到一步，`path` 已经短了一截 ——
+        // 直接 `path[level] = idx` 就是越界 panic（用户遇到的就是这个闪退）。
+        if level >= self.path.len() {
+            return false;
+        }
         let has_children = self.has_children(level, idx);
         let already = self.path.get(level) == Some(&idx);
         if already && (!has_children || self.path.len() > level + 1) {
@@ -326,7 +336,10 @@ impl MenuState {
         }
         self.path.truncate(level + 1);
         self.scroll.truncate(level + 1);
-        self.path[level] = idx;
+        let Some(slot) = self.path.get_mut(level) else {
+            return false;
+        };
+        *slot = idx;
         if has_children {
             if let Some(first) = self.first_child(level, idx) {
                 self.path.push(first);
@@ -344,7 +357,9 @@ impl MenuState {
             return false;
         }
         let before_scroll = self.scroll_of(level);
-        let before_idx = self.path[level];
+        let Some(before_idx) = self.path.get(level).copied() else {
+            return false;
+        };
         let mut idx = before_idx as isize;
         loop {
             idx += delta;
@@ -352,7 +367,9 @@ impl MenuState {
                 break; // 到边界：不动选中项，但仍把滚动位置校正一下
             }
             if self.entries(level)[idx as usize].is_selectable() {
-                self.path[level] = idx as usize;
+                if let Some(slot) = self.path.get_mut(level) {
+                    *slot = idx as usize;
+                }
                 break;
             }
         }

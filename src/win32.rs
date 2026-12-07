@@ -2617,6 +2617,10 @@ mod imp {
                         if armed && !used && !plain {
                             replay_mouse_click(up_bit);
                         }
+                        // 这颗键还单绑着动作（`XButton2` 弹菜单）：抬起这一刻补执行它
+                        if plain && !used {
+                            crate::hotkey::fire_pending_plain();
+                        }
                         if used || armed {
                             return 1;
                         }

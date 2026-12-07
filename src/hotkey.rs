@@ -1118,15 +1118,11 @@ fn on_mouse(raw: RawMouse) -> bool {
                 }
             });
             if let Some(id) = plain {
+                // AHK v1 的做法：前缀键**自己的动作放到抬起时**再决定 ——
+                // 抬起那一刻如果后缀键没按下，就执行它；按下了就只执行组合。
+                // 这样单按侧键没有人为延迟，也不用猜一个「组合窗口」。
                 crate::win32::mark_mouse_plain(mouse_bit(part));
-                let bit = mouse_bit(part);
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(60));
-                    // 组合用掉了就不再执行单键那条
-                    if !crate::win32::mouse_combo_used(bit) {
-                        send(id);
-                    }
-                });
+                PLAIN_PENDING.store(id, std::sync::atomic::Ordering::SeqCst);
             }
             return true;
         }
@@ -1331,6 +1327,24 @@ impl CtxOnce {
             conditions.matches(ctx)
         }
     }
+}
+
+/// 按下时被预吞、还等着「抬起时决定要不要执行」的那条单键绑定。
+static PLAIN_PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 鼠标键抬起（组合没用到它）时由 win32 的钩子调这里：补执行那条单键绑定。
+pub fn fire_pending_plain() {
+    let id = PLAIN_PENDING.swap(0, std::sync::atomic::Ordering::SeqCst);
+    if id != 0 {
+        if debug_enabled() {
+            hotkey_log(&format!("[hotkey] 前缀键单独按下 -> 补执行 #{id}"));
+        }
+        send(id);
+    }
+}
+
+fn debug_enabled() -> bool {
+    std::env::var_os("GPUI_MENU_DEBUG_HOTKEY").is_some()
 }
 
 fn send(id: u32) {
