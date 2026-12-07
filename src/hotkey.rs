@@ -802,8 +802,10 @@ static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u16>
     std::sync::OnceLock::new();
 
 fn held_now() -> std::collections::HashSet<u16> {
+    // 同样用 try_lock：拿不到就当「这一刻没有按着别的键」，
+    // 宁可组合判定偶尔不中，也不能阻塞钩子。
     HELD.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
+        .try_lock()
         .map(|set| set.clone())
         .unwrap_or_default()
 }
@@ -814,7 +816,9 @@ fn on_key_up(raw: RawKey) -> bool {
     let blocked = crate::settings::foreground_blocked();
     let physical = win32::modifier_state();
     let caps_on = win32::caps_lock_on();
-    let Ok(table) = TABLE.lock() else {
+    // **只用 try_lock**：主线程正在重建表时宁可这一下不处理（按键照常输出），
+    // 也不能把低层钩子卡住（卡住 = 整台机器的输入都停了）。
+    let Ok(table) = TABLE.try_lock() else {
         return false;
     };
     let debug = std::env::var_os("GPUI_MENU_DEBUG_HOTKEY").is_some();
@@ -863,13 +867,30 @@ fn on_key_up(raw: RawKey) -> bool {
     swallow
 }
 
+fn hook_watchdog(started: std::time::Instant, what: &str) {
+    if std::env::var_os("GPUI_MENU_DEBUG_HOTKEY").is_none() {
+        return;
+    }
+    let spent = started.elapsed();
+    if spent > std::time::Duration::from_millis(30) {
+        hotkey_log(&format!(
+            "[hotkey] ⚠ {} 在钩子里花了 {}ms（超过 Windows 的低层钩子预算就会冻结全局输入）",
+            what,
+            spent.as_millis()
+        ));
+    }
+}
+
 fn on_key(raw: RawKey) -> bool {
+    let started = std::time::Instant::now();
     // 抬起：先看有没有「`Up` 后缀」的条目要在这一刻触发，再维护按住表
     if !raw.down {
         let fired = on_key_up(raw);
+        hook_watchdog(started, "按键抬起");
+        // try_lock：拿不到就跳过（顶多这一颗键的「按着」状态晚一点清掉）
         if let Ok(mut set) = HELD
             .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-            .lock()
+            .try_lock()
         {
             set.remove(&raw.vk);
         }
@@ -877,7 +898,7 @@ fn on_key(raw: RawKey) -> bool {
     }
     if let Ok(mut set) = HELD
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
+        .try_lock()
     {
         set.insert(raw.vk);
     }
@@ -891,7 +912,9 @@ fn on_key(raw: RawKey) -> bool {
         return false;
     }
     let physical = win32::modifier_state();
-    let Ok(table) = TABLE.lock() else {
+    // **只用 try_lock**：主线程正在重建表时宁可这一下不处理（按键照常输出），
+    // 也不能把低层钩子卡住（卡住 = 整台机器的输入都停了）。
+    let Ok(table) = TABLE.try_lock() else {
         return false;
     };
     let debug = std::env::var_os("GPUI_MENU_DEBUG_HOTKEY").is_some();
@@ -975,8 +998,10 @@ fn on_key(raw: RawKey) -> bool {
                 start_repeat(crate::settings::id_of(id), trigger);
             }
         }
+        hook_watchdog(started, "按键按下");
         return !binding.combo.gentle;
     }
+    hook_watchdog(started, "按键按下（没命中）");
     false
 }
 
@@ -1028,7 +1053,9 @@ fn on_mouse(raw: RawMouse) -> bool {
         _ => return false,
     };
     let physical = win32::modifier_state();
-    let Ok(table) = TABLE.lock() else {
+    // **只用 try_lock**：主线程正在重建表时宁可这一下不处理（按键照常输出），
+    // 也不能把低层钩子卡住（卡住 = 整台机器的输入都停了）。
+    let Ok(table) = TABLE.try_lock() else {
         return false;
     };
     let debug = std::env::var_os("GPUI_MENU_DEBUG_HOTKEY").is_some();

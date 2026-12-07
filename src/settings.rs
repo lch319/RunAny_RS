@@ -2267,16 +2267,37 @@ pub fn refresh_block_rules() {
 }
 
 pub fn foreground_blocked() -> bool {
+    // **钩子线程每个按键都会调这里**，所以两件事必须做到：
+    // 1) 规则表用 `try_read`：主线程正在更新黑名单时，钩子宁可「当作没禁用」放行，
+    //    也绝不能卡住 —— 低层钩子一卡，整台机器的键盘鼠标都跟着停（用户实测：
+    //    「整个电脑动不了，软件闪退后才恢复」）。
+    // 2) 前台进程名缓存 120ms：`OpenProcess` + 查路径遇到忙/受保护进程时会拖很久，
+    //    而前台窗口不会每毫秒都换。
+    thread_local! {
+        static FOREGROUND_CACHE: std::cell::RefCell<(std::time::Instant, Option<String>)> =
+            std::cell::RefCell::new((std::time::Instant::now(), None));
+    }
     let (enabled, apps) = block_rules()
-        .read()
+        .try_read()
         .map(|slot| slot.clone())
         .unwrap_or_else(|_| (false, Vec::new()));
     if !enabled || apps.is_empty() {
         return false;
     }
-    let Some(name) = crate::win32::foreground_process_name() else {
-        return false;
+    let fresh = FOREGROUND_CACHE.with(|slot| {
+        let cache = slot.borrow();
+        cache.0.elapsed() < std::time::Duration::from_millis(120)
+    });
+    let name = if fresh {
+        FOREGROUND_CACHE.with(|slot| slot.borrow().1.clone())
+    } else {
+        let name = crate::win32::foreground_process_name();
+        FOREGROUND_CACHE.with(|slot| *slot.borrow_mut() = (std::time::Instant::now(), name.clone()));
+        name
     };
+    let Some(name) = name else {
+        return false;
+    };;
     apps.iter()
         .filter_map(|entry| BlockSettings::normalize(entry))
         .any(|blocked| blocked == name)
