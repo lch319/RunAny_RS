@@ -2599,6 +2599,10 @@ mod imp {
                             .fetch_and(!up_bit, std::sync::atomic::Ordering::Relaxed)
                             & up_bit
                             != 0;
+                        let passed = MOUSE_PASSED
+                            .fetch_and(!up_bit, std::sync::atomic::Ordering::Relaxed)
+                            & up_bit
+                            != 0;
                         // 按下时被我们吞了（因为它在等 `右键+X` 这种组合）：
                         // - 组合用掉了 → up 也吞，目标程序一次都收不到（不会「按着不放」）
                         // - 组合没用上 → 把这次点击**补发**回去，单按右键照旧弹它自己的菜单
@@ -2608,6 +2612,11 @@ mod imp {
                         // 组合没用上（只按了右键、没按第二颗）：补发一次真实点击，
                         // 单按右键照旧弹它自己的菜单 —— 否则「配了 RButton+1 之后
                         // 右键就废了」。用上了就整颗吞掉。
+                        // 已经补发过 down（>60ms 才抬起）：这次真实 up 交给目标程序，
+                        // 拖拽/单击自然收尾，也不会「卡在按下」。
+                        if passed {
+                            return 0;
+                        }
                         if armed && !used {
                             replay_mouse_click(up_bit);
                         }
@@ -3917,6 +3926,9 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     /// 「这次按下已经被组合用掉了」——抬起时要吞掉，别让目标程序收到右键
     /// （否则 `RButton+A` 触发之后，松开右键会弹它自己的右键菜单）
     static MOUSE_USED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    /// 「这颗键已经补发过一次 down 交还给目标程序了」：之后的真实 up 要放行，
+    /// 否则目标程序会觉得键一直按着（用户实测的「右键卡在按下状态」）。
+    static MOUSE_PASSED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
     /// 补发一次鼠标点击（我们自己注入的，钩子会放行）。
     ///
@@ -3972,16 +3984,64 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
 
     /// 标「这颗鼠标键可能要用在 RButton+X 这类组合里」。
     pub fn arm_mouse_combo(bit: u8) {
-        if bit != 0 {
-            MOUSE_ARMED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+        if bit == 0 {
+            return;
+        }
+        MOUSE_ARMED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+        // **短窗口**：60ms 内没有第二颗键按下，就把这次 down 原样补发给目标程序。
+        // 这样「单按右键 / 右键拖选」都照旧，组合键又不会漏掉 —— 两边都不用让。
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let armed = MOUSE_ARMED.load(std::sync::atomic::Ordering::Relaxed) & bit != 0;
+            let used = MOUSE_USED.load(std::sync::atomic::Ordering::Relaxed) & bit != 0;
+            if armed && !used {
+                MOUSE_PASSED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+                replay_mouse_down_now(bit);
+            }
+        });
+    }
+
+    /// 只补发一次 **按下**（抬起用真实的那个，拖拽才连得起来）。
+    fn replay_mouse_down_now(bit: u8) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN,
+            MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_XDOWN, MOUSEINPUT,
+        };
+        let (flag, data) = match bit {
+            1 => (MOUSEEVENTF_LEFTDOWN, 0u32),
+            2 => (MOUSEEVENTF_RIGHTDOWN, 0),
+            4 => (MOUSEEVENTF_MIDDLEDOWN, 0),
+            8 => (MOUSEEVENTF_XDOWN, 1),
+            _ => (MOUSEEVENTF_XDOWN, 2),
+        };
+        let mut input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: data,
+                    dwFlags: flag,
+                    time: 0,
+                    dwExtraInfo: INJECT_MAGIC,
+                },
+            },
+        };
+        unsafe {
+            SendInput(1, &mut input, std::mem::size_of::<INPUT>() as i32);
         }
     }
 
+
     /// 组合真的触发了：抬起时把这颗键的 up 吞掉。
     pub fn consume_mouse_combo(bit: u8) {
-        if bit != 0 {
-            MOUSE_USED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+        if bit == 0 {
+            return;
         }
+        MOUSE_USED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+        // 备注：如果这颗 down 已经补发过（超过 60ms 才开始按第二颗），
+        // 抬起时 `MOUSE_PASSED` 那条分支会放行真实 up —— 不再额外补一个 up，
+        // 免得目标程序收到两个 up。
     }
 
     /// 鼠标五个键此刻是不是按着：`[左, 右, 中, 侧1, 侧2]`。
