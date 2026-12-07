@@ -805,6 +805,11 @@ pub struct ItemSetting {    pub kind: ItemKind,
     /// 呼出这一支，空串表示不注册。和 `shortcut` 分开，因为提示文字常常只是
     /// 「Ctrl+N」这种给用户看的说明，不能真去抢系统的 Ctrl+N。
     pub hotkey: String,
+    /// 「按住连发」：触发键按住不放时按 `repeat_delay_ms` / `repeat_rate_hz`
+    /// 反复执行这一项（调音量、滚页那种用法；Windows 自己那套长按重复的默认
+    /// 是 500ms 延迟 + 约 30 次/秒，这里默认照抄）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub repeat: bool,
     /// 这个触发键要不要**区分左右修饰键**：开着时 `RAlt+0` 只认右边那颗 Alt。
     ///
     /// 放在这一项自己身上、而不是一个全局开关：弹菜单那一颗通常希望左右都能按，
@@ -1049,6 +1054,7 @@ impl Default for ItemSetting {
             accel: String::new(),
             shortcut: String::new(),
             hotkey: String::new(),
+            repeat: false,
             hotkey_sided: true,
             hotkey_local: String::new(),
             hotkey_local_sided: true,
@@ -1576,6 +1582,12 @@ pub struct MenuSettings {
     /// 新悬浮按钮的初始边长（逻辑像素，正方形）
     #[serde(default = "default_floating_size")]
     pub floating_size: f32,
+    /// 按住连发：按下后多久开始重复（毫秒，Windows 默认 500）
+    #[serde(default = "default_repeat_delay")]
+    pub repeat_delay_ms: u32,
+    /// 按住连发：每秒重复多少次（Windows 默认约 30）
+    #[serde(default = "default_repeat_rate")]
+    pub repeat_rate_hz: u32,
     /// 悬浮按钮「保持最前」的检查间隔（毫秒）：越小越不容易被别的置顶窗盖住，
     /// 但会频繁 SetWindowPos。0 = 不检查。
     #[serde(default = "default_floating_topmost_ms")]
@@ -2165,6 +2177,14 @@ fn default_floating_slop() -> f32 {
     2.0
 }
 
+fn default_repeat_delay() -> u32 {
+    500
+}
+
+fn default_repeat_rate() -> u32 {
+    30
+}
+
 fn default_floating_topmost_ms() -> u32 {
     // 300ms：别的窗口置顶后最多 0.3 秒就被我们抬回来（用户要「优先级最高」）
     300
@@ -2401,6 +2421,8 @@ impl MenuSettings {
             profile_hotkeys: std::collections::BTreeMap::new(),
             floating: Vec::new(),
             floating_size: default_floating_size(),
+            repeat_delay_ms: 500,
+            repeat_rate_hz: 30,
             floating_topmost_ms: default_floating_topmost_ms(),
             floating_restore: true,
             floating_click_slop: default_floating_slop(),
@@ -4533,6 +4555,36 @@ fn merge_floating(
 
 /// 把某个子菜单整支做成一棵「只有它」的菜单（快捷键呼出用）。
 /// 一个条目的 (文案, 动作)：快捷键直接执行时用。
+/// 这一项开了「按住连发」吗。
+pub fn repeat_enabled(id: &str) -> bool {
+    read(|settings| {
+        settings
+            .find_path(id)
+            .and_then(|path| settings.node(&path).map(|item| item.repeat))
+            .unwrap_or(false)
+    })
+}
+
+/// 连发节奏：`(延迟毫秒, 每秒次数)`，都夹到合理范围。
+pub fn repeat_timing() -> (u32, u32) {
+    read(|settings| {
+        (
+            settings.repeat_delay_ms.clamp(100, 3000),
+            settings.repeat_rate_hz.clamp(1, 60),
+        )
+    })
+}
+
+/// 菜单项 id → 数值 id（连发表里用）。
+pub fn id_of(id: &str) -> u32 {
+    // 菜单项 id 形如 `custom-1234` / `builtin.xx`：取里面的数字做个稳定哈希
+    let mut hash = 0u32;
+    for byte in id.bytes() {
+        hash = hash.wrapping_mul(31).wrapping_add(byte as u32);
+    }
+    hash
+}
+
 pub fn item_actions(id: &str) -> Option<(String, Vec<ActionStep>)> {
     read(|settings| {
         settings.find_path(id).and_then(|path| {

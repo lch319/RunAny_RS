@@ -3185,6 +3185,10 @@ impl ItemEditor {
             .when(!is_submenu, |column| {
                 column.child(append_selection_row(node, self.id.clone(), cx))
             })
+            // 按住连发：按住触发键不放就反复执行（调音量那种）
+            .when(!is_submenu, |column| {
+                column.child(repeat_row(node, self.id.clone(), cx))
+            })
             // 适用选中内容：决定「弹出菜单时这一项出不出现」
             .child(
                 div()
@@ -5196,6 +5200,68 @@ fn append_selection_row(
                 .text_size(px(9.5))
                 .text_color(theme::ui_text_tertiary())
                 .child(follow),
+        )
+        .child(
+            div()
+                .text_size(px(9.5))
+                .text_color(theme::ui_text_tertiary())
+                .child(hint),
+        )
+        .into_any_element()
+}
+
+/// 「按住连发」开关：按住触发键不放就按间隔反复执行这一项。
+fn repeat_row(
+    node: &settings::ItemSetting,
+    item_id: String,
+    cx: &mut Context<ItemEditor>,
+) -> AnyElement {
+    let on = node.repeat;
+    let (delay, rate) = settings::read(|settings| (settings.repeat_delay_ms, settings.repeat_rate_hz));
+    let hint = if on {
+        format!("按住 {delay}ms 后开始，每秒 {rate} 次")
+    } else {
+        "关着：按住只触发一次（调音量、翻页这类想连续跑的打开它）".to_string()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(label_small("按住连发"))
+                .child(
+                    div()
+                        .id("item-repeat")
+                        .h(px(22.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .bg(if on { theme::accent_soft() } else { theme::track() })
+                        .text_color(if on {
+                            theme::accent()
+                        } else {
+                            theme::ui_text_secondary()
+                        })
+                        .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                            let item_id = item_id.clone();
+                            settings::update(cx, |settings| {
+                                if let Some(path) = settings.find_path(&item_id) {
+                                    if let Some(item) = settings.node_mut(&path) {
+                                        item.repeat = !item.repeat;
+                                    }
+                                }
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }))
+                        .child(if on { "开" } else { "关" }),
+                ),
         )
         .child(
             div()

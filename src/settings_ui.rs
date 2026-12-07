@@ -6064,6 +6064,34 @@ impl SettingsView {
                 ],
             ),
             section(
+                "按住连发（菜单项）",
+                "菜单项里勾了「按住连发」的，按住触发键不放就会按这里的节奏反复执行（默认和 Windows 长按重复一致）",
+                vec![
+                    self.slider(
+                        "repeat-delay",
+                        "重复延迟",
+                        settings.repeat_delay_ms as f32,
+                        100.0,
+                        2000.0,
+                        50.0,
+                        "ms",
+                        |settings, value| settings.repeat_delay_ms = value as u32,
+                        cx,
+                    ),
+                    self.slider(
+                        "repeat-rate",
+                        "重复速率",
+                        settings.repeat_rate_hz as f32,
+                        1.0,
+                        60.0,
+                        1.0,
+                        "次/秒",
+                        |settings, value| settings.repeat_rate_hz = value as u32,
+                        cx,
+                    ),
+                ],
+            ),
+            section(
                 "按住修饰键点菜单项",
                 "按住下面那颗键再左键点菜单项，直接执行该项右键菜单里的那一条（不用先开右键菜单）",
                 vec![

@@ -888,6 +888,12 @@ fn on_key(raw: RawKey) -> bool {
             crate::win32::mouse_buttons_down()
         ));
     }
+    // 「按住连发」接管了这一颗：系统自己的自动重复 keydown 不再重复执行
+    if REPEAT_ITEM.load(std::sync::atomic::Ordering::SeqCst) != 0
+        && REPEAT_ON.load(std::sync::atomic::Ordering::SeqCst) == trigger_code(RepeatTrigger::Key(raw.vk))
+    {
+        return true;
+    }
     let caps_on = win32::caps_lock_on();
     let held = held_now();
     // 鼠标键也得能当「先按住的那颗」（`RButton+A`）：直接问系统它按着没
@@ -945,6 +951,16 @@ fn on_key(raw: RawKey) -> bool {
             hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
         }
         send(binding.id);
+        // 「按住连发」：按住不放就按设置里的延迟 / 速率反复执行这一项
+        if let Target::Item(id) = &binding.target {
+            if crate::settings::repeat_enabled(id) {
+                let trigger = match binding.combo.second {
+                    Some(Key::Mouse(part)) => RepeatTrigger::Mouse(part),
+                    _ => RepeatTrigger::Key(raw.vk),
+                };
+                start_repeat(crate::settings::id_of(id), trigger);
+            }
+        }
         return !binding.combo.gentle;
     }
     false
@@ -1009,24 +1025,6 @@ fn on_mouse(raw: RawMouse) -> bool {
             crate::win32::mouse_buttons_down()
         ));
     }
-    // 这颗键要是某条「鼠标键 + 别的键」组合的第一颗，就先记上：
-    // 等会儿真触发了，抬起时要吞掉，别让目标程序弹它的右键菜单
-    let combo_key = |binding: &Binding| matches!(binding.combo.key, Key::Mouse(p) if p == part);
-    // `~` 前缀的条目本来就不占用这次按键，别为它预吞
-    let armed_for_combo = table.iter().any(|binding| {
-        combo_key(binding) && binding.combo.second.is_some() && !binding.combo.gentle
-    });
-    if armed_for_combo {
-        // **左键不吞**：吞了 down 就等于全系统的「拖选 / 框选 / 拖拽」都失效
-        // （用户实测）。左键的组合靠「按住左键再按第二颗」触发，见 `on_key`。
-        if part == MousePart::Left {
-            return false;
-        }
-        crate::win32::arm_mouse_combo(mouse_bit(part));
-        // 其它鼠标键按下就吞：目标程序收不到 down，抬起时我们再看情况补发一次点击。
-        // 这样「右键一直按住」的状态不会出现。
-        return true;
-    }
     // 「第二颗也是鼠标」的组合（`RButton+LButton`）要靠这一份真实按键状态判：
     // 以前这里用的是 `fits()`，它内部把「第一颗按着吗」当成 false，
     // 于是所有鼠标+鼠标的组合永远匹配不上（用户实测）。
@@ -1076,10 +1074,20 @@ fn on_mouse(raw: RawMouse) -> bool {
             }
             return false;
         }
-        // 鼠标这一下算用掉了：抬起时要吞掉 up（别让目标程序弹自己的右键菜单）
-        // `~` 前缀的条目**不**占用这次点击（AHK 的波浪号语义）
+        // 鼠标这一下算用掉了：抬起时要吞掉 up（别让目标程序弹自己的右键菜单）。
+        // 组合里的**每一颗**鼠标键都要标记 —— 只标当前这颗的话，`RButton+LButton`
+        // 用完松开右键仍会补发一次点击，目标程序照样弹出它自己的右键菜单。
+        // `~` 前缀的条目**不**占用这次点击（AHK 的波浪号语义）。
         if !binding.combo.gentle {
             crate::win32::consume_mouse_combo(mouse_bit(part));
+            if let Key::Mouse(first) = binding.combo.key {
+                if binding.combo.second.is_some() {
+                    crate::win32::consume_mouse_combo(mouse_bit(first));
+                }
+            }
+            if let Some(Key::Mouse(second)) = binding.combo.second {
+                crate::win32::consume_mouse_combo(mouse_bit(second));
+            }
         }
         if debug {
             hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
@@ -1113,6 +1121,79 @@ fn hotkey_log(text: &str) {
     {
         let _ = writeln!(file, "{text}");
     }
+}
+
+/// 连发时盯着的「还在按着的是什么」。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RepeatTrigger {
+    Key(u16),
+    Mouse(MousePart),
+}
+
+/// 正在连发的那一颗（0 = 没有）。
+static REPEAT_ON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// 正在连发的菜单项（用来忽略系统自己的自动重复 keydown，避免双倍速率）。
+static REPEAT_ITEM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn trigger_code(trigger: RepeatTrigger) -> u32 {
+    match trigger {
+        RepeatTrigger::Key(vk) => 0x1_0000 | vk as u32,
+        RepeatTrigger::Mouse(part) => 0x2_0000 | mouse_bit(part) as u32,
+    }
+}
+
+fn trigger_held(trigger: RepeatTrigger) -> bool {
+    match trigger {
+        RepeatTrigger::Key(vk) => {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+            unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
+        }
+        RepeatTrigger::Mouse(part) => {
+            let buttons = win32::mouse_buttons_down();
+            match part {
+                MousePart::Left => buttons[0],
+                MousePart::Right => buttons[1],
+                MousePart::Middle => buttons[2],
+                MousePart::X1 => buttons[3],
+                MousePart::X2 => buttons[4],
+                MousePart::WheelUp | MousePart::WheelDown => false,
+            }
+        }
+    }
+}
+
+/// 开始（或沿用）一条连发线程。
+///
+/// 同一颗键重复按下的 keydown（Windows 的自动重复）不会叠出第二条线程：
+/// 这时直接忽略（返回 true 表示「这次的按键已经被连发接管」）。
+fn start_repeat(item: u32, trigger: RepeatTrigger) -> bool {
+    let code = trigger_code(trigger);
+    if REPEAT_ON.swap(code, std::sync::atomic::Ordering::SeqCst) == code {
+        return true;
+    }
+    REPEAT_ITEM.store(item, std::sync::atomic::Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let (delay, rate) = crate::settings::repeat_timing();
+        std::thread::sleep(std::time::Duration::from_millis(delay as u64));
+        let interval = (1000 / rate.max(1)).max(10) as u64;
+        let mut fired = 0u32;
+        while trigger_held(trigger)
+            && REPEAT_ITEM.load(std::sync::atomic::Ordering::SeqCst) == item
+        {
+            send(item);
+            fired += 1;
+            // 兜底：一直按着也别无限跑（10 分钟）
+            if fired > 60 * 600 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(interval));
+        }
+        if REPEAT_ON.load(std::sync::atomic::Ordering::SeqCst) == code {
+            REPEAT_ON.store(0, std::sync::atomic::Ordering::SeqCst);
+            REPEAT_ITEM.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    false
 }
 
 fn send(id: u32) {
