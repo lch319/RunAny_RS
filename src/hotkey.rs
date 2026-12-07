@@ -1045,6 +1045,43 @@ fn on_mouse(raw: RawMouse) -> bool {
     let mut cx = CtxOnce::new();
     let blocked = crate::settings::foreground_blocked();
     let held_keys = held_now();
+    // 「这颗鼠标键是某条组合的第一颗」：按下先吞掉。
+    //
+    // 为什么不放过去再吞 up：目标程序已经收到 down 了，我们再吞 up，
+    // 它就会认为「这个键一直按着」—— 用户实测：`RButton+1` 之后右键像卡住一样，
+    // `LButton+1` 之后左键一直按着（拖拽状态回不来）。
+    // 所以按下就吞、抬起也吞，目标程序一次都收不到（AHK 的 `RButton & 1` 就是这个行为）。
+    // `~` 前缀的条目不预吞 —— 那是用户明确要「保留原功能」。
+    let first_of_chord = table.iter().any(|binding| {
+        matches!(binding.combo.key, Key::Mouse(p) if p == part)
+            && binding.combo.second.is_some()
+            && !binding.combo.gentle
+    });
+    if first_of_chord {
+        // 例外：这一刻它同时是另一条组合的**第二颗**（`~S+RButton` 里 S 已经按着），
+        // 那就让它走正常的匹配流程，不要被预吞拦下。
+        let as_second_ready = table.iter().any(|binding| {
+            binding.combo.second == Some(Key::Mouse(part))
+                && match binding.combo.key {
+                    Key::Vk(vk) => held_keys.contains(&vk),
+                    Key::Mouse(p) => {
+                        let buttons = win32::mouse_buttons_down();
+                        match p {
+                            MousePart::Left => buttons[0],
+                            MousePart::Right => buttons[1],
+                            MousePart::Middle => buttons[2],
+                            MousePart::X1 => buttons[3],
+                            MousePart::X2 => buttons[4],
+                            MousePart::WheelUp | MousePart::WheelDown => false,
+                        }
+                    }
+                }
+        });
+        if !as_second_ready {
+            crate::win32::arm_mouse_combo(mouse_bit(part));
+            return true;
+        }
+    }
     let held_mouse = win32::mouse_buttons_down();
     let caps_on = win32::caps_lock_on();
     for binding in table.iter() {
