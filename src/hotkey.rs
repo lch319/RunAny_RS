@@ -689,6 +689,13 @@ pub fn sync(cx: &mut App) {
             );
         }
     }
+    // **双键组合排在前面**：`~LButton+`` 和单键 ` 同时存在时，按住左键再按
+    // ` 应该走组合那一条（原版 RunAny 就是这个顺序）。以前按表的插入顺序匹配，
+    // 先注册的单键 ` 会抢先命中，组合永远轮不到。
+    next.sort_by_key(|binding| binding.combo.second.is_none());
+    for (index, binding) in next.iter_mut().enumerate() {
+        binding.id = index as u32 + 1;
+    }
     let count = next.len();
     if let Ok(mut table) = TABLE.lock() {
         *table = next;

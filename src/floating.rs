@@ -148,9 +148,13 @@ impl Render for FloatingView {
             .rounded(px(size * 0.18))
             .bg(crate::theme::surface_elevated())
             .border_1()
-            .border_color(crate::theme::border_strong())
+            // 边框用最**弱**的那一档：以前用 border_strong，暗色模式下就是一圈
+            // 明显的浅色描边，看起来像给按钮镶了个亮边（用户以为是我们故意设计的）
+            .border_color(crate::theme::border())
             .cursor_pointer()
-            .hover(|style| style.bg(crate::theme::surface_hover()))
+            // 悬停不要用 `surface_hover`：那是给菜单行用的高亮，暗色下偏白，
+            // 会把图标和文字糊掉。这里压暗一档，文字反而更清楚。
+            .hover(|style| style.bg(crate::theme::surface_sunken()))
             .flex()
             .flex_col()
             .items_center()
@@ -162,7 +166,7 @@ impl Render for FloatingView {
                     .w(px((size - 6.0).max(10.0)))
                     .overflow_hidden()
                     .text_size(px(label_size))
-                    .text_color(crate::theme::ui_text_secondary())
+                    .text_color(crate::theme::text_primary())
                     .text_center()
                     .text_ellipsis()
                     .child(label),

@@ -1678,6 +1678,8 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             // 只填了文件名（没有 `\` 没有 `:`）就去本地索引里补成完整路径：
             // `cmd` 自己只会按 PATH 找，装进 Program Files 的那些它找不到。
             let command = crate::progindex::resolve_command(&command);
+            // 程序路径带空格、用户又没加引号：这里补上（AHK 的 Run 也是这么处理的）
+            let command = quote_program(&command);
             // 管理员 / 已在运行的处置 / 工作目录 / 窗口状态都在 `runopts` 里分叉，
             // 没有这些参数时还是走原来那条「交给 shell 起一个」的路
             crate::runopts::execute(cx, &command, &step.params, |line| {
@@ -1818,15 +1820,50 @@ fn restart_self() {
 /// 这里必须用 `raw_arg`（不是 `arg`）：路径里有空格时要靠 `"..."` 让 cmd 认出
 /// 程序名，而普通的 `arg` 会再套一层引号转义，cmd 拿到的就成了带引号的
 /// **名字**（实测报「'"C:\...\a.exe"' 不是内部或外部命令」）。
+/// 程序路径带空格、而用户没写引号时，替他把**程序那一截**引起来。
+///
+/// `D:\Tools\Notepad4.exe D:\a b\x.json`（程序路径本身没空格）→ 不动；
+/// `D:\Green Apps\Notepad4.exe x.json`（程序路径有空格）→ `"D:\Green Apps\Notepad4.exe" x.json`。
+/// 判断依据：从长到短截取前缀，看哪一段真的是一个存在的文件。
+fn quote_program(command: &str) -> String {
+    let text = command.trim();
+    if text.is_empty() || text.starts_with('"') {
+        return text.to_string();
+    }
+    if !text.contains(' ') {
+        return text.to_string();
+    }
+    let mut best: Option<&str> = None;
+    for (index, _) in text.match_indices(' ') {
+        let candidate = &text[..index];
+        if std::path::Path::new(candidate).is_file() {
+            best = Some(candidate);
+        }
+    }
+    match best {
+        Some(program) => format!("\"{program}\"{}", &text[program.len()..]),
+        None => text.to_string(),
+    }
+}
+
 fn spawn_command(command: &str) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     // CREATE_NO_WINDOW：别为一个菜单项闪一下黑窗口
-    std::process::Command::new("cmd")
-        .arg("/C")
-        .raw_arg(command)
-        .creation_flags(0x0800_0000)
-        .spawn()
-        .map(|_| ())
+    //
+    // **命令以引号开头时要再套一层**（并把 /S 带上）：
+    //   字面量形如  /S /C  ""C:\a b\app.exe" "arg""  （最外层那一对是给我们自己的）
+    // 系统的命令解释器会把最外层的一对引号吃掉；只套一层的话，
+    // `"C:\a b\app.exe" "arg"` 会被拆坏，启动失败（用户实测的第二种写法）。
+    let command = command.trim();
+    let mut line = std::process::Command::new("cmd");
+    if command.starts_with('"') {
+        line.arg("/S").arg("/C");
+        line.raw_arg(format!("\"{command}\""));
+    } else {
+        line.arg("/C");
+        line.raw_arg(command);
+    }
+    line.creation_flags(0x0800_0000).spawn().map(|_| ())
 }
 
 #[cfg(not(windows))]
@@ -3306,6 +3343,24 @@ fn spawn_watchdog(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    /// 程序路径带空格、又没写引号时，自动把**程序那一截**引起来。
+    #[test]
+    fn quote_program_wraps_only_the_program() {
+        let dir = std::env::temp_dir().join("runany-quote-prog");
+        let _ = std::fs::create_dir_all(&dir);
+        let exe = dir.join("app.exe");
+        let _ = std::fs::write(&exe, b"x");
+        let command = format!("{} D:////a.json", exe.display());
+        let fixed = super::quote_program(&command);
+        assert!(fixed.starts_with('"'), "带空格的程序路径要加引号: {fixed}");
+        assert!(fixed.contains("app.exe\""), "引号要包住程序本身: {fixed}");
+        assert!(fixed.ends_with("D:////a.json"), "参数保持原样: {fixed}");
+        // 已经写了引号 / 没有空格：一个字都不改
+        let quoted = "\"C:////a b////app.exe//" x";
+        assert_eq!(super::quote_program(quoted), quoted);
+        assert_eq!(super::quote_program("C:////tools////app.exe x"), "C:////tools////app.exe x");
+    }
+
     use super::{apply_key, column_steps, column_targets, KeyOutcome};
     use crate::layout::{self, SCREEN_MARGIN};
     use crate::menu::{item, sep, MenuEntry, MenuItem};
