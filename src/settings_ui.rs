@@ -624,6 +624,9 @@ pub struct SettingsView {
     selection_wait: Entity<TextInput>,
     /// 悬浮按钮「保持最前」的间隔（毫秒，可自由填）
     float_topmost: Entity<TextInput>,
+    /// 按住连发：延迟（毫秒）/ 速率（次每秒），都可自由填
+    repeat_delay: Entity<TextInput>,
+    repeat_rate: Entity<TextInput>,
     /// 「按程序覆盖等待时长」每一行的输入框（键是 `proc|0` / `ms|0`）
     wait_inputs: std::collections::HashMap<String, Entity<TextInput>>,
     wait_subs: Vec<Subscription>,
@@ -787,6 +790,39 @@ impl SettingsView {
         // 「保持最前的间隔」：自由填数字（以前是 100 一档的滑块，调不到 250 这种值）
         let topmost_text = settings::read(|settings| settings.floating_topmost_ms.to_string());
         let float_topmost = cx.new(|cx| TextInput::new(topmost_text, "300", 11.5, cx));
+        // 按住连发的两个数字：也做成自由填写
+        let delay_text = settings::read(|settings| settings.repeat_delay_ms.to_string());
+        let repeat_delay = cx.new(|cx| TextInput::new(delay_text, "500", 11.5, cx));
+        let delay_sub = {
+            let input = repeat_delay.clone();
+            cx.observe(&input, move |_this, input, cx| {
+                let text = input.read(cx).text();
+                let Some(ms) = text.trim().parse::<u32>().ok() else {
+                    return;
+                };
+                let ms = ms.clamp(50, 3000);
+                if settings::read(|settings| settings.repeat_delay_ms) == ms {
+                    return;
+                }
+                settings::update(cx, |settings| settings.repeat_delay_ms = ms);
+            })
+        };
+        let rate_text = settings::read(|settings| settings.repeat_rate_hz.to_string());
+        let repeat_rate = cx.new(|cx| TextInput::new(rate_text, "30", 11.5, cx));
+        let rate_sub = {
+            let input = repeat_rate.clone();
+            cx.observe(&input, move |_this, input, cx| {
+                let text = input.read(cx).text();
+                let Some(hz) = text.trim().parse::<u32>().ok() else {
+                    return;
+                };
+                let hz = hz.clamp(1, 100);
+                if settings::read(|settings| settings.repeat_rate_hz) == hz {
+                    return;
+                }
+                settings::update(cx, |settings| settings.repeat_rate_hz = hz);
+            })
+        };
         let topmost_sub = {
             let input = float_topmost.clone();
             cx.observe(&input, move |_this, input, cx| {
@@ -1139,6 +1175,8 @@ impl SettingsView {
             selection_keys,
             selection_wait,
             float_topmost,
+            repeat_delay,
+            repeat_rate,
             wait_inputs: std::collections::HashMap::new(),
             wait_subs: Vec::new(),
             popup_hotkey,
@@ -1742,8 +1780,11 @@ impl SettingsView {
         if let Some(panel) = self.profile_picker_panel(window, cx) {
             layers.push(panel);
         }
-        if let Some(panel) = self.ctx_picker_panel(window, cx) {
-            layers.push(panel);
+        if self.ctx_picker.is_some() {
+            layers.push(self.ctx_picker_overlay(window, cx));
+            if let Some(panel) = self.ctx_picker_panel(window, cx) {
+                layers.push(panel);
+            }
         }
         // 按键面板：自带遮罩，盖在别的浮层上面
         // 输入框右键菜单：盖在最上面
@@ -2344,12 +2385,54 @@ impl SettingsView {
     /// 以前是 ◀ 名字 ▶ 两个箭头一个个翻：有三五份配置时就得很没效率地来回点，
     /// 也看不出到底有几套。换成下拉之后一眼看全，点哪套切哪套。
     /// 「修饰键 + 点菜单项」那一行的下拉列表。
+    /// 下拉面板的位置和大小（面板本身和「点外面关掉」的判定都用它）。
+    fn ctx_picker_rect(&self, window: &Window) -> Option<(f32, f32, f32, f32)> {
+        let (_slot, anchor) = self.ctx_picker.clone()?;
+        const COUNT: usize = 7;
+        let viewport = window.viewport_size();
+        let panel_w = 156.0_f32;
+        let panel_h = 10.0 + COUNT as f32 * 25.0;
+        let x = (f32::from(anchor.x) - panel_w + 8.0)
+            .clamp(8.0, (f32::from(viewport.width) - panel_w - 8.0).max(8.0));
+        let y = (f32::from(anchor.y) + 14.0)
+            .clamp(8.0, (f32::from(viewport.height) - panel_h - 8.0).max(8.0));
+        Some((x, y, panel_w, panel_h))
+    }
+
+    /// 点在下拉框**外面**才关（和输入框右键菜单同一个道理：
+    /// 这层遮罩带 `occlude()`，会先拿到 mouse_down，无条件关就会把条目点击也吃掉）。
+    fn ctx_picker_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let rect = self.ctx_picker_rect(window).unwrap_or_default();
+        div()
+            .id("ctx-picker-overlay")
+            .occlude()
+            .absolute()
+            .left_0()
+            .top_0()
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    let (x, y, w, h) = rect;
+                    let inside = f32::from(event.position.x) >= x
+                        && f32::from(event.position.x) <= x + w
+                        && f32::from(event.position.y) >= y
+                        && f32::from(event.position.y) <= y + h;
+                    if !inside {
+                        this.ctx_picker = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .into_any_element()
+    }
+
     fn ctx_picker_panel(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (slot, anchor) = self.ctx_picker.clone()?;
+        let (slot, _anchor) = self.ctx_picker.clone()?;
         const OPTIONS: [(&str, &str); 7] = [
             ("", "不启用"),
             ("float", "悬浮为按钮"),
@@ -2359,13 +2442,7 @@ impl SettingsView {
             ("paste", "粘贴到下面"),
             ("fav", "加入收藏"),
         ];
-        let viewport = window.viewport_size();
-        let panel_w = 156.0_f32;
-        let panel_h = 10.0 + OPTIONS.len() as f32 * 25.0;
-        let x = (f32::from(anchor.x) - panel_w + 8.0)
-            .clamp(8.0, (f32::from(viewport.width) - panel_w - 8.0).max(8.0));
-        let y = (f32::from(anchor.y) + 14.0)
-            .clamp(8.0, (f32::from(viewport.height) - panel_h - 8.0).max(8.0));
+        let (x, y, panel_w, _panel_h) = self.ctx_picker_rect(window)?;
         let current = settings::read(|settings| match slot.as_str() {
             "ctrl" => settings.ctx_shortcuts.ctrl.clone(),
             "shift" => settings.ctx_shortcuts.shift.clone(),
@@ -6067,27 +6144,63 @@ impl SettingsView {
                 "按住连发（菜单项）",
                 "菜单项里勾了「按住连发」的，按住触发键不放就会按这里的节奏反复执行（默认和 Windows 长按重复一致）",
                 vec![
-                    self.slider(
-                        "repeat-delay",
+                    row_with_control(
                         "重复延迟",
-                        settings.repeat_delay_ms as f32,
-                        100.0,
-                        2000.0,
-                        50.0,
-                        "ms",
-                        |settings, value| settings.repeat_delay_ms = value as u32,
-                        cx,
+                        "按下后等多久开始连发（可自由填，50~3000 毫秒）",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .w(px(70.))
+                                    .h(px(24.))
+                                    .px(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .bg(theme::surface_sunken())
+                                    .border_1()
+                                    .border_color(theme::border_strong())
+                                    .child(self.repeat_delay.clone())
+                                    .into_any_element(),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme::ui_text_tertiary())
+                                    .child(crate::i18n::t("毫秒")),
+                            )
+                            .into_any_element(),
                     ),
-                    self.slider(
-                        "repeat-rate",
+                    row_with_control(
                         "重复速率",
-                        settings.repeat_rate_hz as f32,
-                        1.0,
-                        60.0,
-                        1.0,
-                        "次/秒",
-                        |settings, value| settings.repeat_rate_hz = value as u32,
-                        cx,
+                        "连发每秒执行多少次（可自由填，1~100）",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .w(px(70.))
+                                    .h(px(24.))
+                                    .px(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .bg(theme::surface_sunken())
+                                    .border_1()
+                                    .border_color(theme::border_strong())
+                                    .child(self.repeat_rate.clone())
+                                    .into_any_element(),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme::ui_text_tertiary())
+                                    .child(crate::i18n::t("次/秒")),
+                            )
+                            .into_any_element(),
                     ),
                 ],
             ),

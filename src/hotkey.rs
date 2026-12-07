@@ -268,6 +268,9 @@ struct Binding {
     conditional: bool,
     /// 条件的原文（只给冲突判定用：两条条件一模一样才真的会同时响）
     when_text: String,
+    /// 这一项开了「按住连发」吗（建表时算好，钩子里不再读设置 ——
+    /// 读设置要拿锁，主线程正在写设置时钩子会被卡住，表现就是「菜单卡死」）
+    repeat: bool,
 }
 
 thread_local! {
@@ -539,6 +542,7 @@ pub fn sync(cx: &mut App) {
         target: Target::Popup,
         sided: popup_sided,
         when: String::new(),
+        repeat: false,
     });
     // 「不抓选中内容」的那一颗：留空 = 不注册
     let (noselect, noselect_sided) = settings::read(|settings| {
@@ -553,6 +557,7 @@ pub fn sync(cx: &mut App) {
             target: Target::PopupNoSelect,
             sided: noselect_sided,
             when: String::new(),
+            repeat: false,
         });
     }
     // 一键直达：自己配了键才单独注册。**留空 = 跟弹出菜单共用那一颗**
@@ -568,6 +573,7 @@ pub fn sync(cx: &mut App) {
             target: Target::Magic,
             sided: magic.sided,
             when: String::new(),
+            repeat: false,
         });
     }
     // 每套菜单配置自己的呼出键（原版「菜单1 / 菜单2」同时可用的那种感觉）
@@ -582,6 +588,7 @@ pub fn sync(cx: &mut App) {
             target: Target::Profile(profile),
             sided: false,
             when: String::new(),
+            repeat: false,
         });
     }
     // 极简搜索框：自己一颗键，没开 / 没填就不注册
@@ -592,6 +599,7 @@ pub fn sync(cx: &mut App) {
             target: Target::QuickSearch,
             sided: quick.sided,
             when: String::new(),
+            repeat: false,
         });
     }
     settings::read(|settings| collect_hotkeys(&settings.items, &mut wanted));
@@ -664,6 +672,7 @@ pub fn sync(cx: &mut App) {
             when,
             conditional,
             when_text: item.when.clone(),
+            repeat: item.repeat,
         });
     }
 
@@ -696,6 +705,7 @@ struct Wanted {
     target: Target,
     sided: bool,
     when: String,
+    repeat: bool,
 }
 
 /// 这一条没生效：把上一次能用的那颗原样接回去（别因为改坏一行就全没了）。
@@ -713,6 +723,7 @@ fn keep_old(text: &str, target: Target, next: &mut Vec<Binding>) {
                 when: crate::when::Conditions::default(),
                 conditional: false,
                 when_text: String::new(),
+                repeat: binding.repeat,
             })
     });
     if let Some(binding) = old {
@@ -753,6 +764,7 @@ fn collect_hotkeys(items: &[settings::ItemSetting], out: &mut Vec<Wanted>) {
                     target: target(),
                     sided: item.hotkey_sided,
                     when: String::new(),
+                    repeat: false,
                 });
             }
             let local = item.hotkey_local.trim();
@@ -762,6 +774,7 @@ fn collect_hotkeys(items: &[settings::ItemSetting], out: &mut Vec<Wanted>) {
                     target: target(),
                     sided: item.hotkey_local_sided,
                     when: item.hotkey_local_when.clone(),
+                    repeat: false,
                 });
             }
         }
@@ -797,6 +810,8 @@ fn held_now() -> std::collections::HashSet<u16> {
 
 /// `Up` 后缀的条目：按键**抬起**这一刻触发。`~` 前缀同样生效。
 fn on_key_up(raw: RawKey) -> bool {
+    let mut cx = CtxOnce::new();
+    let blocked = crate::settings::foreground_blocked();
     let physical = win32::modifier_state();
     let caps_on = win32::caps_lock_on();
     let Ok(table) = TABLE.lock() else {
@@ -825,13 +840,13 @@ fn on_key_up(raw: RawKey) -> bool {
         if !probe.fits_with(Key::Vk(raw.vk), &physical, binding.sided, caps_on, &|_| true) {
             continue;
         }
-        if !binding.when.matches(&win32::input_context(binding.when.needs_mouse())) {
+        if !cx.ok(&binding.when) {
             continue;
         }
         if debug {
             hotkey_log(&format!("[hotkey] up 命中 #{} -> {:?}", binding.id, binding.target));
         }
-        if crate::settings::foreground_blocked() {
+        if blocked {
             return false;
         }
         // 组合的第一颗是鼠标键时：它的 up 要吞掉，否则松开右键会弹出
@@ -894,6 +909,8 @@ fn on_key(raw: RawKey) -> bool {
     {
         return true;
     }
+    let mut cx = CtxOnce::new();
+    let blocked = crate::settings::foreground_blocked();
     let caps_on = win32::caps_lock_on();
     let held = held_now();
     // 鼠标键也得能当「先按住的那颗」（`RButton+A`）：直接问系统它按着没
@@ -931,17 +948,14 @@ fn on_key(raw: RawKey) -> bool {
         }
         // 只有条件里写了 `mouse.` 才去取鼠标下那扇窗口：钩子里每按一个键都要判，
         // 多取一份现场就多一次开进程句柄
-        if !binding
-            .when
-            .matches(&win32::input_context(binding.when.needs_mouse()))
-        {
+        if !cx.ok(&binding.when) {
             if debug {
                 eprintln!("[hotkey] #{} 组合对上了，但生效条件不满足", binding.id);
             }
             continue;
         }
         // **禁用应用（黑名单）里不吞键**：不执行这条，但按键照常输出
-        if crate::settings::foreground_blocked() {
+        if blocked {
             if debug {
                 hotkey_log(&format!("[hotkey] #{} 命中但前台被禁用，放行", binding.id));
             }
@@ -953,7 +967,7 @@ fn on_key(raw: RawKey) -> bool {
         send(binding.id);
         // 「按住连发」：按住不放就按设置里的延迟 / 速率反复执行这一项
         if let Target::Item(id) = &binding.target {
-            if crate::settings::repeat_enabled(id) {
+            if binding.repeat {
                 let trigger = match binding.combo.second {
                     Some(Key::Mouse(part)) => RepeatTrigger::Mouse(part),
                     _ => RepeatTrigger::Key(raw.vk),
@@ -1028,6 +1042,8 @@ fn on_mouse(raw: RawMouse) -> bool {
     // 「第二颗也是鼠标」的组合（`RButton+LButton`）要靠这一份真实按键状态判：
     // 以前这里用的是 `fits()`，它内部把「第一颗按着吗」当成 false，
     // 于是所有鼠标+鼠标的组合永远匹配不上（用户实测）。
+    let mut cx = CtxOnce::new();
+    let blocked = crate::settings::foreground_blocked();
     let held_keys = held_now();
     let held_mouse = win32::mouse_buttons_down();
     let caps_on = win32::caps_lock_on();
@@ -1058,17 +1074,14 @@ fn on_mouse(raw: RawMouse) -> bool {
         }
         // 只有条件里写了 `mouse.` 才去取鼠标下那扇窗口：钩子里每按一个键都要判，
         // 多取一份现场就多一次开进程句柄
-        if !binding
-            .when
-            .matches(&win32::input_context(binding.when.needs_mouse()))
-        {
+        if !cx.ok(&binding.when) {
             if debug {
                 eprintln!("[hotkey] #{} 组合对上了，但生效条件不满足", binding.id);
             }
             continue;
         }
         // **禁用应用（黑名单）里不吞键**：不执行这条，但按键照常输出
-        if crate::settings::foreground_blocked() {
+        if blocked {
             if debug {
                 hotkey_log(&format!("[hotkey] #{} 命中但前台被禁用，放行", binding.id));
             }
@@ -1194,6 +1207,44 @@ fn start_repeat(item: u32, trigger: RepeatTrigger) -> bool {
         }
     });
     false
+}
+
+/// 一次按键里的生效条件判定：现场（`input_context`）**只取一次**。
+///
+/// 以前每条绑定都各自 `win32::input_context(...)` 一次，而它要
+/// `OpenProcess` + 查进程路径 + 取窗口类名 —— 19 条绑定 × 每次按键 = 几十次
+/// 进程查询，钩子线程直接被拖过 Windows 的低层钩子超时（1 秒），
+/// 系统就把钩子摘掉：用户看到的就是「菜单卡死、动不了」。
+struct CtxOnce {
+    plain: Option<crate::when::Context>,
+    mouse: Option<crate::when::Context>,
+}
+
+impl CtxOnce {
+    fn new() -> Self {
+        Self {
+            plain: None,
+            mouse: None,
+        }
+    }
+
+    /// 没有条件的绑定直接放行（大多数情况，零开销）。
+    fn ok(&mut self, conditions: &crate::when::Conditions) -> bool {
+        if conditions.is_empty() {
+            return conditions.problems().is_empty();
+        }
+        if conditions.needs_mouse() {
+            let ctx = self
+                .mouse
+                .get_or_insert_with(|| win32::input_context(true));
+            conditions.matches(ctx)
+        } else {
+            let ctx = self
+                .plain
+                .get_or_insert_with(|| win32::input_context(false));
+            conditions.matches(ctx)
+        }
+    }
 }
 
 fn send(id: u32) {
