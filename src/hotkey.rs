@@ -402,19 +402,9 @@ pub fn reason(text: &str) -> Option<&'static str> {
             "Not a hotkey - modifiers plus one main key, e.g. Ctrl+Alt+1 or XButton2",
         ));
     };
-    // 单按左键 / 右键：允许，但**必须**带 `~`（保留原功能）。
-    // 不带 ~ 就等于把全系统的点击吞掉 —— 连菜单自己都点不动。
-    // 单按中键放行：中键本来就没多少程序依赖，用户想屏蔽掉它也是合理的用法。
-    if combo.second.is_none()
-        && combo.mods == Mods::default()
-        && matches!(combo.key, Key::Mouse(MousePart::Left | MousePart::Right))
-        && !combo.gentle
-    {
-        return Some(crate::i18n::either(
-            "单按左键 / 右键要带 `~`（保留原功能），例如 `~RButton`：不带它会把全系统的点击都吞掉",
-            "A bare left/right click must use `~` (keep native function), e.g. `~RButton`",
-        ));
-    }
+    // 单按左键 / 右键现在也放行（用户明确要求「任意键都能设置」）。
+    // 面板里给这类组合**默认打开** `~`（保留原功能），但允许手动关掉 ——
+    // 关掉就等于把全系统的点击吞掉，那是用户自己的选择。
     None
 }
 
@@ -1743,17 +1733,17 @@ mod tests {
     }
 
     #[test]
-    /// 单按左右键必须带 `~`；中键可以不带（用户要「屏蔽中键」这个用法）
+    /// 任意键都能当快捷键（用户要求）：单按左/右/中键一律合法。
+    /// `~` 只是面板的**默认建议**（鼠标开头自动开），不再是硬性校验。
     #[test]
-    fn single_clicks_need_tilde_except_middle() {
-        assert!(reason("LButton").is_some());
-        assert!(reason("RButton").is_some());
-        assert!(reason("~LButton").is_none());
-        assert!(reason("~RButton").is_none());
-        assert!(reason("MButton").is_none());
-        assert!(reason("~MButton").is_none());
-        // 配了修饰键就不需要 ~
-        assert!(reason("Ctrl+LButton").is_none());
+    fn any_key_can_be_a_hotkey() {
+        for text in [
+            "LButton", "RButton", "MButton", "~LButton", "~RButton", "~MButton",
+            "Ctrl+LButton", "Clear", "LCtrl+Clear", "Pause", "Break", "Help",
+            "Kana", "OEM_1", "NumpadClear",
+        ] {
+            assert!(reason(text).is_none(), "{text} 应该能设");
+        }
     }
 
     /// `~` 前缀与 ` Up` 后缀（AHK 语法）
@@ -1899,13 +1889,13 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_click_is_refused_because_it_would_eat_every_click() {
-        // 只拦「纯单按左键 / 右键」；中键单按、以及鼠标键加别的键都放行
-        for text in ["LButton", "RButton", "lbutton", "rbutton"] {
-            assert!(!is_valid(text), "{text} 单按会把全系统的点击吞掉，得拦下来");
-            assert!(reason(text).is_some(), "{text} 要有说得出口的理由");
+    fn bare_clicks_are_allowed_now() {
+        // 用户要求「任意键都能设置」：单按左/右/中键都放行，
+        // 面板会默认给它们带上 `~`（保留原功能），也可以手动关掉。
+        for text in ["LButton", "RButton", "lbutton", "rbutton", "MButton"] {
+            assert!(is_valid(text), "{text} 现在允许单按");
         }
-        for text in ["MButton", "RButton+A", "LButton+XButton1", "XButton1+Q"] {
+        for text in ["RButton+A", "LButton+XButton1", "XButton1+Q"] {
             assert!(is_valid(text), "{text} 应该能用");
         }
         // 空串 = 没配，不算错

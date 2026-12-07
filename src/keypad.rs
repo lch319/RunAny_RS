@@ -258,7 +258,14 @@ fn main_rows() -> Vec<Vec<Key>> {
 /// 导航区 + 方向键（3 列，和主键区一样 6 行高）。
 fn nav_rows() -> Vec<Vec<Key>> {
     vec![
-        vec![k("PrtSc", "PrintScreen"), k("Scr", "ScrollLock"), k("Pause", "Pause")],
+        vec![
+            k("PrtSc", "PrintScreen"),
+            k("Scr", "ScrollLock"),
+            k("Pause", "Pause"),
+            // 键盘上有、但很多键盘没有独立印字的几颗（用户报 `Clear` 以前设不了）
+            k("Clear", "Clear"),
+            k("Help", "Help"),
+        ],
         vec![k("Ins", "Insert"), k("Home", "Home"), k("PgUp", "PageUp")],
         vec![k("Del", "Delete"), k("End", "End"), k("PgDn", "PageDown")],
         // 方向键（倒 T 字）
@@ -813,18 +820,21 @@ impl KeyPadView {
         }
     }
 
-    /// 自动带 `~` 的规则已经按用户要求取消：默认一律**关**，
-    /// 只有单按左键 / 右键仍然强制开（不带就会吞掉全系统的点击）。
+    /// 自动带 `~`：**开头那颗是左键 / 右键**时默认打开（保留原功能），
+    /// 但用户可以在面板里手动关掉（`tilde` 一旦被点过，就以他的选择为准）。
+    ///
+    /// 其余组合默认**关**（用户之前明确要去掉「无修饰键自动开」那条规则）。
     fn auto_tilde(&self) -> bool {
-        false
+        !self.append
+            && self
+                .mains
+                .first()
+                .is_some_and(|main| matches!(main.as_str(), "LButton" | "RButton"))
     }
 
-    /// 单按左键 / 右键：`~` 是**强制**的（不带就把全系统的点击吃了），开关不许点。
+    /// `~` 不再强制：单按左键 / 右键也能手动关掉（用户要求）。
     fn forced_tilde(&self) -> bool {
-        !self.append
-            && self.mods.is_empty()
-            && self.mains.len() == 1
-            && matches!(self.mains[0].as_str(), "LButton" | "RButton")
+        false
     }
 
     fn commit(&mut self, window: &mut Window, cx: &mut App) {
