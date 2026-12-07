@@ -1106,6 +1106,28 @@ fn on_mouse(raw: RawMouse) -> bool {
         });
         if !as_second_ready {
             crate::win32::arm_mouse_combo(mouse_bit(part));
+            // 这颗键**同时**还单独绑了动作（`XButton2` 弹菜单 + `XButton2+X`）：
+            // 按下先吞（免得左/右键状态卡住），短窗口内没有第二颗键就执行那条单键绑定。
+            let plain = table.iter().find_map(|binding| {
+                if binding.combo.second.is_none()
+                    && matches!(binding.combo.key, Key::Mouse(p) if p == part)
+                {
+                    Some(binding.id)
+                } else {
+                    None
+                }
+            });
+            if let Some(id) = plain {
+                crate::win32::mark_mouse_plain(mouse_bit(part));
+                let bit = mouse_bit(part);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    // 组合用掉了就不再执行单键那条
+                    if !crate::win32::mouse_combo_used(bit) {
+                        send(id);
+                    }
+                });
+            }
             return true;
         }
     }

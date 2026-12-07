@@ -2599,6 +2599,10 @@ mod imp {
                             .fetch_and(!up_bit, std::sync::atomic::Ordering::Relaxed)
                             & up_bit
                             != 0;
+                        let plain = MOUSE_ARMED_PLAIN
+                            .fetch_and(!up_bit, std::sync::atomic::Ordering::Relaxed)
+                            & up_bit
+                            != 0;
                         // 按下时被我们吞了（因为它在等 `右键+X` 这种组合）：
                         // - 组合用掉了 → up 也吞，目标程序一次都收不到（不会「按着不放」）
                         // - 组合没用上 → 把这次点击**补发**回去，单按右键照旧弹它自己的菜单
@@ -2608,7 +2612,9 @@ mod imp {
                         // 组合没用上（只按了右键、没按第二颗）：补发一次真实点击，
                         // 单按右键照旧弹它自己的菜单 —— 否则「配了 RButton+1 之后
                         // 右键就废了」。用上了就整颗吞掉。
-                        if armed && !used {
+                        // 单独绑了动作（`XButton2` 弹菜单）：不补发点击 ——
+                        // 由 hotkey 的短窗口去执行那条绑定。
+                        if armed && !used && !plain {
                             replay_mouse_click(up_bit);
                         }
                         if used || armed {
@@ -3917,6 +3923,9 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     /// 「这次按下已经被组合用掉了」——抬起时要吞掉，别让目标程序收到右键
     /// （否则 `RButton+A` 触发之后，松开右键会弹它自己的右键菜单）
     static MOUSE_USED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    /// 「这颗键还单独绑着别的动作」：按下被组合预吞后，抬起时**不要**补发点击，
+    /// 交给 hotkey 那边延时执行那条单键绑定（`XButton2` 弹菜单 + `XButton2+X` 两件事）
+    static MOUSE_ARMED_PLAIN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
     /// 补发一次鼠标点击（我们自己注入的，钩子会放行）。
     ///
@@ -3975,6 +3984,18 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         if bit != 0 {
             MOUSE_ARMED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    /// 这颗键还单独绑着动作：抬起时不要补发点击。
+    pub fn mark_mouse_plain(bit: u8) {
+        if bit != 0 {
+            MOUSE_ARMED_PLAIN.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// 组合用掉了没有。
+    pub fn mouse_combo_used(bit: u8) -> bool {
+        MOUSE_USED.load(std::sync::atomic::Ordering::Relaxed) & bit != 0
     }
 
     /// 组合真的触发了：抬起时把这颗键的 up 吞掉。
@@ -5197,7 +5218,7 @@ pub use imp::{
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
-    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo,
+    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used,
     ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
