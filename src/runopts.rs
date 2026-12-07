@@ -14,9 +14,53 @@ use std::collections::BTreeMap;
 
 use crate::settings::run_opts::{self, OnRun, WindowState};
 
+/// 「怎么把这条命令跑起来」。
+///
+/// - `Direct`（默认，空串）：交给 `cmd /C` 起一个，和以前一样
+/// - `Ahk`：AHK v1 的 `Run` 语义 —— ShellExecute 打开，能开网址 / 文档 / 文件夹，
+///   程序路径不用加引号（系统自己解析）
+/// - `Cmd`：开一个**看得见**的命令行窗口跑（`cmd /C`，不带 CREATE_NO_WINDOW）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RunMode {
+    #[default]
+    Direct,
+    Ahk,
+    Cmd,
+}
+
+impl RunMode {
+    pub const ALL: [RunMode; 3] = [RunMode::Direct, RunMode::Ahk, RunMode::Cmd];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            RunMode::Direct => "",
+            RunMode::Ahk => "ahk",
+            RunMode::Cmd => "cmd",
+        }
+    }
+
+    pub fn from_key(key: &str) -> RunMode {
+        match key.trim() {
+            "ahk" => RunMode::Ahk,
+            "cmd" => RunMode::Cmd,
+            _ => RunMode::Direct,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RunMode::Direct => "直接启动",
+            RunMode::Ahk => "AHK Run",
+            RunMode::Cmd => "命令行窗口",
+        }
+    }
+}
+
 /// 一条「运行程序」动作解析好的选项。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Options {
+    /// 怎么跑起来（`run_opts::MODE`）
+    pub mode: RunMode,
     pub as_admin: bool,
     /// 追加到命令后面的参数
     pub args: String,
@@ -41,6 +85,7 @@ impl Options {
                 .filter(|value| !value.is_empty())
         };
         Options {
+            mode: RunMode::from_key(params.get(run_opts::MODE).map(String::as_str).unwrap_or("")),
             as_admin: matches!(params.get(run_opts::RUNAS).map(String::as_str), Some("1" | "true" | "on")),
             args: get(run_opts::ARGS).unwrap_or_default(),
             on_run: OnRun::from_key(params.get(run_opts::ONRUN).map(String::as_str).unwrap_or("")),
@@ -66,7 +111,8 @@ impl Options {
 
     /// 全是默认值时不用写进配置（省得每条动作都拖一串空参数）。
     pub fn is_default(&self) -> bool {
-        !self.as_admin
+        self.mode == RunMode::Direct
+            && !self.as_admin
             && self.args.trim().is_empty()
             && self.on_run == OnRun::Again
             && self.on_run_keys.is_empty()
@@ -78,6 +124,7 @@ impl Options {
     /// 全清回「原样再启动一次」（面板上的「恢复默认」用）。
     pub fn reset(&mut self) {
         *self = Options {
+            mode: RunMode::Direct,
             as_admin: false,
             args: String::new(),
             on_run: OnRun::Again,
@@ -100,6 +147,9 @@ impl Options {
                 params.remove(key);
             }
         };
+        if self.mode != RunMode::Direct {
+            set(run_opts::MODE, Some(self.mode.key().to_string()));
+        }
         set(run_opts::RUNAS, self.as_admin.then(|| "1".to_string()));
         set(
             run_opts::ARGS,
@@ -369,6 +419,7 @@ mod tests {
     #[test]
     fn round_trips_through_params() {
         let wanted = Options {
+            mode: RunMode::Direct,
             boot_first: false,
             boot_wait_ms: 8000,
             boot_extra_ms: 500,
@@ -447,9 +498,25 @@ mod tests {
         assert!(!called.get(), "空命令不该去启动任何东西");
     }
 
+    /// 「运行方式」要能存进参数表、也能读回来
+    #[test]
+    fn run_mode_round_trips() {
+        let mut options = Options::default();
+        options.mode = RunMode::Ahk;
+        let mut params = BTreeMap::new();
+        options.write(&mut params);
+        assert_eq!(params.get(run_opts::MODE).map(String::as_str), Some("ahk"));
+        assert_eq!(Options::from_params(&params).mode, RunMode::Ahk);
+        // 默认值不写进参数表
+        let mut plain = BTreeMap::new();
+        Options::default().write(&mut plain);
+        assert!(!plain.contains_key(run_opts::MODE));
+    }
+
     #[test]
     fn reset_goes_back_to_the_defaults() {
         let mut options = Options {
+            mode: RunMode::Direct,
             boot_first: false,
             boot_wait_ms: 8000,
             boot_extra_ms: 500,

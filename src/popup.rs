@@ -1682,9 +1682,29 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             let command = quote_program(&command);
             // 管理员 / 已在运行的处置 / 工作目录 / 窗口状态都在 `runopts` 里分叉，
             // 没有这些参数时还是走原来那条「交给 shell 起一个」的路
-            crate::runopts::execute(cx, &command, &step.params, |line| {
-                spawn_command(line).map_err(|err| err.to_string())
-            })
+            // 「运行方式」：AHK Run（ShellExecute）/ 命令行窗口 / 直接启动
+            let mode = crate::runopts::RunMode::from_key(
+                step.params
+                    .get(crate::settings::run_opts::MODE)
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            );
+            match mode {
+                crate::runopts::RunMode::Ahk => {
+                    // AHK 的 `Run`：交给系统 ShellExecute。网址、文档、带空格路径
+                    // 都能直接开，不需要我们替它加引号
+                    let (program, args) = split_program(&command);
+                    crate::win32::shell_execute(&program, &args)
+                        .map_err(|err| err.to_string())
+                }
+                crate::runopts::RunMode::Cmd => spawn_command_visible(&command)
+                    .map_err(|err| err.to_string()),
+                crate::runopts::RunMode::Direct => {
+                    crate::runopts::execute(cx, &command, &step.params, |line| {
+                        spawn_command(line).map_err(|err| err.to_string())
+                    })
+                }
+            }
         }
         ActionKind::Url => {
             if value.is_empty() {
@@ -1830,9 +1850,15 @@ fn quote_program(command: &str) -> String {
     if text.is_empty() || text.starts_with('"') {
         return text.to_string();
     }
+    // 整条就是一个存在的文件（路径里有空格、但没有任何参数）：
+    // 这种也要引起来，否则 `cmd /C` 会把它拆成好几截。
+    if std::path::Path::new(text).is_file() {
+        return format!("\"{text}\"");
+    }
     if !text.contains(' ') {
         return text.to_string();
     }
+    // 逐个空格当作「程序 / 参数」的分界，取**最长**的那个存在的文件
     let mut best: Option<&str> = None;
     for (index, _) in text.match_indices(' ') {
         let candidate = &text[..index];
@@ -1844,6 +1870,61 @@ fn quote_program(command: &str) -> String {
         Some(program) => format!("\"{program}\"{}", &text[program.len()..]),
         None => text.to_string(),
     }
+}
+
+/// 把一条命令行拆成「程序 + 参数」：ShellExecute 要分开给。
+///
+/// `"C:\a b\app.exe" --x` → (`C:\a b\app.exe`, `--x`)
+/// `C:\a b\app.exe --x`   → (`C:\a b\app.exe`, `--x`)，靠「哪一段真的存在」来断句
+fn split_program(command: &str) -> (String, String) {
+    let text = command.trim();
+    if let Some(rest) = text.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            let program = rest[..end].to_string();
+            let args = rest[end + 1..].trim_start().to_string();
+            return (program, args);
+        }
+    }
+    if std::path::Path::new(text).is_file() {
+        return (text.to_string(), String::new());
+    }
+    let mut best: Option<&str> = None;
+    for (index, _) in text.match_indices(' ') {
+        let candidate = &text[..index];
+        if std::path::Path::new(candidate).is_file() {
+            best = Some(candidate);
+        }
+    }
+    match best {
+        Some(program) => (
+            program.to_string(),
+            text[program.len()..].trim_start().to_string(),
+        ),
+        None => {
+            // 找不到文件：按第一个空格拆（`notepad.exe x.txt` 这种）
+            match text.split_once(' ') {
+                Some((program, args)) => (program.to_string(), args.trim_start().to_string()),
+                None => (text.to_string(), String::new()),
+            }
+        }
+    }
+}
+
+/// 开一个**看得见**的命令行窗口跑这条命令（「命令行窗口」模式）。
+fn spawn_command_visible(command: &str) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let command = command.trim();
+    let mut line = std::process::Command::new("cmd");
+    if command.starts_with('"') {
+        line.arg("/S").arg("/C");
+        line.raw_arg(format!("\"{command}\""));
+    } else {
+        line.arg("/C");
+        line.raw_arg(command);
+    }
+    line.creation_flags(0x0000_0010) // CREATE_NEW_CONSOLE：看得见
+        .spawn()
+        .map(|_| ())
 }
 
 fn spawn_command(command: &str) -> std::io::Result<()> {
@@ -3356,6 +3437,11 @@ mod tests {
         assert!(fixed.starts_with('"'), "带空格的程序路径要加引号: {fixed}");
         assert!(fixed.contains(&program), "引号要包住程序本身: {fixed}");
         assert!(fixed.ends_with("arg.txt"), "参数保持原样: {fixed}");
+        // 整条就是一个带空格的路径（用户实际遇到的写法）→ 整体加引号
+        let only_path = exe.display().to_string();
+        let fixed_only = super::quote_program(&only_path);
+        assert!(fixed_only.starts_with('"') && fixed_only.ends_with('"'), "{fixed_only}");
+
         // 本来就没空格：一个字都不改
         assert_eq!(super::quote_program("notepad.exe a.txt"), "notepad.exe a.txt");
     }

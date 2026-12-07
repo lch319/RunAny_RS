@@ -1911,6 +1911,26 @@ impl ItemEditor {
             );
         }
 
+        // 运行方式：直接启动 / AHK Run（ShellExecute）/ 命令行窗口
+        let mut mode_chips = div().flex().flex_wrap().items_center().gap(px(4.));
+        for mode in crate::runopts::RunMode::ALL {
+            let selected = options.mode == mode;
+            mode_chips = mode_chips.child(
+                chip(
+                    format!("run-mode-{}", mode.key()),
+                    mode.label().to_string(),
+                    selected,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if let Some(panel) = this.run_panel.as_mut() {
+                        panel.options.mode = mode;
+                    }
+                    window.refresh();
+                    cx.notify();
+                })),
+            );
+        }
+
         let mut onrun_chips = div().flex().flex_wrap().items_center().gap(px(4.));
         for mode in OnRun::ALL {
             let selected = options.on_run == mode;
@@ -2061,6 +2081,14 @@ impl ItemEditor {
                     .gap(px(2.))
                     .child(label_small("参数"))
                     .child(input_box(&panel.args)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(label_small("运行方式"))
+                    .child(mode_chips),
             )
             .child(
                 div()

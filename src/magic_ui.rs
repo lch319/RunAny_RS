@@ -153,11 +153,12 @@ impl RuleUi {
             .as_ref()
             .map(|rule| rule.note.clone())
             .unwrap_or_default();
-        // 一条规则配一个菜单项：新建规则时**当场建好**那个项，不再让用户
-        // 从一堆已有项里挑（挑错了规则就永远指向别的东西）。
+        // 一条规则配一个菜单项。**新建规则时不建**：以前打开弹窗就
+        // `create_target`，用户没点保存也会多出一个直达项（用户实测）。
+        // 现在只有点保存那一刻才真正建（见 `save`），取消就什么都不留下。
         let target = match stored.as_ref() {
             Some(rule) => Some(rule.target.clone()).filter(|target| !target.trim().is_empty()),
-            None => crate::magic::create_target(cx, false).into(),
+            None => None,
         };
 
         let patterns = cx.new(|cx| {
@@ -172,7 +173,7 @@ impl RuleUi {
         let note = cx.new(|cx| {
             TextInput::new(
                 note_text,
-                crate::i18n::t("给自己看的备注（显示在规则行上）"),
+                crate::i18n::t("名称：这条规则是干嘛用的（显示在规则行上）"),
                 11.5,
                 cx,
             )
@@ -229,10 +230,33 @@ impl RuleUi {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.target.clone() else {
-            self.error = Some(crate::i18n::t("先选一个「命中之后跑」的直达项").to_string());
-            cx.notify();
-            return;
+        // 还没选直达项：现在建一个（名字沿用上面填的「名称」，没填就用表达式）
+        let target = match self.target.clone() {
+            Some(target) => target,
+            None => {
+                let id = crate::magic::create_target(cx, false);
+                let note_text = self.note.read(cx).text().trim().to_string();
+                let pattern_text = self.patterns.read(cx).text().trim().to_string();
+                let name = if !note_text.is_empty() {
+                    Some(note_text)
+                } else if !pattern_text.is_empty() {
+                    Some(pattern_text)
+                } else {
+                    None
+                };
+                if let Some(name) = name {
+                    let id_for_label = id.clone();
+                    settings::update(cx, move |settings| {
+                        if let Some(path) = settings.find_path(&id_for_label) {
+                            if let Some(item) = settings.node_mut(&path) {
+                                item.label = name;
+                            }
+                        }
+                    });
+                }
+                self.target = Some(id.clone());
+                id
+            }
         };
         let kind = self.kind;
         // 一条规则只有**一个**表达式，整段都算（多行匹配时表达式本身就能跨行）。
@@ -835,7 +859,8 @@ impl Render for RuleUi {
                     .child(error)
             }));
 
-        let can_save = self.target.is_some()
+        // 直达项可以「保存时再建」，所以不再拿 target 当保存前提
+        let can_save = true
             && (!self.kind.needs_pattern() || !self.patterns.read(cx).text().trim().is_empty());
 
         let footer = div()

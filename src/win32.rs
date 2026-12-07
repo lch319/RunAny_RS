@@ -4074,6 +4074,36 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         mouse_buttons_down().iter().any(|down| *down)
     }
 
+    /// Android 风格…… 不，只是「让系统自己开」：ShellExecute 打开程序 / 文档 / 网址。
+    ///
+    /// 这就是 AHK v1 的 `Run` 在做的事（`ShellExecuteExW`）：路径带不带引号、
+    /// 是不是 exe 都不重要，系统按关联去处理。
+    pub fn shell_execute(program: &str, args: &str) -> Result<(), String> {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        fn wide(text: &str) -> Vec<u16> {
+            text.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        let verb = wide("open");
+        let file = wide(program);
+        let params = wide(args);
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                params.as_ptr(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        // ShellExecuteW 返回值 <= 32 就是失败（32 = 成功起了一个进程）
+        if result <= 32 {
+            return Err(format!("系统拒绝打开（ShellExecute 返回 {result}）"));
+        }
+        Ok(())
+    }
+
     pub fn mouse_buttons_down() -> [bool; 5] {
         // 优先用钩子自己记的位图（物理按下立刻就能读到）；
         // 钩子还没收到过事件（比如刚启动）时再退回系统查询。
@@ -5263,7 +5293,7 @@ pub use imp::{
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
-    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used,
+    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute,
     ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,

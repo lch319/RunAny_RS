@@ -6867,8 +6867,22 @@ impl SettingsView {
 
     fn delete_magic_rule(&mut self, id: &str, cx: &mut Context<Self>) {
         let id = id.to_string();
+        // 直达项和规则是一对一：规则没了，那个项也不该留在菜单里
+        let target = settings::read(|settings| {
+            settings
+                .magic
+                .rules
+                .iter()
+                .find(|rule| rule.id == id)
+                .map(|rule| rule.target.clone())
+        });
         settings::update(cx, move |settings| {
             settings.magic.rules.retain(|rule| rule.id != id);
+            if let Some(target) = target {
+                if let Some(path) = settings.find_path(&target) {
+                    settings.remove_at(&path);
+                }
+            }
         });
         cx.notify();
     }

@@ -617,6 +617,8 @@ pub mod run_opts {
     pub const ONRUN_KEYS: &str = "onrun_keys";
     /// 追加到命令行后面的参数（和「程序」分开填，改的时候不用动那串路径）
     pub const ARGS: &str = "args";
+    /// 运行方式：见 `runopts::RunMode`（空串 = 直接启动，和以前一样）
+    pub const MODE: &str = "mode";
     /// 工作文件夹
     pub const WORKDIR: &str = "workdir";
     /// 窗口状态（见 [`WindowState`]）
