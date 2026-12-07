@@ -461,6 +461,16 @@ fn main_token(part: &str) -> Option<String> {
 ///
 /// 多组（`Ctrl+A Delete` 这种序列）不猜：面板只管一组，剩下的用户自己接着点。
 fn seed(text: &str) -> (Vec<String>, Vec<String>) {
+    // 先把 AHK 的 `~` 前缀 / ` Up` 后缀剥掉：它们不是按键，但会被
+    // `split_whitespace` 当成第二个词，导致「打开面板时一个键都不亮」。
+    let mut owned = text.trim().to_string();
+    if let Some(rest) = owned.strip_prefix('~') {
+        owned = rest.trim().to_string();
+    }
+    if owned.to_ascii_lowercase().ends_with(" up") {
+        owned = owned[..owned.len() - 3].trim_end().to_string();
+    }
+    let text = owned.as_str();
     let mut combos = text.split_whitespace();
     let Some(first) = combos.next() else {
         return (Vec::new(), Vec::new());
@@ -639,6 +649,13 @@ pub fn open(target: Entity<TextInput>, append: bool, sided: Option<SidedTarget>,
         width = width.min(f32::from(screen.size.width) - 60.0);
         height = height.min(f32::from(screen.size.height) - 60.0);
     }
+    // 打开面板时按输入框里现有的写法恢复两个开关（`~` 前缀 / `Up` 后缀）
+    let (tilde_on, up_on) = {
+        let text = target.read(cx).text().trim().to_string();
+        let tilde = text.starts_with('~');
+        let up = text.to_ascii_lowercase().ends_with(" up");
+        (tilde, up)
+    };
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let opened = cx.open_window(
         WindowOptions {
@@ -663,6 +680,8 @@ pub fn open(target: Entity<TextInput>, append: bool, sided: Option<SidedTarget>,
                 sided: sided_on,
                 sided_target: sided,
                 media_open: false,
+                tilde: tilde_on,
+                on_up: up_on,
                 zoom: 1.0,
                 _subs: Vec::new(),
                 focus: cx.focus_handle(),
@@ -750,6 +769,10 @@ pub struct KeyPadView {
     sided_target: Option<SidedTarget>,
     /// 键盘上没画的那一片（音量 / 播放 / 浏览器）是不是展开着
     media_open: bool,
+    /// AHK 的 `~` 前缀：触发时**不屏蔽**按键原有功能
+    tilde: bool,
+    /// AHK 的 `Up` 后缀：**松开**时触发，而不是按下
+    on_up: bool,
     _subs: Vec<gpui::Subscription>,
     focus: gpui::FocusHandle,
 }
@@ -784,12 +807,21 @@ impl KeyPadView {
     fn commit(&mut self, window: &mut Window, cx: &mut App) {
         // 没选任何键 = 清空这一条（以前 `compose` 返回 None 就直接 return，
         // 表现成「清空后点了没反应」）
-        let Some(text) = compose(&self.mods, &self.mains, self.append) else {
+        let Some(mut text) = compose(&self.mods, &self.mains, self.append) else {
             self.target
                 .update(cx, |input, cx| input.set_text(String::new(), cx));
             window.remove_window();
             return;
         };
+        // AHK 的 `~` / `Up`：只对「一条快捷键」有意义，追加序列（发送按键）不加
+        if !self.append {
+            if self.tilde {
+                text = format!("~{text}");
+            }
+            if self.on_up {
+                text = format!("{text} Up");
+            }
+        }
         let existing = self.target.read(cx).text().to_string();
         let text = merge_text(&existing, &text, self.append);
         self.target
@@ -833,6 +865,14 @@ impl KeyPadView {
             .to_string(),
             crate::i18n::t(
                 "鼠标键：左键、右键、中键要配着 Ctrl / Alt / Shift / Win 用（单按会把全系统的点击都吞掉）；侧键和滚轮可以单用。小键盘按 NumLock 分两套名字",
+            )
+            .to_string(),
+            crate::i18n::t(
+                "「~ 保留原功能」：写法变成 ~Ctrl+Alt+M —— 触发菜单的同时，这组键本来要打出的字符照样发给当前程序（显示 / 隐藏菜单两不误）",
+            )
+            .to_string(),
+            crate::i18n::t(
+                "「Up 松开触发」：写法变成 Ctrl+Alt+M Up —— 松开 M 的那一刻才触发，而不是按下时（适合「按住看、松开定」的用法）",
             )
             .to_string(),
         ];
@@ -1001,6 +1041,65 @@ impl Render for KeyPadView {
                     }))
                     .child(crate::i18n::t("左右分开"))
                     .child(if sided { "开" } else { "关" }),
+            );
+        }
+
+        // AHK 的两个前缀/后缀开关：`~`（触发时保留按键原有功能）和 `Up`（松开时触发）。
+        // 只对「一条快捷键」有意义，追加序列（发送按键）里不出现。
+        if !self.append {
+            let tilde = self.tilde;
+            header = header.child(
+                div()
+                    .id("kp-tilde")
+                    .h(px(24.))
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded(px(6.))
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .bg(if tilde { theme::accent_soft() } else { theme::track() })
+                    .text_color(if tilde {
+                        theme::accent()
+                    } else {
+                        theme::ui_text_secondary()
+                    })
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.tilde = !this.tilde;
+                        window.refresh();
+                        cx.notify();
+                    }))
+                    .child("~ 保留原功能")
+                    .child(if tilde { "开" } else { "关" }),
+            );
+            let on_up = self.on_up;
+            header = header.child(
+                div()
+                    .id("kp-up")
+                    .h(px(24.))
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded(px(6.))
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .bg(if on_up { theme::accent_soft() } else { theme::track() })
+                    .text_color(if on_up {
+                        theme::accent()
+                    } else {
+                        theme::ui_text_secondary()
+                    })
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.on_up = !this.on_up;
+                        window.refresh();
+                        cx.notify();
+                    }))
+                    .child("Up 松开触发")
+                    .child(if on_up { "开" } else { "关" }),
             );
         }
 

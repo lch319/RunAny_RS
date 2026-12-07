@@ -130,6 +130,11 @@ pub struct Combo {
     caps: bool,
     /// 双键组合的第二颗（`1+2`：按住 1 再按 2 才触发）
     second: Option<Key>,
+    /// 写法前面带 `~`（AHK 的波浪号）：触发时**不屏蔽**按键原有功能
+    /// —— 钩子照常把这次按键放给系统 / 目标程序。
+    gentle: bool,
+    /// 写法后面带 `Up`（AHK 的 `Up`）：**松开**时触发，而不是按下时。
+    on_up: bool,
 }
 
 impl Combo {
@@ -283,6 +288,21 @@ pub fn registered() -> usize {
 
 /// 文本 → 组合键。认不出来（空串、`Ctrl+`、`Ctrl+M+N`）返回 `None`。
 pub fn parse(text: &str) -> Option<Combo> {
+    // `~` 前缀（AHK 的波浪号）与 ` Up` 后缀（AHK 的 Up）先剥掉，再按普通写法解析。
+    // 加上它们之后写法里就是「修饰键 + 主键（+ 第二颗）」。
+    let mut raw = text.trim();
+    let mut gentle = false;
+    if let Some(rest) = raw.strip_prefix('~') {
+        gentle = true;
+        raw = rest.trim();
+    }
+    let mut on_up = false;
+    let lowered = raw.to_ascii_lowercase();
+    if lowered.ends_with(" up") {
+        on_up = true;
+        raw = raw[..raw.len() - 3].trim_end();
+    }
+    let text = raw;
     let mut mods = Mods::default();
     let mut key: Option<Key> = None;
     let mut caps = false;
@@ -330,7 +350,14 @@ pub fn parse(text: &str) -> Option<Combo> {
     }
     let key = key?;
     // 只有修饰键没有主键（`Ctrl+Alt`）不算
-    Some(Combo { mods, key, caps, second })
+    Some(Combo {
+        mods,
+        key,
+        caps,
+        second,
+        gentle,
+        on_up,
+    })
 }
 
 /// 这个写法能不能用（设置界面用来标红）。
@@ -763,16 +790,56 @@ fn held_now() -> std::collections::HashSet<u16> {
         .unwrap_or_default()
 }
 
+/// `Up` 后缀的条目：按键**抬起**这一刻触发。`~` 前缀同样生效。
+fn on_key_up(raw: RawKey) -> bool {
+    let physical = win32::modifier_state();
+    let caps_on = win32::caps_lock_on();
+    let Ok(table) = TABLE.lock() else {
+        return false;
+    };
+    let debug = std::env::var_os("GPUI_MENU_DEBUG_HOTKEY").is_some();
+    let mut swallow = false;
+    for binding in table.iter() {
+        if !binding.combo.on_up {
+            continue;
+        }
+        // 双键组合（`RButton+A Up`）等的是**第二颗**抬起
+        let trigger = binding.combo.second.unwrap_or(binding.combo.key);
+        if trigger != Key::Vk(raw.vk) {
+            continue;
+        }
+        // 只比修饰键：这一刻「先按住的那颗」可能已经松开，不再要求它还按着
+        let probe = Combo { key: trigger, second: None, ..binding.combo };
+        if !probe.fits_with(Key::Vk(raw.vk), &physical, binding.sided, caps_on, &|_| true) {
+            continue;
+        }
+        if !binding.when.matches(&win32::input_context(binding.when.needs_mouse())) {
+            continue;
+        }
+        if debug {
+            hotkey_log(&format!("[hotkey] up 命中 #{} -> {:?}", binding.id, binding.target));
+        }
+        if crate::settings::foreground_blocked() {
+            return false;
+        }
+        send(binding.id);
+        swallow = !binding.combo.gentle;
+        break;
+    }
+    swallow
+}
+
 fn on_key(raw: RawKey) -> bool {
-    // 抬起也要记：双键组合要知道第一颗还有没有按着
+    // 抬起：先看有没有「`Up` 后缀」的条目要在这一刻触发，再维护按住表
     if !raw.down {
+        let fired = on_key_up(raw);
         if let Ok(mut set) = HELD
             .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
             .lock()
         {
             set.remove(&raw.vk);
         }
-        return false;
+        return fired;
     }
     if let Ok(mut set) = HELD
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
@@ -815,6 +882,10 @@ fn on_key(raw: RawKey) -> bool {
         MousePart::WheelUp | MousePart::WheelDown => false,
     };
     for binding in table.iter() {
+        // `Up` 后缀的条目等抬起那一拍，这里不碰、也不吞
+        if binding.combo.on_up {
+            continue;
+        }
         let is_held = |key: Key| match key {
             Key::Vk(vk) => held.contains(&vk),
             Key::Mouse(part) => mouse_held(part),
@@ -828,7 +899,8 @@ fn on_key(raw: RawKey) -> bool {
         // `RButton+A` 这种：触发靠的是 A，但右键还按着 —— 抬起时把它吞掉，
         // 不然松开右键会弹出目标程序自己的右键菜单（用户实测）。
         if let Key::Mouse(p) = binding.combo.key {
-            if binding.combo.second.is_some() {
+            // `~` 前缀的条目不占用这次按键：不吞、也不记「用掉了」
+            if binding.combo.second.is_some() && !binding.combo.gentle {
                 crate::win32::consume_mouse_combo(mouse_bit(p));
             }
         }
@@ -854,7 +926,7 @@ fn on_key(raw: RawKey) -> bool {
             hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
         }
         send(binding.id);
-        return true;
+        return !binding.combo.gentle;
     }
     false
 }
@@ -898,9 +970,10 @@ fn on_mouse(raw: RawMouse) -> bool {
     // 这颗键要是某条「鼠标键 + 别的键」组合的第一颗，就先记上：
     // 等会儿真触发了，抬起时要吞掉，别让目标程序弹它的右键菜单
     let combo_key = |binding: &Binding| matches!(binding.combo.key, Key::Mouse(p) if p == part);
-    let armed_for_combo = table
-        .iter()
-        .any(|binding| combo_key(binding) && binding.combo.second.is_some());
+    // `~` 前缀的条目本来就不占用这次按键，别为它预吞
+    let armed_for_combo = table.iter().any(|binding| {
+        combo_key(binding) && binding.combo.second.is_some() && !binding.combo.gentle
+    });
     if armed_for_combo {
         // **左键不吞**：吞了 down 就等于全系统的「拖选 / 框选 / 拖拽」都失效
         // （用户实测）。左键的组合靠「按住左键再按第二颗」触发，见 `on_key`。
@@ -935,12 +1008,15 @@ fn on_mouse(raw: RawMouse) -> bool {
             return false;
         }
         // 鼠标这一下算用掉了：抬起时要吞掉 up（别让目标程序弹自己的右键菜单）
-        crate::win32::consume_mouse_combo(mouse_bit(part));
+        // `~` 前缀的条目**不**占用这次点击（AHK 的波浪号语义）
+        if !binding.combo.gentle {
+            crate::win32::consume_mouse_combo(mouse_bit(part));
+        }
         if debug {
             hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
         }
         send(binding.id);
-        return true;
+        return !binding.combo.gentle;
     }
     false
 }
@@ -1342,6 +1418,24 @@ mod tests {
     }
 
     #[test]
+    /// `~` 前缀与 ` Up` 后缀（AHK 语法）
+    #[test]
+    fn tilde_prefix_and_up_suffix_parse() {
+        let plain = parse("Ctrl+Alt+M").unwrap();
+        assert!(!plain.gentle && !plain.on_up);
+
+        let gentle = parse("~Ctrl+Alt+M").unwrap();
+        assert!(gentle.gentle && !gentle.on_up);
+        assert_eq!(gentle.key, plain.key);
+        assert_eq!(gentle.mods.ctrl, plain.mods.ctrl);
+
+        let up = parse("Ctrl+Alt+M Up").unwrap();
+        assert!(up.on_up && !up.gentle);
+
+        let both = parse("~Ctrl+Alt+M up").unwrap();
+        assert!(both.gentle && both.on_up);
+    }
+
     /// 双键组合按「第一颗 + 第二颗」一起判重。
     ///
     /// 以前只比第一颗，于是 `RButton+1` / `RButton+2` / `RButton+3` 全被判成
