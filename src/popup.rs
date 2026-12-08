@@ -1707,8 +1707,6 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             // 只填了文件名（没有 `\` 没有 `:`）就去本地索引里补成完整路径：
             // `cmd` 自己只会按 PATH 找，装进 Program Files 的那些它找不到。
             let command = crate::progindex::resolve_command(&command);
-            // 程序路径带空格、用户又没加引号：这里补上（AHK 的 Run 也是这么处理的）
-            let command = quote_program(&command);
             // 管理员 / 已在运行的处置 / 工作目录 / 窗口状态都在 `runopts` 里分叉，
             // 没有这些参数时还是走原来那条「交给 shell 起一个」的路
             // 「运行方式」：AHK Run（ShellExecute）/ 命令行窗口 / 直接启动
@@ -1720,21 +1718,18 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             );
             match mode {
                 crate::runopts::RunMode::Ahk => {
-                    // AHK 的 `Run`：**整条命令行**交给系统（CreateProcessW）。
-                    // 以前交给 ShellExecute，「cmd.exe /K ping …」会被当成文档，
-                    // 拉起来的是 WinSxS 里那份 32 位 cmd，参数全乱（用户实测报错）。
+                    // AHK 的 `Run`：**原样**把整条命令行交给系统，一个字符都不改
+                    // （不加引号、不拆程序/参数、不补路径 —— 用户明确要求）。
+                    // 只把换行拍平，因为命令行里换行等于「第二条命令」。
                     let line = command.replace(['\r', '\n'], " ").trim().to_string();
                     if crate::win32::create_process(&line).is_ok() {
                         return Ok(());
                     }
-                    // 网址 / 文档 / 带空格的文档路径这些 CreateProcess 起不来的，
-                    // 退回 ShellExecute（AHK 对这类也是交给系统外壳关联）
-                    let (program, args) = split_program(&line);
-                    let resolved = crate::win32::resolve_on_path(&program).unwrap_or(program);
-                    crate::win32::shell_execute(&resolved, &args)
-                        .map_err(|err| err.to_string())
+                    // 网址 / 文档关联这类 CreateProcess 起不来的，整条丢给外壳
+                    crate::win32::shell_execute(&line, "").map_err(|err| err.to_string())
                 }
-                crate::runopts::RunMode::Cmd => spawn_command_visible(&command)
+                // 命令行窗口：开一个看得见的窗口，命令原样丢进去（不做引号处理）
+                crate::runopts::RunMode::Cmd => spawn_command_raw(&command)
                     .map_err(|err| err.to_string()),
                 crate::runopts::RunMode::Direct => {
                     // `… cmd.exe /K ping … ` 这种「要开一个命令行窗口」的写法，
@@ -1747,6 +1742,8 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
                     if console_style && crate::win32::create_process(&command).is_ok() {
                         return Ok(());
                     }
+                    // 直接启动：路径带空格又没写引号时替用户补上（老行为，别的模式不再这么干）
+                    let command = quote_program(&command);
                     crate::runopts::execute(cx, &command, &step.params, |line| {
                         spawn_command(line).map_err(|err| err.to_string())
                     })
@@ -1957,62 +1954,16 @@ fn sanitize_cli(text: &str) -> String {
     }
     out.trim().to_string()
 }
-
-/// 把一条命令行拆成「程序 + 参数」：ShellExecute 要分开给。
-///
-/// `"C:\a b\app.exe" --x` → (`C:\a b\app.exe`, `--x`)
-/// `C:\a b\app.exe --x`   → (`C:\a b\app.exe`, `--x`)，靠「哪一段真的存在」来断句
-fn split_program(command: &str) -> (String, String) {
-    let text = command.trim();
-    if let Some(rest) = text.strip_prefix('"') {
-        if let Some(end) = rest.find('"') {
-            let program = rest[..end].to_string();
-            let args = rest[end + 1..].trim_start().to_string();
-            return (program, args);
-        }
-    }
-    if std::path::Path::new(text).is_file() {
-        return (text.to_string(), String::new());
-    }
-    let mut best: Option<&str> = None;
-    for (index, _) in text.match_indices(' ') {
-        let candidate = &text[..index];
-        if std::path::Path::new(candidate).is_file() {
-            best = Some(candidate);
-        }
-    }
-    match best {
-        Some(program) => (
-            program.to_string(),
-            text[program.len()..].trim_start().to_string(),
-        ),
-        None => {
-            // 找不到文件：按第一个空格拆（`notepad.exe x.txt` 这种）
-            match text.split_once(' ') {
-                Some((program, args)) => (program.to_string(), args.trim_start().to_string()),
-                None => (text.to_string(), String::new()),
-            }
-        }
-    }
-}
-
-/// 开一个**看得见**的命令行窗口跑这条命令（「命令行窗口」模式）。
-fn spawn_command_visible(command: &str) -> std::io::Result<()> {
+/// 开一个**看得见**的命令行窗口，命令原样交给 cmd（不额外包引号）。
+fn spawn_command_raw(command: &str) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
-    let command = command.trim();
-    let mut line = std::process::Command::new("cmd");
-    if command.starts_with('"') {
-        line.arg("/S").arg("/C");
-        line.raw_arg(format!("\"{command}\""));
-    } else {
-        line.arg("/C");
-        line.raw_arg(command);
-    }
-    line.creation_flags(0x0000_0010) // CREATE_NEW_CONSOLE：看得见
+    std::process::Command::new("cmd")
+        .arg("/C")
+        .raw_arg(command.trim())
+        .creation_flags(0x0000_0010) // CREATE_NEW_CONSOLE：看得见
         .spawn()
         .map(|_| ())
 }
-
 fn spawn_command(command: &str) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     // CREATE_NO_WINDOW：别为一个菜单项闪一下黑窗口
