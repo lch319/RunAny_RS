@@ -235,14 +235,13 @@ impl RuleUi {
             Some(target) => target,
             None => {
                 let id = crate::magic::create_target(cx, false);
+                // 名称只认用户自己填的；没填就用一个中性占位，
+                // **不要**把正则表达式当菜单项名字挂上去（用户明确要求）
                 let note_text = self.note.read(cx).text().trim().to_string();
-                let pattern_text = self.patterns.read(cx).text().trim().to_string();
-                let name = if !note_text.is_empty() {
-                    Some(note_text)
-                } else if !pattern_text.is_empty() {
-                    Some(pattern_text)
+                let name = if note_text.is_empty() {
+                    Some(crate::i18n::t("[新建直达项]").to_string())
                 } else {
-                    None
+                    Some(note_text)
                 };
                 if let Some(name) = name {
                     let id_for_label = id.clone();
@@ -824,7 +823,7 @@ impl Render for RuleUi {
                     .flex_none()
                     .text_size(px(11.))
                     .text_color(theme::ui_text_tertiary())
-                    .child(crate::i18n::t("备注")),
+                    .child(crate::i18n::t("名称")),
             )
             .child(
                 div()
@@ -848,10 +847,11 @@ impl Render for RuleUi {
             .gap(px(10.))
             .p(px(12.))
             .child(intro)
+            // 名称放最前面：先给这条规则起个名字，再写它怎么匹配
+            .child(note_row)
             .child(self.kind_block(cx))
             .child(pattern_block)
             .child(self.target_block(cx))
-            .child(note_row)
             .children(self.error.clone().map(|error| {
                 div()
                     .text_size(px(10.5))
