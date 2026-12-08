@@ -12,6 +12,7 @@ mod autofill_runtime;
 mod autostart;
 mod backup;
 mod calc;
+mod label_ui;
 mod chrome;
 mod column;
 mod confirm;
@@ -711,6 +712,34 @@ fn main() {
         // （设完在「设置 → 热键」里改，改完当场重新注册）
         hotkey::install(cx);
         boot_mark("全局快捷键就绪");
+
+        // 诊断用：`GPUI_MENU_RUN_TEST=ahk|C:\…\cmd.exe /K ping {selection} -t`
+        // 启动时直接跑一遍这条动作（选中内容取剪贴板），把最终命令和结果打到日志里。
+        if let Ok(spec) = std::env::var("GPUI_MENU_RUN_TEST") {
+            let (mode, value) = match spec.split_once('|') {
+                Some((mode, value)) => (mode.trim().to_string(), value.to_string()),
+                None => (String::new(), spec.clone()),
+            };
+            if let Some(text) = crate::win32::read_clipboard_text() {
+                crate::selection::inject_text(&text);
+            }
+            let mut params = std::collections::BTreeMap::new();
+            if !mode.is_empty() && mode != "direct" {
+                params.insert(
+                    crate::settings::run_opts::MODE.to_string(),
+                    mode.clone(),
+                );
+            }
+            let step = crate::settings::ActionStep {
+                kind: crate::settings::ActionKind::Run,
+                value,
+                delay_ms: 0,
+                params,
+                ..Default::default()
+            };
+            let result = crate::popup::test_run_step(cx, &step);
+            eprintln!("[run-test] 结果 = {result:?}");
+        }
 
         // 退出时按设置关掉我们启动的插件进程（已注册 / 未注册分开控制）。
         // 不挂这个的话，插件会变成「孤儿」一直留在托盘里，下次启动还会撞

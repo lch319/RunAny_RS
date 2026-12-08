@@ -8452,6 +8452,27 @@ impl SettingsView {
                     everything_row.into_any_element(),
                     ev_path_row.into_any_element(),
                     ev_auto_row,
+                    // 把「找到哪个 exe / 在不在跑」摆出来：用户勾了自启却没反应时
+                    // 一眼就能看出是没找到还是已在运行（最常见的两种）
+                    {
+                        let exe = crate::everything::exe_path();
+                        let running = crate::everything::is_running();
+                        let text = match exe {
+                            Some(path) => format!(
+                                "找到的 Everything：{}（{}）",
+                                path.display(),
+                                if running { "正在运行" } else { "没在运行" }
+                            ),
+                            None => "没找到 Everything.exe：把它放在程序目录下（文件夹叫什么都行）"
+                                .to_string(),
+                        };
+                        div()
+                            .px(px(9.))
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(text)
+                            .into_any_element()
+                    },
                     everything_hint.into_any_element(),
                 ],
             ),

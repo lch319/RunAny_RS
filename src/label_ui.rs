@@ -1,0 +1,172 @@
+//! 「分隔标记」的小输入框：一个文本框 + 取消 / 确定。
+//!
+//! 分隔标记只是一行文字，没必要复用「编辑菜单项」那一整套窗口
+//! （用户明确要求：就弹个输入框，输完就完事）。
+
+use std::cell::RefCell;
+
+use gpui::prelude::*;
+use gpui::{
+    div, px, size, App, Bounds, Context, IntoElement, Render, Styled, Window, WindowBounds,
+    WindowOptions,
+};
+
+use crate::settings_ui::{ghost_button_tagged, primary_button};
+use crate::text_input::TextInput;
+use crate::theme;
+
+const WIDTH: f32 = 380.0;
+const HEIGHT: f32 = 150.0;
+
+thread_local! {
+    /// 正在编辑哪一项（窗口只有一个）
+    static TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
+    static HANDLE: RefCell<Option<gpui::AnyWindowHandle>> = const { RefCell::new(None) };
+}
+
+/// 打开输入框。`id` 是菜单项的 id，确认后把文字写进它的 `label`。
+pub fn open(id: &str, initial: &str, cx: &mut App) {
+    // 已经开着一个了：直接换目标，不叠窗口
+    let existing = HANDLE.with(|slot| slot.borrow().clone());
+    if let Some(handle) = existing {
+        let alive = handle
+            .update(cx, |_view, window, _cx| {
+                window.activate_window();
+            })
+            .is_ok();
+        if alive {
+            TARGET.with(|slot| *slot.borrow_mut() = Some(id.to_string()));
+            cx.refresh_windows();
+            return;
+        }
+    }
+    TARGET.with(|slot| *slot.borrow_mut() = Some(id.to_string()));
+
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    let initial = initial.to_string();
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(crate::chrome::titlebar(crate::i18n::t("分隔标记"))),
+            window_decorations: Some(gpui::WindowDecorations::Client),
+            kind: gpui::WindowKind::Normal,
+            is_resizable: false,
+            is_movable: true,
+            window_min_size: Some(size(px(WIDTH), px(HEIGHT))),
+            focus: true,
+            show: true,
+            window_background: gpui::WindowBackgroundAppearance::Opaque,
+            ..Default::default()
+        },
+        move |_window, cx| cx.new(|cx| LabelDialog::new(initial.clone(), cx)),
+    );
+    if let Ok(handle) = opened {
+        let any: gpui::AnyWindowHandle = handle.into();
+        HANDLE.with(|slot| *slot.borrow_mut() = Some(any));
+    }
+}
+
+struct LabelDialog {
+    input: gpui::Entity<TextInput>,
+}
+
+impl LabelDialog {
+    fn new(initial: String, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| TextInput::new(initial, crate::i18n::t("这里写分组标题"), 12.0, cx));
+        Self { input }
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().trim().to_string();
+        let Some(id) = TARGET.with(|slot| slot.borrow().clone()) else {
+            window.remove_window();
+            return;
+        };
+        crate::settings::update(cx, move |settings| {
+            if let Some(path) = settings.find_path(&id) {
+                if let Some(item) = settings.node_mut(&path) {
+                    item.label = text;
+                }
+            }
+        });
+        HANDLE.with(|slot| *slot.borrow_mut() = None);
+        TARGET.with(|slot| *slot.borrow_mut() = None);
+        window.remove_window();
+        cx.refresh_windows();
+    }
+}
+
+impl Render for LabelDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::surface_window())
+            .child(crate::chrome::title_row(false, crate::i18n::t("分隔标记")))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .w(px(64.))
+                                    .flex_none()
+                                    .text_size(px(11.5))
+                                    .text_color(theme::ui_text_secondary())
+                                    .child(crate::i18n::t("文字")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(28.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .bg(theme::surface_sunken())
+                                    .border_1()
+                                    .border_color(theme::border_strong())
+                                    .child(self.input.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(10.))
+                                    .text_color(theme::ui_text_tertiary())
+                                    .child(crate::i18n::t(
+                                        "分隔标记不可点击，只在菜单里当分组标题；双击菜单树里的它就能再改",
+                                    )),
+                            )
+                            .child(ghost_button_tagged(
+                                "label-cancel",
+                                crate::i18n::t("取消"),
+                                cx.listener(|_this, _: &gpui::ClickEvent, window, _cx| {
+                                    HANDLE.with(|slot| *slot.borrow_mut() = None);
+                                    TARGET.with(|slot| *slot.borrow_mut() = None);
+                                    window.remove_window();
+                                }),
+                            ))
+                            .child(primary_button(
+                                crate::i18n::t("确定"),
+                                cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                                    this.save(window, cx);
+                                }),
+                            )),
+                    ),
+            )
+    }
+}

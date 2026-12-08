@@ -424,9 +424,15 @@ pub fn is_running() -> bool {
 /// 调用方不用管 —— Everything 没起来只是查询失败，不影响菜单本身。
 pub fn autostart_if_needed() -> bool {
     if !crate::settings::read(|settings| settings.everything.autostart) {
+        eprintln!("[everything] 自启：设置里没勾「没运行时随本程序启动」");
         return false;
     }
     if is_running() {
+        // 常见误会：Everything 缩在托盘里 / 是另一个副本在跑，用户以为「没启动」
+        let exe = exe_path()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "（没找到）".to_string());
+        eprintln!("[everything] 自启：已经在运行，跳过（会连的就是它）。找到的 exe = {exe}");
         return false;
     }
     #[cfg(windows)]

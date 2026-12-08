@@ -174,7 +174,16 @@ impl Render for Confirm {
                             .text_color(theme::ui_text_tertiary())
                             .hover(|style| style.bg(theme::surface_hover()))
                             .child("✕")
+                            // 标题栏整条挂了「按住拖动窗口」，按下就被它吃掉，
+                            // 点击便永远到不了这里 —— 先把它拦下来（用户报 ✕ 点了没反应）
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|_this, _: &gpui::MouseDownEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .on_click(cx.listener(|_this, _: &gpui::ClickEvent, window, _cx| {
+                                PENDING.with(|slot| *slot.borrow_mut() = None);
                                 thaw();
                                 window.remove_window();
                             })),

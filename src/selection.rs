@@ -437,6 +437,15 @@ pub fn current_context() -> Option<Context> {
     Context::of(selection.as_deref())
 }
 
+/// 诊断用：直接把一段文本当成「选中内容」（`GPUI_MENU_RUN_TEST` 走这条）。
+pub fn inject_text(text: &str) {
+    let selection = Selection {
+        text: text.to_string(),
+        ..Selection::default()
+    };
+    set(Some(Rc::new(selection)));
+}
+
 fn set(selection: Option<Rc<Selection>>) {
     CURRENT.with(|slot| *slot.borrow_mut() = selection);
 }

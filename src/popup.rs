@@ -1654,13 +1654,29 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
     // 直接塞进命令行会让 `ping` / `cmd` 认不出来（用户报「换成 {selection} 就报错误的参数」）。
     let cleaned = sanitize_cli(&value);
     let value = cleaned.as_str();
-    if std::env::var_os("GPUI_MENU_DEBUG_RUN").is_some() {
+    if std::env::var_os("GPUI_MENU_DEBUG_RUNLINE").is_some() {
         eprintln!("[run] 最终命令 = {value:?}");
     }
     match step.kind {
         ActionKind::Run => {
             if value.is_empty() {
                 return Ok(());
+            }
+            // 命令里写了 `{selection}`，但这次**根本没抓到选中内容**：
+            // 以前会照跑，于是 `cmd /K ping {selection} -t` 变成 `ping  -t`，
+            // cmd 报一句「错误的参数」就没了（用户看到的正是这个）。
+            // 现在直接拦下来，给一句人话。
+            if crate::placeholders::mentions_selection(step.value.trim()) {
+                let empty = crate::selection::current()
+                    .map(|selection| selection.placeholder_text().trim().is_empty())
+                    .unwrap_or(true);
+                if empty {
+                    crate::hint::show_tip(
+                        cx,
+                        crate::i18n::t("没抓到选中内容：{selection} 是空的，这条没有执行"),
+                    );
+                    return Err("没抓到选中内容".to_string());
+                }
             }
             // 「运行程序 + 接上选中内容」：`code ` + `"D:\a b.txt"` 这样拼
             // 有时候（尤其是**直接用快捷键**跑这一项时）根本没抓过选中内容：

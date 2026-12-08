@@ -1891,9 +1891,22 @@ fn add_button(
             this.expanded.insert(id.clone());
         }
         this.select_only(&id);
+        // 分隔标记：弹一个**只有输入框**的小窗口（用户要求，别复用编辑菜单项窗口）
+        if matches!(kind, AddKind::Label) {
+            let target = id.clone();
+            cx.spawn(async move |_this, cx| {
+                let _ = cx.update(|app| {
+                    crate::label_ui::open(&target, "", app);
+                });
+            })
+            .detach();
+        }
         // 分隔线 / 分隔标记**不弹编辑窗**：它没有动作可填，弹出来只会吓人
         // （用户报「加个分隔标记怎么弹出编辑菜单项的窗口」）。想改文字双击那一行即可。
-        if !matches!(kind, AddKind::Separator | AddKind::Label | AddKind::ColumnBreak) {
+        if !matches!(
+            kind,
+            AddKind::Separator | AddKind::Label | AddKind::ColumnBreak
+        ) {
             let open_id = id.clone();
             // 建完直接把编辑窗口打开：新建的项用户十有八九就是要马上填内容
             cx.spawn(async move |_this, cx| {
@@ -1959,12 +1972,28 @@ impl TreeView {
                 .when(selected, |style| style.bg(theme::accent_soft()))
                 .on_click(cx.listener({
                     let id = row.id.clone();
+                    let is_label = row.kind == ItemKind::Label;
+                    let is_separator = row.kind == ItemKind::Separator;
                     move |this, event: &ClickEvent, window, cx| {
-                        // 单击只是选中；双击打开编辑窗口（分隔标记靠这个改文字）
+                        // 单击只是选中；双击改内容：
+                        // 分隔标记 → 小输入框；其它 → 编辑菜单项窗口
                         if event.click_count() >= 2 {
                             this.selected_id = Some(id.clone());
                             window.focus(&this.focus, cx);
-                            crate::item_editor::open(&id, cx);
+                            if is_label {
+                                let current = settings::read(|settings| {
+                                    settings
+                                        .find_path(&id)
+                                        .and_then(|path| settings.node(&path))
+                                        .map(|node| node.label.clone())
+                                        .unwrap_or_default()
+                                });
+                                crate::label_ui::open(&id, &current, cx);
+                            } else if is_separator {
+                                // 分隔线没有内容可改，双击不动
+                            } else {
+                                crate::item_editor::open(&id, cx);
+                            }
                             cx.notify();
                             return;
                         }
