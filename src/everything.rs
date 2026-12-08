@@ -767,7 +767,46 @@ mod win {
         ] {
             out.push(PathBuf::from(base).join("Everything.exe"));
         }
+        // 兜底：程序目录下（含一层子目录）任何名字里带 everything 的 exe。
+        // 用户把整个便携包挪过来时，文件夹常叫 `Everything 1.5a` / `everything-1.4.1`，
+        // 或者干脆把 exe 直接摊在程序目录里 —— 这几种都得认。
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                scan_loose(&mut out, dir, 1);
+            }
+        }
         out
+    }
+
+    /// 在 `dir` 里找 `*everything*.exe`（大小写不敏感），`depth` 层子目录。
+    fn scan_loose(out: &mut Vec<PathBuf>, dir: &std::path::Path, depth: usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth > 0 {
+                    scan_loose(out, &path, depth - 1);
+                }
+                continue;
+            }
+            let is_exe = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+            if !is_exe {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if name.contains("everything") {
+                out.push(path);
+            }
+        }
     }
 
     /// 找到的 `Everything.exe`（找不到就是 None）。
@@ -778,8 +817,13 @@ mod win {
     /// 把 Everything 拉起来。它是 GUI 程序，直接 spawn，不经过 cmd（不闪黑框）。
     pub fn start() -> bool {
         let Some(exe) = exe_path() else {
+            eprintln!(
+                "[everything] 自启失败：程序目录和 Program Files 里都没找到 Everything.exe（试过 {} 个位置）",
+                exe_candidates().len()
+            );
             return false;
         };
+        eprintln!("[everything] 自启：{}", exe.display());
         Command::new(&exe)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

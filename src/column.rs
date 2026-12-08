@@ -1337,26 +1337,20 @@ fn fit_label(
     out
 }
 
-/// 「分隔标记」：一行小字分组标题 + 右边一条细线（像图片软件里那种分组抬头）
+/// 「分隔标记」：一行小字分组标题（**不画尾线** —— 用户明确要求）。
 fn label_row(text: &gpui::SharedString) -> AnyElement {
     div()
         .h(px(layout::label_height()))
         .flex()
         .items_center()
-        .gap(px(6.0))
         .px(px(12.0))
         .child(
             div()
-                .flex_none()
-                .text_size(px(9.5))
+                .w_full()
+                .truncate()
+                .text_size(px(10.0))
                 .text_color(theme::ui_text_tertiary())
                 .child(text.clone()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .h(px(1.0))
-                .bg(theme::separator()),
         )
         .into_any_element()
 }

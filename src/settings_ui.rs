@@ -9021,21 +9021,19 @@ impl SettingsView {
                                 plugin.desc.clone()
                             }),
                     )
-                    .child(icon_button(
+                    .child(text_button(
                         format!("plug-start-{name}"),
-                        "\u{25B6}",
-                        if running { theme::accent() } else { theme::ui_text_secondary() },
                         "启动",
+                        if running { theme::accent() } else { theme::ui_text_secondary() },
                         move |_, _, _| {
                             let _ = crate::runany_plugin::start_plugin(&start_name);
                         },
                         cx,
                     ))
-                    .child(icon_button(
+                    .child(text_button(
                         format!("plug-stop-{name}"),
-                        "\u{25A0}",
-                        theme::ui_text_tertiary(),
                         "关闭",
+                        theme::ui_text_tertiary(),
                         {
                             let target = name.clone();
                             move |_, _, _| {
@@ -9044,11 +9042,10 @@ impl SettingsView {
                         },
                         cx,
                     ))
-                    .child(icon_button(
+                    .child(text_button(
                         format!("plug-pause-{name}"),
-                        if paused { "\u{25B6}" } else { "\u{23F8}" },
-                        if paused { theme::accent() } else { theme::ui_text_tertiary() },
                         if paused { "继续" } else { "暂停" },
+                        if paused { theme::accent() } else { theme::ui_text_tertiary() },
                         {
                             let target = name.clone();
                             move |_, _, _| {
@@ -9059,11 +9056,10 @@ impl SettingsView {
                         },
                         cx,
                     ))
-                    .child(icon_button(
+                    .child(text_button(
                         format!("plug-edit-{name}"),
-                        "\u{270E}",
-                        theme::ui_text_tertiary(),
                         "编辑",
+                        theme::ui_text_tertiary(),
                         {
                             let target = plugin.path.clone();
                             move |_, _, _| {
@@ -9075,11 +9071,10 @@ impl SettingsView {
                         cx,
                     ))
                     // 删除：走确认框（和删菜单项一样的二次确认）
-                    .child(icon_button(
+                    .child(text_button(
                         format!("plug-delete-{name}"),
-                        "\u{1F5D1}",
-                        theme::danger(),
                         "删除",
+                        theme::danger(),
                         {
                             let target_name = name.clone();
                             let target_path = plugin.path.display().to_string();
@@ -11915,28 +11910,26 @@ fn format_stamp(secs: u64) -> String {
 ///
 /// 和菜单项页那种图标式操作保持一致：22px 见方、悬停有底色、
 /// 危险操作（删除）用 danger 色。
-fn icon_button(
+fn text_button(
     id: String,
-    glyph: &'static str,
+    label: &'static str,
     color: gpui::Rgba,
-    tip: &'static str,
     handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
-    let _ = tip;
     div()
         .id(SharedString::from(id))
         .flex_none()
-        .size(px(22.))
+        .h(px(18.))
+        .px(px(6.))
         .flex()
         .items_center()
-        .justify_center()
         .rounded(px(4.))
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_size(px(10.))
         .text_color(color)
-        .hover(|style| style.bg(theme::surface_hover()))
-        .child(glyph)
+        .hover(|style| style.bg(theme::surface()))
+        .child(label)
         .on_click(cx.listener(move |_this, event: &gpui::ClickEvent, window, cx| {
             handler(event, window, cx);
             window.refresh();

@@ -1891,12 +1891,16 @@ fn add_button(
             this.expanded.insert(id.clone());
         }
         this.select_only(&id);
-        let open_id = id.clone();
-        // 建完直接把编辑窗口打开：新建的项用户十有八九就是要马上填内容
-        cx.spawn(async move |_this, cx| {
-            let _ = cx.update(|app| crate::item_editor::open(&open_id, app));
-        })
-        .detach();
+        // 分隔线 / 分隔标记**不弹编辑窗**：它没有动作可填，弹出来只会吓人
+        // （用户报「加个分隔标记怎么弹出编辑菜单项的窗口」）。想改文字双击那一行即可。
+        if !matches!(kind, AddKind::Separator | AddKind::Label | AddKind::ColumnBreak) {
+            let open_id = id.clone();
+            // 建完直接把编辑窗口打开：新建的项用户十有八九就是要马上填内容
+            cx.spawn(async move |_this, cx| {
+                let _ = cx.update(|app| crate::item_editor::open(&open_id, app));
+            })
+            .detach();
+        }
         window.refresh();
         cx.notify();
     });
@@ -1955,11 +1959,44 @@ impl TreeView {
                 .when(selected, |style| style.bg(theme::accent_soft()))
                 .on_click(cx.listener({
                     let id = row.id.clone();
-                    move |this, _: &ClickEvent, _window, cx| {
+                    move |this, event: &ClickEvent, window, cx| {
+                        // 单击只是选中；双击打开编辑窗口（分隔标记靠这个改文字）
+                        if event.click_count() >= 2 {
+                            this.selected_id = Some(id.clone());
+                            window.focus(&this.focus, cx);
+                            crate::item_editor::open(&id, cx);
+                            cx.notify();
+                            return;
+                        }
                         this.selected_id = Some(id.clone());
                         cx.notify();
                     }
                 }))
+                // 按住这一行也能拖动排序（和普通菜单项一致）
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener({
+                        let path = path.clone();
+                        move |this, event: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.press = Some(Press {
+                                path: path.clone(),
+                                start: event.position,
+                            });
+                            cx.notify();
+                        }
+                    }),
+                )
+                // 右键：复制 / 删除这些和普通行同一套
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener({
+                        let id = row.id.clone();
+                        move |this, _: &MouseDownEvent, _window, cx| {
+                            this.context_row(&id, cx);
+                        }
+                    }),
+                )
                 .child(if row.column_break {
                     // 多列符：一根竖线 + 说明，和横着的分隔线一眼能分清
                     div()
@@ -1977,25 +2014,18 @@ impl TreeView {
                         )
                         .into_any_element()
                 } else if row.kind == ItemKind::Label {
-                    // 分隔标记：文字排在前，后面跟一条细线
+                    // 分隔标记：纯文字（不带尾线），双击可以改
                     div()
                         .flex_1()
-                        .h(px(22.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(10.))
-                                .text_color(if row.label.trim().is_empty() {
-                                    theme::ui_text_tertiary()
-                                } else {
-                                    theme::text_primary()
-                                })
-                                .child(row.label.clone()),
-                        )
-                        .child(div().flex_1().h(px(1.)).bg(theme::separator()))
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(10.))
+                        .text_color(if row.label.trim().is_empty() {
+                            theme::ui_text_tertiary()
+                        } else {
+                            theme::text_primary()
+                        })
+                        .child(row.label.clone())
                         .into_any_element()
                 } else {
                     div().flex_1().h(px(1.)).bg(theme::separator()).into_any_element()

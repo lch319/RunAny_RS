@@ -1650,7 +1650,13 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
     } else {
         crate::placeholders::expand(step.value.trim())
     };
-    let value = value.as_str();
+    // 选中内容里常带**看不见的字符**（从网页/PDF 复制来的零宽空格、NBSP…）。
+    // 直接塞进命令行会让 `ping` / `cmd` 认不出来（用户报「换成 {selection} 就报错误的参数」）。
+    let cleaned = sanitize_cli(&value);
+    let value = cleaned.as_str();
+    if std::env::var_os("GPUI_MENU_DEBUG_RUN").is_some() {
+        eprintln!("[run] 最终命令 = {value:?}");
+    }
     match step.kind {
         ActionKind::Run => {
             if value.is_empty() {
@@ -1708,6 +1714,16 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
                 crate::runopts::RunMode::Cmd => spawn_command_visible(&command)
                     .map_err(|err| err.to_string()),
                 crate::runopts::RunMode::Direct => {
+                    // `… cmd.exe /K ping … ` 这种「要开一个命令行窗口」的写法，
+                    // 交给 cmd /C 会多套一层命令解释器，参数被再拆一次 ——
+                    // 直接 CreateProcess 整条命令行（和 AHK 一样）最稳。
+                    let lower = command.to_ascii_lowercase();
+                    let console_style = (lower.contains("cmd.exe ")
+                        || lower.starts_with("cmd "))
+                        && (lower.contains(" /k ") || lower.contains(" /c "));
+                    if console_style && crate::win32::create_process(&command).is_ok() {
+                        return Ok(());
+                    }
                     crate::runopts::execute(cx, &command, &step.params, |line| {
                         spawn_command(line).map_err(|err| err.to_string())
                     })
@@ -1878,6 +1894,35 @@ fn quote_program(command: &str) -> String {
         Some(program) => format!("\"{program}\"{}", &text[program.len()..]),
         None => text.to_string(),
     }
+}
+
+/// 清掉从网页 / PDF 复制过来时夹带的无形字符。
+///
+/// 这些字符肉眼看不见，但会让命令行认不出参数（`ping 1.2.3.4<ZWSP>` 就是
+/// 「错误的参数」）。控制字符一律换成空格，连续的空白合并成一个。
+fn sanitize_cli(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last_space = false;
+    for ch in text.chars() {
+        // 零宽 / 方向标记 / BOM / NBSP：直接丢掉（NBSP 换空格）
+        let ch = match ch {
+            '\u{00a0}' | '\u{2007}' | '\u{202f}' => ' ',
+            '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{feff}' => continue,
+            _ => ch,
+        };
+        let ch = if ch.is_control() { ' ' } else { ch };
+        if ch == ' ' {
+            if last_space {
+                continue;
+            }
+            last_space = true;
+        } else {
+            last_space = false;
+        }
+        out.push(ch);
+    }
+    out.trim().to_string()
 }
 
 /// 把一条命令行拆成「程序 + 参数」：ShellExecute 要分开给。
@@ -3432,6 +3477,21 @@ fn spawn_watchdog(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    /// 从网页复制来的看不见的字符要被清掉，否则命令行认不出参数
+    #[test]
+    fn invisible_characters_are_cleaned_from_commands() {
+        // 零宽空格 + 不间断空格
+        let raw = "cmd.exe /K ping 223.198.69.78\u{200b}\u{00a0}-t";
+        assert_eq!(
+            super::sanitize_cli(raw),
+            "cmd.exe /K ping 223.198.69.78 -t"
+        );
+        // 制表符 / 换行 / 连续空格都并成一个空格
+        assert_eq!(super::sanitize_cli("a\tb\nc   d"), "a b c d");
+        // 头尾空白去掉
+        assert_eq!(super::sanitize_cli("  x  "), "x");
+    }
+
     /// 程序路径带空格、又没写引号时，自动把**程序那一截**引起来。
     #[test]
     fn quote_program_wraps_only_the_program() {
