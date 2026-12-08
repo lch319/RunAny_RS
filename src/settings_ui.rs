@@ -615,6 +615,8 @@ pub struct SettingsView {
     profile_picker: Option<FontPicker>,
     /// 「修饰键 + 点菜单项」那一行的下拉：存（槽位, 点击位置）
     ctx_picker: Option<(String, gpui::Point<Pixels>)>,
+    /// 脚本行上的右键菜单：(脚本名, 脚本路径, 点在哪)
+    script_menu: Option<(String, String, gpui::Point<Pixels>)>,
     profile_scroll: ScrollHandle,
     /// 字体列表自己的滚动位置（系统字体可能有几百个）
     font_scroll: ScrollHandle,
@@ -1170,6 +1172,7 @@ impl SettingsView {
             font_picker: None,
             profile_picker: None,
             ctx_picker: None,
+            script_menu: None,
             profile_scroll: ScrollHandle::new(),
             font_scroll: ScrollHandle::new(),
             selection_keys,
@@ -1779,6 +1782,10 @@ impl SettingsView {
         }
         if let Some(panel) = self.profile_picker_panel(window, cx) {
             layers.push(panel);
+        }
+        if let Some((name, path, anchor)) = self.script_menu.clone() {
+            layers.push(self.script_menu_overlay(cx));
+            layers.push(self.script_menu_panel(name, path, anchor, window, cx));
         }
         if self.ctx_picker.is_some() {
             layers.push(self.ctx_picker_overlay(window, cx));
@@ -2401,6 +2408,170 @@ impl SettingsView {
 
     /// 点在下拉框**外面**才关（和输入框右键菜单同一个道理：
     /// 这层遮罩带 `occlude()`，会先拿到 mouse_down，无条件关就会把条目点击也吃掉）。
+    /// 脚本右键菜单的几何：`(x, y, w, h)`
+    fn script_menu_rect(&self, anchor: gpui::Point<Pixels>, window: &Window) -> (f32, f32, f32, f32) {
+        const ROWS: usize = 7;
+        let w = 168.0_f32;
+        let h = 8.0 + ROWS as f32 * 26.0;
+        let viewport = window.viewport_size();
+        let x = f32::from(anchor.x)
+            .clamp(8.0, (f32::from(viewport.width) - w - 8.0).max(8.0));
+        let y = f32::from(anchor.y)
+            .clamp(8.0, (f32::from(viewport.height) - h - 8.0).max(8.0));
+        (x, y, w, h)
+    }
+
+    fn script_menu_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rect = self
+            .script_menu
+            .as_ref()
+            .map(|(_, _, anchor)| (f32::from(anchor.x), f32::from(anchor.y)));
+        div()
+            .id("script-menu-overlay")
+            .occlude()
+            .absolute()
+            .left_0()
+            .top_0()
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    // 点面板外面就关（和输入框右键菜单同一套判断）
+                    let Some((_, _, anchor)) = this.script_menu.clone() else {
+                        return;
+                    };
+                    let (x, y, w, h) = (f32::from(anchor.x), f32::from(anchor.y), 168.0, 8.0 + 7.0 * 26.0);
+                    let inside = f32::from(event.position.x) >= x
+                        && f32::from(event.position.x) <= x + w
+                        && f32::from(event.position.y) >= y
+                        && f32::from(event.position.y) <= y + h;
+                    if !inside {
+                        this.script_menu = None;
+                        cx.notify();
+                    }
+                    let _ = rect;
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn script_menu_panel(
+        &self,
+        name: String,
+        path: String,
+        anchor: gpui::Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (x, y, w, _h) = self.script_menu_rect(anchor, window);
+        let running = crate::runany_plugin::running_names().contains(&name);
+        let paused = crate::runany_plugin::is_paused(&name);
+        let mut panel = div()
+            .id("script-menu-panel")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(theme::surface_elevated())
+            .border_1()
+            .border_color(theme::border_strong())
+            .shadow_md()
+            .text_size(px(11.5))
+            .font_family(theme::font_family());
+
+        let items: Vec<(&'static str, Option<Box<dyn Fn(&mut App)>>)> = vec![
+            ("启动", Some(Box::new({
+                let target = name.clone();
+                move |_: &mut App| {
+                    let _ = crate::runany_plugin::start_plugin(&target);
+                }
+            }) as Box<dyn Fn(&mut App)>)),
+            (if paused { "继续" } else { "暂停" }, if running {
+                Some(Box::new({
+                    let target = name.clone();
+                    move |_: &mut App| {
+                        let _ = crate::runany_plugin::toggle_pause(&target);
+                    }
+                }) as Box<dyn Fn(&mut App)>)
+            } else {
+                None
+            }),
+            ("关闭", Some(Box::new({
+                let target = name.clone();
+                move |_: &mut App| {
+                    let _ = crate::runany_plugin::stop_plugin(&target);
+                }
+            }) as Box<dyn Fn(&mut App)>)),
+            ("编辑", Some(Box::new({
+                let target = path.clone();
+                move |_: &mut App| {
+                    let _ = std::process::Command::new("notepad.exe").arg(&target).spawn();
+                }
+            }) as Box<dyn Fn(&mut App)>)),
+            ("在文件夹中显示", Some(Box::new({
+                let target = path.clone();
+                move |_: &mut App| {
+                    crate::win32::open_file_location(&target);
+                }
+            }) as Box<dyn Fn(&mut App)>)),
+            ("复制路径", Some(Box::new({
+                let target = path.clone();
+                move |_: &mut App| {
+                    crate::win32::write_clipboard_text(&target);
+                }
+            }) as Box<dyn Fn(&mut App)>)),
+            ("删除…", Some(Box::new({
+                let target_name = name.clone();
+                let target_path = path.clone();
+                move |app: &mut App| {
+                    crate::confirm::ask(
+                        crate::confirm::Ask::DeleteScripts(vec![(target_name.clone(), target_path.clone())]),
+                        app,
+                    );
+                }
+            }) as Box<dyn Fn(&mut App)>)),
+        ];
+
+        for (label, action) in items {
+            let enabled = action.is_some();
+            let mut row = div()
+                .id(SharedString::from(format!("script-menu-{label}")))
+                .h(px(26.))
+                .mx(px(4.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .text_size(px(11.5));
+            if enabled {
+                row = row
+                    .cursor_pointer()
+                    .text_color(if label == "删除…" {
+                        theme::danger()
+                    } else {
+                        theme::text_primary()
+                    })
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.script_menu = None;
+                        if let Some(action) = action.as_ref() {
+                            action(cx);
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }));
+            } else {
+                row = row.text_color(theme::ui_text_tertiary());
+            }
+            panel = panel.child(row.child(label));
+        }
+        panel.into_any_element()
+    }
+
     fn ctx_picker_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let rect = self.ctx_picker_rect(window).unwrap_or_default();
         div()
@@ -8767,6 +8938,19 @@ impl SettingsView {
                                 cx.notify();
                             })),
                     )
+                    // 右键这一行：弹一串快捷操作（启动 / 暂停 / 关闭 / 编辑 / 删除…）
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener({
+                            let name = name.clone();
+                            let path = plugin.path.display().to_string();
+                            move |this, event: &MouseDownEvent, window, cx| {
+                                this.script_menu = Some((name.clone(), path.clone(), event.position));
+                                window.refresh();
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -8837,104 +9021,80 @@ impl SettingsView {
                                 plugin.desc.clone()
                             }),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("plug-start-{name}")))
-                            .flex_none()
-                            .h(px(18.))
-                            .px(px(6.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .text_size(px(10.))
-                            .text_color(theme::ui_text_secondary())
-                            .hover(|style| style.bg(theme::surface()))
-                            .child("启动")
-                            .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
-                                let _ = crate::runany_plugin::start_plugin(&start_name);
-                                window.refresh();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("plug-stop-{name}")))
-                            .flex_none()
-                            .h(px(18.))
-                            .px(px(6.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .text_size(px(10.))
-                            .text_color(theme::ui_text_tertiary())
-                            .hover(|style| style.bg(theme::surface()))
-                            .child("关闭")
-                            .on_click(cx.listener({
-                                let target = name.clone();
-                                move |_this, _: &ClickEvent, window, cx| {
-                                    let _ = crate::runany_plugin::stop_plugin(&target);
-                                    window.refresh();
-                                    cx.notify();
+                    .child(icon_button(
+                        format!("plug-start-{name}"),
+                        "\u{25B6}",
+                        if running { theme::accent() } else { theme::ui_text_secondary() },
+                        "启动",
+                        move |_, _, _| {
+                            let _ = crate::runany_plugin::start_plugin(&start_name);
+                        },
+                        cx,
+                    ))
+                    .child(icon_button(
+                        format!("plug-stop-{name}"),
+                        "\u{25A0}",
+                        theme::ui_text_tertiary(),
+                        "关闭",
+                        {
+                            let target = name.clone();
+                            move |_, _, _| {
+                                let _ = crate::runany_plugin::stop_plugin(&target);
+                            }
+                        },
+                        cx,
+                    ))
+                    .child(icon_button(
+                        format!("plug-pause-{name}"),
+                        if paused { "\u{25B6}" } else { "\u{23F8}" },
+                        if paused { theme::accent() } else { theme::ui_text_tertiary() },
+                        if paused { "继续" } else { "暂停" },
+                        {
+                            let target = name.clone();
+                            move |_, _, _| {
+                                if running {
+                                    let _ = crate::runany_plugin::toggle_pause(&target);
                                 }
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("plug-pause-{name}")))
-                            .flex_none()
-                            .h(px(18.))
-                            .px(px(6.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .text_size(px(10.))
-                            .opacity(if running { 1.0 } else { 0.35 })
-                            .text_color(if paused {
-                                theme::accent()
-                            } else {
-                                theme::ui_text_tertiary()
-                            })
-                            .hover(|style| style.bg(theme::surface()))
-                            .child(if paused { "继续" } else { "暂停" })
-                            .on_click(cx.listener({
-                                let target = name.clone();
-                                move |_this, _: &ClickEvent, window, cx| {
-                                    if running {
-                                        let _ = crate::runany_plugin::toggle_pause(&target);
-                                    }
-                                    window.refresh();
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("plug-edit-{name}")))
-                            .flex_none()
-                            .h(px(18.))
-                            .px(px(6.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .text_size(px(10.))
-                            .text_color(theme::ui_text_tertiary())
-                            .hover(|style| style.bg(theme::surface()))
-                            .child("编辑")
-                            .on_click(cx.listener({
-                                let target = plugin.path.clone();
-                                move |_this, _: &ClickEvent, window, cx| {
-                                    let _ = std::process::Command::new("notepad.exe")
-                                        .arg(&target)
-                                        .spawn();
-                                    window.refresh();
-                                    cx.notify();
-                                }
-                            })),
-                    )
+                            }
+                        },
+                        cx,
+                    ))
+                    .child(icon_button(
+                        format!("plug-edit-{name}"),
+                        "\u{270E}",
+                        theme::ui_text_tertiary(),
+                        "编辑",
+                        {
+                            let target = plugin.path.clone();
+                            move |_, _, _| {
+                                let _ = std::process::Command::new("notepad.exe")
+                                    .arg(&target)
+                                    .spawn();
+                            }
+                        },
+                        cx,
+                    ))
+                    // 删除：走确认框（和删菜单项一样的二次确认）
+                    .child(icon_button(
+                        format!("plug-delete-{name}"),
+                        "\u{1F5D1}",
+                        theme::danger(),
+                        "删除",
+                        {
+                            let target_name = name.clone();
+                            let target_path = plugin.path.display().to_string();
+                            move |_, _, cx: &mut gpui::App| {
+                                crate::confirm::ask(
+                                    crate::confirm::Ask::DeleteScripts(vec![(
+                                        target_name.clone(),
+                                        target_path.clone(),
+                                    )]),
+                                    cx,
+                                );
+                            }
+                        },
+                        cx,
+                    ))
                     .into_any_element(),
             );
         }
@@ -11749,6 +11909,40 @@ fn format_stamp(secs: u64) -> String {
         3601..=86_400 => format!("{} 小时前", delta / 3600),
         _ => format!("{} 天前", delta / 86_400),
     }
+}
+
+/// 脚本行上的小图标按钮（启动 / 关闭 / 暂停 / 编辑 / 删除）。
+///
+/// 和菜单项页那种图标式操作保持一致：22px 见方、悬停有底色、
+/// 危险操作（删除）用 danger 色。
+fn icon_button(
+    id: String,
+    glyph: &'static str,
+    color: gpui::Rgba,
+    tip: &'static str,
+    handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let _ = tip;
+    div()
+        .id(SharedString::from(id))
+        .flex_none()
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .text_color(color)
+        .hover(|style| style.bg(theme::surface_hover()))
+        .child(glyph)
+        .on_click(cx.listener(move |_this, event: &gpui::ClickEvent, window, cx| {
+            handler(event, window, cx);
+            window.refresh();
+            cx.notify();
+        }))
+        .into_any_element()
 }
 
 pub(crate) fn ghost_button(

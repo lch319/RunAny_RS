@@ -96,6 +96,11 @@ pub fn separator_height() -> f32 {
     9.0
 }
 
+/// 「分隔标记」（分组标题）占一行：比普通行矮一点。
+pub fn label_height() -> f32 {
+    20.0
+}
+
 /// 同一张卡片里两列之间的留白（多列符切出来的列）
 pub const COLUMN_GAP: f32 = 6.0;
 
@@ -104,6 +109,7 @@ pub fn entry_height(entry: &MenuEntry) -> f32 {
         // 多列符不占行：它的作用是「这里断开另起一列」
         MenuEntry::ColumnBreak => 0.0,
         MenuEntry::Separator => separator_height(),
+        MenuEntry::Label(_) => label_height(),
         MenuEntry::Item(_) => row_height(),
     }
 }

@@ -9,6 +9,8 @@ use gpui::SharedString;
 pub enum MenuEntry {
     Item(MenuItem),
     Separator,
+    /// 「分隔标记」：像分隔线一样不可点，但可以带**任意文本**（分组标题）
+    Label(SharedString),
     /// 多列符：这一层从这里另起一列（同一张卡片里并排放几列）
     ColumnBreak,
 }
@@ -22,7 +24,7 @@ impl MenuEntry {
     pub fn item(&self) -> Option<&MenuItem> {
         match self {
             MenuEntry::Item(item) => Some(item),
-            MenuEntry::Separator | MenuEntry::ColumnBreak => None,
+            MenuEntry::Separator | MenuEntry::ColumnBreak | MenuEntry::Label(_) => None,
         }
     }
 }

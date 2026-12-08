@@ -4104,6 +4104,47 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         Ok(())
     }
 
+    /// 用 CreateProcess 跑一整条命令行（AHK 的 `Run` 就是这么干的）。
+    ///
+    /// 为什么要这个而不是 ShellExecute：`cmd.exe /K ping 1.2.3.4 -t` 交给
+    /// ShellExecute 时，它会把 cmd.exe 当成「文档」去找关联，最后拉起来的
+    /// 是 WinSxS 里那份 32 位 cmd，参数全乱（用户实测：报「错误的参数」）。
+    /// CreateProcess 直接把**整条命令行**交给系统解析，和 AHK 一致。
+    pub fn create_process(command: &str) -> Result<(), String> {
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, CREATE_NEW_CONSOLE, STARTUPINFOW,
+        };
+        let mut line: Vec<u16> = command.encode_utf16().collect();
+        line.push(0);
+        let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut info: windows_sys::Win32::System::Threading::PROCESS_INFORMATION =
+            unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            CreateProcessW(
+                std::ptr::null(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_NEW_CONSOLE,
+                std::ptr::null(),
+                std::ptr::null(),
+                &startup,
+                &mut info,
+            )
+        };
+        if ok == 0 {
+            let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            return Err(format!("CreateProcess 失败（错误码 {code}）"));
+        }
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(info.hThread);
+            windows_sys::Win32::Foundation::CloseHandle(info.hProcess);
+        }
+        Ok(())
+    }
+
     /// 在 PATH 里找一个程序（`cmd.exe` / `notepad.exe` 这种裸名字）。
     ///
     /// ShellExecute 对裸名字的解析在部分机器上不灵（用户实测 `cmd.exe /K ping …`
@@ -5379,7 +5420,7 @@ pub use imp::{
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
-    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute, reg_write_last_key, resolve_on_path,
+    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute, reg_write_last_key, resolve_on_path, create_process,
     ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,

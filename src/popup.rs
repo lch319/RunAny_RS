@@ -1691,36 +1691,19 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             );
             match mode {
                 crate::runopts::RunMode::Ahk => {
-                    // AHK 的 `Run`：交给系统 ShellExecute。网址、文档、带空格路径
-                    // 都能直接开，不需要我们替它加引号
-                    //
-                    // 两个补丁：
-                    // 1. 裸名字（`cmd.exe`）先自己在 PATH 里解析成完整路径 ——
-                    //    ShellExecute 对裸名字在部分机器上会报「错误的参数」
-                    // 2. `cmd /K …` 这类要**看得见窗口**的，直接走命令行窗口模式，
-                    //    不要绕 ShellExecute
-                    let (program, args) = split_program(&command);
-                    // 多行选中内容展开进命令行时可能带换行，命令行里换行等于「第二条命令」
-                    let args = args.replace(['\r', '\n'], " ");
-                    let trimmed_args = args.trim_start();
-                    let is_cmd = program.eq_ignore_ascii_case("cmd")
-                        || program.eq_ignore_ascii_case("cmd.exe");
-                    let wants_console = is_cmd
-                        && (trimmed_args.starts_with("/k")
-                            || trimmed_args.starts_with("/K")
-                            || trimmed_args.starts_with("/c")
-                            || trimmed_args.starts_with("/C"));
-                    if wants_console {
-                        return spawn_command_visible(&command).map_err(|err| err.to_string());
+                    // AHK 的 `Run`：**整条命令行**交给系统（CreateProcessW）。
+                    // 以前交给 ShellExecute，「cmd.exe /K ping …」会被当成文档，
+                    // 拉起来的是 WinSxS 里那份 32 位 cmd，参数全乱（用户实测报错）。
+                    let line = command.replace(['\r', '\n'], " ").trim().to_string();
+                    if crate::win32::create_process(&line).is_ok() {
+                        return Ok(());
                     }
+                    // 网址 / 文档 / 带空格的文档路径这些 CreateProcess 起不来的，
+                    // 退回 ShellExecute（AHK 对这类也是交给系统外壳关联）
+                    let (program, args) = split_program(&line);
                     let resolved = crate::win32::resolve_on_path(&program).unwrap_or(program);
-                    match crate::win32::shell_execute(&resolved, &args) {
-                        Ok(()) => Ok(()),
-                        // ShellExecute 还是不认：退回「自己起一个」，至少能跑
-                        Err(_) => {
-                            spawn_command_visible(&command).map_err(|err| err.to_string())
-                        }
-                    }
+                    crate::win32::shell_execute(&resolved, &args)
+                        .map_err(|err| err.to_string())
                 }
                 crate::runopts::RunMode::Cmd => spawn_command_visible(&command)
                     .map_err(|err| err.to_string()),

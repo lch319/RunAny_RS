@@ -307,7 +307,10 @@ pub enum ItemKind {
     #[default]
     Item,
     Submenu,
+    /// 分隔线（不可点、没有文字）
     Separator,
+    /// 分隔标记：不可点，但可以写任意文本（菜单里的分组标题）
+    Label,
 }
 
 /// 一条动作的类型。
@@ -1300,6 +1303,9 @@ impl ItemSetting {
     /// `show_badges` / `show_shortcuts` 传的是**全局**设置；
     /// 单项自己设了（`Some`）就按自己的来，优先级高于全局。
     fn to_entry(&self, show_badges: bool, show_shortcuts: bool, auto_icons: bool) -> MenuEntry {
+        if self.kind == ItemKind::Label {
+            return MenuEntry::Label(self.label.clone().into());
+        }
         if self.kind == ItemKind::Separator {
             if self.column_break {
                 return MenuEntry::ColumnBreak;
@@ -3539,6 +3545,16 @@ impl MenuSettings {
         self.insert_sibling_in(container, after, node)
     }
 
+    /// 往 `container` 这一层加一个「分隔标记」（可写文本的分组标题）。
+    pub fn add_label_in(&mut self, container: &[usize], after: Option<&[usize]>) -> String {
+        let id = self.next_item_id();
+        let node = ItemSetting {
+            kind: ItemKind::Label,
+            ..ItemSetting::item(id.clone(), "分组标题")
+        };
+        self.insert_sibling_in(container, after, node)
+    }
+
     /// 往 `container` 这一层加一个「多列符」：从这里另起一列。
     pub fn add_column_break_in(&mut self, container: &[usize], after: Option<&[usize]>) -> String {
         let id = self.next_item_id();
@@ -4714,7 +4730,7 @@ pub fn append_show_all(entries: &mut Vec<MenuEntry>) {
                 || item.label.contains("完整菜单")
                 || item.label.to_ascii_lowercase().contains("full menu")
         }
-        MenuEntry::Separator | MenuEntry::ColumnBreak => false,
+        MenuEntry::Separator | MenuEntry::ColumnBreak | MenuEntry::Label(_) => false,
     });
     if already {
         return;

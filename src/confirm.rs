@@ -22,6 +22,8 @@ const HEIGHT: f32 = 168.0;
 pub enum Ask {
     /// 删掉这些菜单项（连同子树）
     DeleteItems(Vec<String>),
+    /// 删掉一个 AHK 脚本（插件目录里的文件）：先停掉再删
+    DeleteScripts(Vec<(String, String)>),
     /// 发现新版本：问要不要去下载
     DownloadUpdate { version: String, url: String },
 }
@@ -30,7 +32,7 @@ impl Ask {
     /// 确认按钮上的字（删除说「删除」，下载说「下载」）。
     fn ok_label(&self) -> &'static str {
         match self {
-            Ask::DeleteItems(_) => crate::i18n::t("删除"),
+            Ask::DeleteItems(_) | Ask::DeleteScripts(_) => crate::i18n::t("删除"),
             Ask::DownloadUpdate { .. } => crate::i18n::t("下载"),
         }
     }
@@ -39,6 +41,13 @@ impl Ask {
         match self {
             // 就一句话：用户要的是个「确认删除吗」，不需要再解释后果
             Ask::DeleteItems(_) => crate::i18n::t("确认删除吗？").to_string(),
+            Ask::DeleteScripts(list) => {
+                if list.len() == 1 {
+                    format!("确认删除脚本「{}」吗？文件会从磁盘上删掉。", list[0].0)
+                } else {
+                    format!("确认删除这 {} 个脚本吗？文件会从磁盘上删掉。", list.len())
+                }
+            }
             Ask::DownloadUpdate { version, .. } => {
                 format!("发现新版本 {}，现在下载吗？", version)
             }
@@ -223,6 +232,17 @@ fn run(ask: Ask, cx: &mut App) {
             // 交给浏览器下载：自己下载再替换运行中的 exe 要写一堆「改名-重启」的
             // 逻辑，失败率高（杀软会拦），先让用户拿到文件最稳。
             crate::win32::open_url(&url);
+        }
+        Ask::DeleteScripts(list) => {
+            for (name, path) in list {
+                // 先把还在跑的那个停掉，否则文件被占用删不掉
+                let _ = crate::runany_plugin::stop_plugin(&name);
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                if let Err(err) = std::fs::remove_file(&path) {
+                    eprintln!("[popup-menu] 删除脚本失败 {}：{err}", path);
+                }
+            }
+            cx.refresh_windows();
         }
         Ask::DeleteItems(ids) => {
             crate::settings::update(cx, |settings| {

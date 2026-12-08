@@ -1040,6 +1040,12 @@ fn make_row(item: &settings::ItemSetting, path: &[usize], depth: usize) -> Row {
         id: item.id.clone(),
         label: if item.column_break {
             crate::i18n::t("多列符（从这里另起一列）").to_string()
+        } else if item.kind == ItemKind::Label {
+            if item.label.trim().is_empty() {
+                crate::i18n::t("分隔标记").to_string()
+            } else {
+                item.label.clone()
+            }
         } else if item.kind == ItemKind::Separator {
             crate::i18n::t("分隔线").to_string()
         } else if item.label.trim().is_empty() {
@@ -1257,6 +1263,7 @@ impl gpui::Render for TreeView {
                 }
                 bar.child(add_button("添加子菜单", container.clone(), after.clone(), AddKind::Submenu, cx))
                     .child(add_button("添加分隔线", container.clone(), after.clone(), AddKind::Separator, cx))
+                    .child(add_button("添加分隔标记", container.clone(), after.clone(), AddKind::Label, cx))
                     .child(add_button("添加多列符", container.clone(), after.clone(), AddKind::ColumnBreak, cx))
                     .child(
                         div()
@@ -1794,6 +1801,8 @@ enum AddKind {
     Item,
     Submenu,
     Separator,
+    /// 分隔标记：可写文本的分组标题
+    Label,
     /// 多列符：和分隔线同一套插入逻辑，只是多一个标记
     ColumnBreak,
 }
@@ -1874,6 +1883,7 @@ fn add_button(
             AddKind::Item => settings.add_item_in(&container, after.as_deref()),
             AddKind::Submenu => settings.add_submenu_in(&container, after.as_deref()),
             AddKind::Separator => settings.add_separator_in(&container, after.as_deref()),
+            AddKind::Label => settings.add_label_in(&container, after.as_deref()),
             AddKind::ColumnBreak => settings.add_column_break_in(&container, after.as_deref()),
         });
         if matches!(kind, AddKind::Submenu) {
@@ -1930,8 +1940,8 @@ impl TreeView {
         let drop_before = matches!(drop, Some(settings::DropTarget::Before(_)));
         let drop_after = matches!(drop, Some(settings::DropTarget::After(_)));
 
-        // 分隔线：一行虚线 + 删除
-        if row.kind == ItemKind::Separator {
+        // 分隔线 / 分隔标记：一行虚线 + 删除（标记还带文字）
+        if row.kind == ItemKind::Separator || row.kind == ItemKind::Label {
             let separator_row = div()
                 .id(SharedString::from(format!("sep-{key}")))
                 .h(px(22.))
@@ -1965,6 +1975,27 @@ impl TreeView {
                                 .text_color(theme::accent())
                                 .child(crate::i18n::t("多列符：从这里另起一列")),
                         )
+                        .into_any_element()
+                } else if row.kind == ItemKind::Label {
+                    // 分隔标记：文字排在前，后面跟一条细线
+                    div()
+                        .flex_1()
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.))
+                                .text_color(if row.label.trim().is_empty() {
+                                    theme::ui_text_tertiary()
+                                } else {
+                                    theme::text_primary()
+                                })
+                                .child(row.label.clone()),
+                        )
+                        .child(div().flex_1().h(px(1.)).bg(theme::separator()))
                         .into_any_element()
                 } else {
                     div().flex_1().h(px(1.)).bg(theme::separator()).into_any_element()

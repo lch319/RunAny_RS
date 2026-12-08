@@ -971,7 +971,7 @@ mod tests {
                         assert!(!item.actions.is_empty(), "没有动作: {}", item.label);
                         assert!(!item.actions[0].value.is_empty(), "动作是空的: {}", item.label);
                     }
-                    ItemKind::Separator => {}
+                    ItemKind::Separator | ItemKind::Label => {}
                 }
             }
         }

@@ -128,6 +128,7 @@ impl TipContext {
                 ItemKind::Item => "菜单项",
                 ItemKind::Submenu => "子菜单",
                 ItemKind::Separator => "分隔线",
+                ItemKind::Label => "分隔标记",
             })
             .to_string(),
             note: item.note.trim().to_string(),
