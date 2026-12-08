@@ -296,8 +296,13 @@ fn glob_to_regex(pattern: &str) -> String {
     out
 }
 
-fn build(pattern: &str) -> Result<regex::Regex, String> {
-    regex::RegexBuilder::new(pattern)
+/// 编译一条正则。
+///
+/// 用 **fancy-regex** 而不是 `regex`：后者不支持前瞻 / 后顾 / 反向引用，
+/// 而 AHK v1 用的是 PCRE（这些都支持）。用户从 AHK 抄过来的
+/// `(?<![0-9a-z])([0-9a-f]{40})` 这种以前直接报 parse error。
+fn build(pattern: &str) -> Result<fancy_regex::Regex, String> {
+    fancy_regex::RegexBuilder::new(pattern)
         .case_insensitive(true)
         .build()
         .map_err(|err| {
@@ -374,7 +379,8 @@ pub fn hit(rule: &Rule, text: &str) -> bool {
                 source
             };
             match build(&source) {
-                Ok(regex) => regex.is_match(hay),
+                // fancy-regex 的匹配可能因为「复杂度超限」返回 Err，那种情况当作不命中
+                Ok(regex) => regex.is_match(hay).unwrap_or(false),
                 Err(_) => false,
             }
         }
@@ -453,8 +459,11 @@ pub fn match_span(rule: &Rule, text: &str) -> Option<(usize, usize)> {
             } else {
                 pattern.to_string()
             };
-            let re = regex::Regex::new(&text_owned).ok()?;
-            re.find(text).map(|found| (found.start(), found.end()))
+            let re = fancy_regex::Regex::new(&text_owned).ok()?;
+            re.find(text)
+                .ok()
+                .flatten()
+                .map(|found| (found.start(), found.end()))
         }
         Kind::Any => Some((0, text.len())),
         _ => {
@@ -868,6 +877,21 @@ mod tests {
         let dotted = rule(Kind::Glob, "a.b");
         assert!(hit(&dotted, "a.b"));
         assert!(!hit(&dotted, "axb"), "`a.b` 里的点必须是字面量");
+    }
+
+    /// 前瞻 / 后顾（lookaround）必须能用 —— AHK 的 PCRE 支持，用户也这么写
+    #[test]
+    fn lookaround_patterns_are_supported() {
+        let mut rule = Rule::default();
+        rule.id = "magic-magnet".to_string();
+        rule.kind = Kind::Regex;
+        rule.pattern = r#"(?i)(?:(?:magnet:\?xt=urn:btih:)|(?<![0-9a-z]))([0-9a-f]{40}|[a-z2-7]{32})(?![0-9a-z])(?:&[^\s"'<>]*)?"#.to_string();
+        rule.target = "custom-1".to_string();
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        assert!(hit(&rule, magnet), "磁力链要命中");
+        assert!(problem(&rule).is_none(), "这条正则不该报错");
+        // 高亮能指出命中段
+        assert!(match_span(&rule, magnet).is_some());
     }
 
     /// 「试一试」的高亮要指向正则**真正吃到的那一段**

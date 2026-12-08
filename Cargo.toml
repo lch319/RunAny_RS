@@ -25,6 +25,7 @@ regex = "1"
 # 菜单项的图标位要能读 png / ico 这类位图（gpui 自带的 ImageFormat 不含 ico，
 # 这里直接解码成像素再交给 gpui 画；版本和 gpui 自己依赖的一致，不会多编一份）
 image = "0.25"
+fancy-regex = "0.21.0"
 
 # 仅 Windows 需要：
 # - 读光标全局坐标、EnumWindows 找窗口、SetWindowPos 移动窗口

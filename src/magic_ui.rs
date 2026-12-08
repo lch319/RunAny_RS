@@ -727,7 +727,8 @@ impl RuleUi {
 
 /// 一行正则能不能编译（拿给人看的那一句话）。
 fn regex_check(pattern: &str) -> Result<(), String> {
-    regex::RegexBuilder::new(pattern.trim())
+    // 和 magic::build 用同一套引擎（fancy-regex，支持 lookaround / 反向引用）
+    fancy_regex::RegexBuilder::new(pattern.trim())
         .case_insensitive(true)
         .build()
         .map(|_| ())
