@@ -15,8 +15,8 @@ use crate::settings_ui::{ghost_button_tagged, primary_button};
 use crate::text_input::TextInput;
 use crate::theme;
 
-const WIDTH: f32 = 380.0;
-const HEIGHT: f32 = 150.0;
+const WIDTH: f32 = 460.0;
+const HEIGHT: f32 = 196.0;
 
 thread_local! {
     /// 正在编辑哪一项（窗口只有一个）
@@ -137,20 +137,24 @@ impl Render for LabelDialog {
                                     .child(self.input.clone()),
                             ),
                     )
+                    // 说明单独一行（以前和按钮挤在一行，窗口一窄就被切开 —— 用户截图里
+                    // 「取消」只露出一半、确定干脆看不见）
                     .child(
                         div()
+                            .w_full()
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(crate::i18n::t(
+                                "分隔标记不可点击，只在菜单里当分组标题；双击它就能再改",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
                             .flex()
                             .items_center()
+                            .justify_end()
                             .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(10.))
-                                    .text_color(theme::ui_text_tertiary())
-                                    .child(crate::i18n::t(
-                                        "分隔标记不可点击，只在菜单里当分组标题；双击菜单树里的它就能再改",
-                                    )),
-                            )
                             .child(ghost_button_tagged(
                                 "label-cancel",
                                 crate::i18n::t("取消"),

@@ -77,6 +77,8 @@ windows-sys = { version = "0.59", features = [
     "Win32_Globalization",
     # 动作库：读注册表里的 AutoHotkey 路径 + 生成随机密码/UUID
     "Win32_System_Registry",
+    # 判断进程属于哪个会话（Everything 服务跑在 0 会话，别当成用户那个实例）
+    "Win32_System_RemoteDesktop",
     "Win32_Security_Cryptography",
     # 原生右键菜单：SHParseDisplayName / IShellFolder / IContextMenu（COM）
     "Win32_System_Com",

@@ -1654,6 +1654,13 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
     // 直接塞进命令行会让 `ping` / `cmd` 认不出来（用户报「换成 {selection} 就报错误的参数」）。
     let cleaned = sanitize_cli(&value);
     let value = cleaned.as_str();
+    // 每条「运行程序」的最终命令行都落一份日志：出问题时直接看这个文件，
+    // 不用再让用户设环境变量重跑（`%TEMP%\runany-run.log`，只保留最近 200 行）
+    crate::runlog::note(&format!(
+        "[{}] {} 最终命令 = {value:?}",
+        step.kind.label(),
+        if append_selection { "接选中内容" } else { "单独执行" }
+    ));
     if std::env::var_os("GPUI_MENU_DEBUG_RUNLINE").is_some() {
         eprintln!("[run] 最终命令 = {value:?}");
     }

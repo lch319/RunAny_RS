@@ -838,8 +838,30 @@ mod win {
             .is_ok()
     }
 
+    /// 当前进程所在的**会话号**（服务跑在 0 会话，用户程序跑在 1 之类的交互会话）。
+    fn my_session() -> u32 {
+        use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+        let mut session: u32 = 0;
+        let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+        if ok == 0 {
+            1
+        } else {
+            session
+        }
+    }
+
     /// 进程快照里有没有 `Everything.exe`（不看窗口，托盘里活着也算在运行）。
+    ///
+    /// **只认本会话的实例**：Everything 的「服务版」进程也叫 `Everything.exe`，
+    /// 但它跑在 0 会话（后台服务）。以前不区分 —— 服务在跑就被判成「已经在运行」，
+    /// 于是「随本程序启动」永远跳过。用户那边就是这样：托盘里根本没有 Everything，
+    /// 程序却说它已经在跑（实机日志复现）。
     pub fn is_running() -> bool {
+        is_running_in_session(my_session())
+    }
+
+    /// 指定会话里有没有在跑的 `Everything.exe`。
+    pub fn is_running_in_session(session: u32) -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -855,15 +877,27 @@ mod win {
         let mut found = false;
         let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
         while ok {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|unit| *unit == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            if name.eq_ignore_ascii_case("Everything.exe") {
-                found = true;
-                break;
+            let in_session = {
+                let mut pid_session: u32 = 0;
+                let known = unsafe {
+                    windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
+                        entry.th32ProcessID,
+                        &mut pid_session,
+                    )
+                } != 0;
+                !known || pid_session == session
+            };
+            if in_session {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case("Everything.exe") {
+                    found = true;
+                    break;
+                }
             }
             ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
         }

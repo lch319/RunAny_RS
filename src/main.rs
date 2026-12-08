@@ -13,6 +13,7 @@ mod autostart;
 mod backup;
 mod calc;
 mod label_ui;
+mod runlog;
 mod chrome;
 mod column;
 mod confirm;
@@ -715,6 +716,11 @@ fn main() {
 
         // 诊断用：`GPUI_MENU_RUN_TEST=ahk|C:\…\cmd.exe /K ping {selection} -t`
         // 启动时直接跑一遍这条动作（选中内容取剪贴板），把最终命令和结果打到日志里。
+        // 诊断：直接把一段文本当成「选中内容」（配合 GPUI_MENU_DEBUG_RUN=<条目 id> 用）
+        if let Ok(text) = std::env::var("GPUI_MENU_RUN_TEST_SEL") {
+            crate::selection::inject_text(&text);
+            crate::selection::set_run_policy(crate::selection::RunPolicy::UseCaptured);
+        }
         if let Ok(spec) = std::env::var("GPUI_MENU_RUN_TEST") {
             let (mode, value) = match spec.split_once('|') {
                 Some((mode, value)) => (mode.trim().to_string(), value.to_string()),
