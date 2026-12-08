@@ -434,6 +434,41 @@ pub fn first_hit_with<'a>(
         .find(|rule| hit(rule, text))
 }
 
+/// 这条规则在 `text` 里**命中哪一段**（字节区间），给「试一试」高亮用。
+///
+/// 正则按 `find` 的第一个匹配算；其它比法没有「片段」这个概念，
+/// 命中就整段算命中（返回整段）。
+pub fn match_span(rule: &Rule, text: &str) -> Option<(usize, usize)> {
+    if !hit(rule, text) {
+        return None;
+    }
+    match rule.kind {
+        Kind::Regex => {
+            let pattern = rule.pattern.trim();
+            if pattern.is_empty() {
+                return Some((0, text.len()));
+            }
+            let text_owned = if rule.multiline {
+                format!("(?s){pattern}")
+            } else {
+                pattern.to_string()
+            };
+            let re = regex::Regex::new(&text_owned).ok()?;
+            re.find(text).map(|found| (found.start(), found.end()))
+        }
+        Kind::Any => Some((0, text.len())),
+        _ => {
+            let needle = rule.pattern.trim();
+            if needle.is_empty() {
+                Some((0, text.len()))
+            } else {
+                text.find(needle)
+                    .map(|index| (index, index + needle.len()))
+            }
+        }
+    }
+}
+
 /// 一键直达是不是「蹭」弹出菜单那一颗键（自己没配）。
 pub fn shares_popup_hotkey() -> bool {
     crate::settings::read(|settings| {
@@ -833,6 +868,19 @@ mod tests {
         let dotted = rule(Kind::Glob, "a.b");
         assert!(hit(&dotted, "a.b"));
         assert!(!hit(&dotted, "axb"), "`a.b` 里的点必须是字面量");
+    }
+
+    /// 「试一试」的高亮要指向正则**真正吃到的那一段**
+    #[test]
+    fn match_span_points_at_the_regex_hit() {
+        let mut rule = Rule::default();
+        rule.id = "magic-span".to_string();
+        rule.kind = Kind::Regex;
+        rule.pattern = "[0-9]{3}".to_string();
+        rule.target = "custom-1".to_string();
+        let text = "编号 12345 结束";
+        let (start, end) = match_span(&rule, text).expect("应该命中");
+        assert_eq!(&text[start..end], "123");
     }
 
     /// 勾了「只匹配纯文本」的规则，在「选中文件」时跳过

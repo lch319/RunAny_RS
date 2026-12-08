@@ -7153,6 +7153,55 @@ impl SettingsView {
         } else {
             crate::i18n::t("一条都没命中 → 什么都不做").to_string()
         };
+        // 命中片段高亮：把「前段 / 命中段 / 后段」拆成三段分别上色，
+        // 让用户直接看到正则到底吃了哪几个字
+        let mut span_view: Option<AnyElement> = None;
+        if let Some(rule) = hit {
+            if let Some((start, end)) = crate::magic::match_span(rule, &sample) {
+                let chars: Vec<char> = sample.chars().collect();
+                let start_c = sample.get(..start).map(|head| head.chars().count()).unwrap_or(0);
+                let end_c = sample.get(..end).map(|head| head.chars().count()).unwrap_or(0);
+                let from = start_c.saturating_sub(24);
+                let to = (end_c + 60).min(chars.len());
+                let take = |range: std::ops::Range<usize>| {
+                    chars[range].iter().collect::<String>().replace('\n', " \u{23ce} ")
+                };
+                let lead = take(from..start_c);
+                let bean = take(start_c..end_c.min(chars.len()));
+                let tail = take(end_c.min(chars.len())..to);
+                let part = |text: String, hot: bool| {
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(if hot {
+                            theme::accent()
+                        } else {
+                            theme::ui_text_secondary()
+                        })
+                        .when(hot, |style| {
+                            style
+                                .bg(theme::accent_soft())
+                                .rounded(px(3.))
+                                .px(px(2.))
+                        })
+                        .child(text)
+                };
+                span_view = Some(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(9.))
+                        .py(px(4.))
+                        .child(part(lead, false))
+                        .child(part(bean, true))
+                        .child(part(tail, false))
+                        .into_any_element(),
+                );
+            }
+        }
+
         let test_rows: Vec<AnyElement> = vec![
             div()
                 .w_full()
@@ -7184,6 +7233,16 @@ impl SettingsView {
                 .child(verdict)
                 .into_any_element(),
         ];
+        let mut test_rows = test_rows;
+        if let Some(view) = span_view {
+            test_rows.push(
+                div()
+                    .px(px(9.))
+                    .pb(px(4.))
+                    .child(view)
+                    .into_any_element(),
+            );
+        }
 
         vec![
             section(
@@ -7394,6 +7453,24 @@ impl SettingsView {
                             .text_color(theme::ui_text_tertiary())
                             .child(format!("{}", index + 1)),
                     )
+                    // **名称排在最前**（用户要求：规则表里先看到它是干嘛的）
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .flex_none()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(if enabled {
+                                theme::text_primary()
+                            } else {
+                                theme::ui_text_tertiary()
+                            })
+                            .child(if rule.note.trim().is_empty() {
+                                crate::i18n::t("（未命名）").to_string()
+                            } else {
+                                rule.note.trim().to_string()
+                            }),
+                    )
                     // 类型：这里只是个「是什么比法」的标签，改在窗口里用下拉改
                     .child(
                         div()
@@ -7413,17 +7490,13 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(px(10.5))
                             .text_color(if enabled {
-                                theme::text_primary()
+                                theme::ui_text_secondary()
                             } else {
                                 theme::ui_text_tertiary()
                             })
-                            .child(if rule.note.trim().is_empty() {
-                                summary
-                            } else {
-                                format!("{summary}　·　{}", rule.note.trim())
-                            }),
+                            .child(summary),
                     )
                     .child(edit)
                     .child(enabled_toggle)

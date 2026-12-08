@@ -196,10 +196,12 @@ impl RuleUi {
             target,
             kind_open: false,
             multiline: stored.as_ref().map(|rule| rule.multiline).unwrap_or(false),
+            // 新建的规则**默认勾上**「只匹配纯文本」（用户要求）；
+            // 改已有规则时按它自己的设置回显
             plain_only: stored
                 .as_ref()
                 .map(|rule| rule.plain_text_only)
-                .unwrap_or(false),
+                .unwrap_or(true),
             new_name: None,
             error: None,
             focus: cx.focus_handle(),
