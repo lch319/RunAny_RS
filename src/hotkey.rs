@@ -1661,10 +1661,18 @@ fn dispatch(target: Target, cx: &mut App) {
 /// 等于这颗键坏了。
 fn run_magic(cx: &mut App, shared: bool) {
     let magic = settings::read(|settings| settings.magic.clone());
-    let text = crate::selection::capture()
+    let selection = crate::selection::capture();
+    let text = selection
+        .as_ref()
         .map(|selection| selection.placeholder_text())
         .unwrap_or_default();
-    let hit = crate::magic::first_hit(&magic.rules, &text).cloned();
+    // 「选中的是文件」：资源管理器里选中文件时抓出来的是路径列表，
+    // 这时勾了「只匹配纯文本」的规则要跳过
+    let from_files = selection
+        .as_ref()
+        .map(|selection| !selection.files.is_empty())
+        .unwrap_or(false);
+    let hit = crate::magic::first_hit_with(&magic.rules, &text, from_files).cloned();
     if std::env::var_os("GPUI_MENU_DEBUG_MAGIC").is_some() {
         eprintln!(
             "[magic] 内容 {} 个字 -> {}",

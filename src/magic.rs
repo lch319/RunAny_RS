@@ -196,6 +196,10 @@ pub struct Rule {
     /// 不开这个的话 `^...$` 只能落在其中某一行里。
     #[serde(default)]
     pub multiline: bool,
+    /// **只匹配纯文本**：选中内容其实是「文件」（资源管理器里选中的那一坨）时，
+    /// 这条规则不参与匹配（用户要区分「复制到一段路径文本」和「选中文件本身」）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_text_only: bool,
     pub enabled: bool,
 }
 
@@ -208,6 +212,7 @@ impl Default for Rule {
             target: String::new(),
             note: String::new(),
             multiline: false,
+            plain_text_only: false,
             enabled: true,
         }
     }
@@ -409,9 +414,23 @@ fn hit_ip(text: &str) -> bool {
 
 /// 按顺序问下去，第一个命中的就是答案。
 pub fn first_hit<'a>(rules: &'a [Rule], text: &str) -> Option<&'a Rule> {
+    first_hit_with(rules, text, false)
+}
+
+/// 同上，但告诉它「这次选中的是文件还是纯文本」。
+///
+/// 勾了「只匹配纯文本」的规则，在 `from_files == true` 时直接跳过：
+/// 同一个 `.jpg` 路径，用户可能想要「按路径文本处理」，也可能只是想对
+/// 选中的那个文件做点事 —— 这条开关让两种用法各自成立。
+pub fn first_hit_with<'a>(
+    rules: &'a [Rule],
+    text: &str,
+    from_files: bool,
+) -> Option<&'a Rule> {
     rules
         .iter()
         .filter(|rule| rule.enabled)
+        .filter(|rule| !(from_files && rule.plain_text_only))
         .find(|rule| hit(rule, text))
 }
 
@@ -487,6 +506,7 @@ pub fn add_rules_with(
                 target: target.clone(),
                 note: note.clone(),
                 multiline,
+                plain_text_only: false,
                 enabled: true,
             });
             ids.push(id);
@@ -541,6 +561,8 @@ struct BundledRule {
     note: String,
     #[serde(default)]
     multiline: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plain_text_only: bool,
     #[serde(default = "yes")]
     enabled: bool,
     /// 命中之后跑的那一项（连带子项、动作一起带走）
@@ -565,6 +587,7 @@ pub fn export_bundle() -> String {
                 pattern: rule.pattern.clone(),
                 note: rule.note.clone(),
                 multiline: rule.multiline,
+                plain_text_only: rule.plain_text_only,
                 enabled: rule.enabled,
                 item: settings.item_ref(&rule.target).cloned(),
             })
@@ -587,6 +610,7 @@ pub fn export_rule(id: &str) -> String {
                 pattern: rule.pattern.clone(),
                 note: rule.note.clone(),
                 multiline: rule.multiline,
+                plain_text_only: rule.plain_text_only,
                 enabled: rule.enabled,
                 item: settings.item_ref(&rule.target).cloned(),
             })
@@ -650,6 +674,7 @@ pub fn import_bundle(cx: &mut gpui::App, json: &str) -> Result<usize, String> {
                 target,
                 note: entry.note,
                 multiline: entry.multiline,
+                plain_text_only: entry.plain_text_only,
                 enabled: entry.enabled,
             });
             added += 1;
@@ -808,6 +833,20 @@ mod tests {
         let dotted = rule(Kind::Glob, "a.b");
         assert!(hit(&dotted, "a.b"));
         assert!(!hit(&dotted, "axb"), "`a.b` 里的点必须是字面量");
+    }
+
+    /// 勾了「只匹配纯文本」的规则，在「选中文件」时跳过
+    #[test]
+    fn plain_text_only_skips_file_selections() {
+        let mut only = Rule::default();
+        only.id = "magic-1".to_string();
+        only.kind = Kind::Any;
+        only.target = "custom-1".to_string();
+        only.plain_text_only = true;
+        let rules = vec![only];
+        let path = "D:\\Pictures\\a.jpg";
+        assert!(first_hit_with(&rules, path, true).is_none());
+        assert!(first_hit_with(&rules, path, false).is_some());
     }
 
     #[test]

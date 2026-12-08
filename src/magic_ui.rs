@@ -124,6 +124,8 @@ pub struct RuleUi {
     kind_open: bool,
     /// 多行匹配（正则加 `(?s)`，`.` 能吃换行）
     multiline: bool,
+    /// 只匹配纯文本：选中的是「文件」时不参与匹配
+    plain_only: bool,
     /// 正在新建直达项：那个名字框 + 建成子菜单吗
     new_name: Option<(Entity<TextInput>, bool)>,
     /// 底部红字（没选目标 / 没填表达式这类）
@@ -194,6 +196,10 @@ impl RuleUi {
             target,
             kind_open: false,
             multiline: stored.as_ref().map(|rule| rule.multiline).unwrap_or(false),
+            plain_only: stored
+                .as_ref()
+                .map(|rule| rule.plain_text_only)
+                .unwrap_or(false),
             new_name: None,
             error: None,
             focus: cx.focus_handle(),
@@ -275,10 +281,28 @@ impl RuleUi {
         }
         let note = self.note.read(cx).text();
         let multiline = self.multiline;
+        let plain_only = self.plain_only;
         match self.rule.clone() {
-            Some(id) => crate::magic::update_rule_with(cx, &id, kind, &pattern, &target, &note, multiline),
+            Some(id) => {
+                crate::magic::update_rule_with(cx, &id, kind, &pattern, &target, &note, multiline);
+                let id = id.clone();
+                settings::update(cx, move |settings| {
+                    if let Some(rule) = settings.magic.rules.iter_mut().find(|rule| rule.id == id) {
+                        rule.plain_text_only = plain_only;
+                    }
+                });
+            }
             None => {
-                crate::magic::add_rules_with(cx, kind, &[pattern], &target, &note, multiline);
+                let ids = crate::magic::add_rules_with(cx, kind, &[pattern], &target, &note, multiline);
+                if plain_only {
+                    settings::update(cx, move |settings| {
+                        for id in ids {
+                            if let Some(rule) = settings.magic.rules.iter_mut().find(|rule| rule.id == id) {
+                                rule.plain_text_only = true;
+                            }
+                        }
+                    });
+                }
             }
         }
         window.remove_window();
@@ -839,6 +863,56 @@ impl Render for RuleUi {
                     .child(self.note.clone()),
             );
 
+        // 「只匹配纯文本」：同一条路径，可能是复制过来的文本，也可能是选中的文件
+        let plain_only = self.plain_only;
+        let plain_row = div()
+            .id("rule-plain-only")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.plain_only = !this.plain_only;
+                window.refresh();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w(px(20.))
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .bg(if plain_only { theme::accent() } else { theme::track() })
+                    .text_size(px(11.))
+                    .text_color(if plain_only {
+                        theme::surface_elevated()
+                    } else {
+                        theme::ui_text_tertiary()
+                    })
+                    .child(if plain_only { "✓" } else { "" }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme::text_primary())
+                            .child(crate::i18n::t("只匹配纯文本")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(crate::i18n::t(
+                                "勾上之后：选中的是「文件」（资源管理器里选的文件）时不走这条规则；只有复制过来的路径文本才匹配",
+                            )),
+                    ),
+            );
+
         let body = div()
             .flex_1()
             .min_h_0()
@@ -849,6 +923,7 @@ impl Render for RuleUi {
             .child(intro)
             // 名称放最前面：先给这条规则起个名字，再写它怎么匹配
             .child(note_row)
+            .child(plain_row)
             .child(self.kind_block(cx))
             .child(pattern_block)
             .child(self.target_block(cx))
