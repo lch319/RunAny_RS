@@ -1656,8 +1656,12 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
     let value = cleaned.as_str();
     // 每条「运行程序」的最终命令行都落一份日志：出问题时直接看这个文件，
     // 不用再让用户设环境变量重跑（`%TEMP%\runany-run.log`，只保留最近 200 行）
+    let note_selection = crate::selection::current()
+        .map(|selection| selection.placeholder_text())
+        .unwrap_or_default();
+    let note_selection = note_selection.chars().take(40).collect::<String>();
     crate::runlog::note(&format!(
-        "[{}] {} 最终命令 = {value:?}",
+        "[{}] {} 最终命令 = {value:?} | 选中={note_selection:?}",
         step.kind.label(),
         if append_selection { "接选中内容" } else { "单独执行" }
     ));
