@@ -1911,26 +1911,6 @@ impl ItemEditor {
             );
         }
 
-        // 运行方式：直接启动 / AHK Run（ShellExecute）/ 命令行窗口
-        let mut mode_chips = div().flex().flex_wrap().items_center().gap(px(4.));
-        for mode in crate::runopts::RunMode::ALL {
-            let selected = options.mode == mode;
-            mode_chips = mode_chips.child(
-                chip(
-                    format!("run-mode-{}", mode.key()),
-                    mode.label().to_string(),
-                    selected,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    if let Some(panel) = this.run_panel.as_mut() {
-                        panel.options.mode = mode;
-                    }
-                    window.refresh();
-                    cx.notify();
-                })),
-            );
-        }
-
         let mut onrun_chips = div().flex().flex_wrap().items_center().gap(px(4.));
         for mode in OnRun::ALL {
             let selected = options.on_run == mode;
@@ -2081,14 +2061,6 @@ impl ItemEditor {
                     .gap(px(2.))
                     .child(label_small("参数"))
                     .child(input_box(&panel.args)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(label_small("运行方式"))
-                    .child(mode_chips),
             )
             .child(
                 div()
@@ -3944,10 +3916,9 @@ impl ItemEditor {
                             format!("{} {path}", crate::i18n::t("解析到")),
                             theme::accent(),
                         ),
-                        None => (
-                            crate::i18n::t("找不到这个文件（Everything 里没有 / 路径不对）").to_string(),
-                            theme::danger(),
-                        ),
+                        // 没解析到就**不提示**：Everything 里没有并不代表路径错，
+                        // 这句提示误导性太强（用户要求只在真搜到内容时才显示东西）
+                        None => return None,
                     });
                 }
                 if program.contains('{') || program.contains('%') {
@@ -4716,6 +4687,54 @@ impl ItemEditor {
         if action.kind == ActionKind::Run {
             let options = crate::runopts::Options::from_params(&action.params);
             let summary = options.summary();
+            // 运行方式（直接启动 / AHK Run / 命令行窗口）**摆在动作行上**：
+            // 这是最常改的一项，藏在「运行选项…」面板里每次都要点两下（用户要求）
+            let current_mode = options.mode;
+            let mut mode_row = div().flex().items_center().gap(px(3.));
+            for mode in crate::runopts::RunMode::ALL {
+                let selected = current_mode == mode;
+                mode_row = mode_row.child(
+                    div()
+                        .id(SharedString::from(format!("run-mode-inline-{index}-{}", mode.key())))
+                        .h(px(20.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .text_size(px(9.5))
+                        .cursor_pointer()
+                        .when(selected, |style| {
+                            style.bg(theme::accent_soft()).text_color(theme::accent())
+                        })
+                        .when(!selected, |style| {
+                            style
+                                .bg(theme::track())
+                                .text_color(theme::ui_text_secondary())
+                                .hover(|style| style.bg(theme::surface_hover()))
+                        })
+                        .child(mode.label())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.apply_field(
+                                move |item| {
+                                    if let Some(step) = item.actions.get_mut(index) {
+                                        if mode == crate::runopts::RunMode::Direct {
+                                            step.params
+                                                .remove(crate::settings::run_opts::MODE);
+                                        } else {
+                                            step.params.insert(
+                                                crate::settings::run_opts::MODE.to_string(),
+                                                mode.key().to_string(),
+                                            );
+                                        }
+                                    }
+                                },
+                                cx,
+                            );
+                            window.refresh();
+                            cx.notify();
+                        })),
+                );
+            }
             block = block.child(
                 div()
                     .flex()
@@ -4728,6 +4747,7 @@ impl ItemEditor {
                             window.refresh();
                         }),
                     ))
+                    .child(mode_row)
                     .child(
                         div()
                             .flex_1()
