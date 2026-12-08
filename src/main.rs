@@ -11,6 +11,7 @@ mod audiovol;
 mod autofill_runtime;
 mod autostart;
 mod backup;
+mod calc;
 mod chrome;
 mod column;
 mod confirm;

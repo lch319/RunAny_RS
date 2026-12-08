@@ -103,6 +103,24 @@ const ARG_PATH: &[ParamDef] = &[ParamDef {
     hint: "支持 {clipboard} 这类占位符；留空就是当前选中的文件 / 文件夹",
 }];
 
+/// 「定位注册表路径」要跳到哪个键
+const ARG_REG_PATH: &[ParamDef] = &[ParamDef {
+    key: "path",
+    label: "注册表路径",
+    kind: ParamKind::Text,
+    default: r"HKEY_CURRENT_USER\Software",
+    hint: r"例如 HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft；支持 {selection} 占位符。打开时会把「计算机\」前缀去掉",
+}];
+
+/// 「公式计算」要算的式子
+const ARG_FORMULA: &[ParamDef] = &[ParamDef {
+    key: "formula",
+    label: "公式",
+    kind: ParamKind::Text,
+    default: "{selection}",
+    hint: "例如 1+2、2+3=、3*5、(1+2)*3；末尾等号带不带都行，支持 {selection}",
+}];
+
 /// 原版 RunAny 插件调用：整串 `名字[函数](参数)` 原样填进来
 const ARG_PLUGIN_CALL: &[ParamDef] = &[ParamDef {
     key: "call",
@@ -125,6 +143,20 @@ const ARG_TEXT: &[ParamDef] = &[ParamDef {
 /// 顺序就是界面上的顺序：同分类里越靠前越常用。
 pub static BUILTINS: &[BuiltinDef] = &[
     // ---------------- 菜单与程序 ----------------
+    BuiltinDef {
+        id: "system.reg-jump",
+        name: "定位注册表路径",
+        desc: "记下路径→关掉已在运行的注册表编辑器→重新打开它，直接落在那个键上（原版 RunAny 的 system_regedit_zz）",
+        category: Category::System,
+        params: ARG_REG_PATH,
+    },
+    BuiltinDef {
+        id: "calc.answer",
+        name: "公式计算并粘贴",
+        desc: "把 1+2 / 2+3= / 3*5 这类式子算出来，就地粘贴成「1+2=3」",
+        category: Category::Input,
+        params: ARG_FORMULA,
+    },
     BuiltinDef {
         id: "open-settings",
         name: "打开设置窗口",
@@ -1535,6 +1567,53 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
             {
                 Err("仅 Windows".into())
             }
+        }
+        "system.reg-jump" => {
+            #[cfg(windows)]
+            {
+                let raw = values.text("path", "");
+                let raw = raw.trim();
+                if raw.is_empty() {
+                    return Err("先填一个注册表路径".into());
+                }
+                // 原脚本的规范化：去掉开头的「计算机\」或「\」，去掉结尾的「\」
+                let mut key = raw.trim_start_matches("计算机").trim_start_matches('\\');
+                key = key.trim_end_matches('\\');
+                // HKEY_CLASSES_ROOT 这种从 `计算机\HKEY_...` 来的写法要认出来
+                if key.is_empty() {
+                    return Err("注册表路径不能只有根".into());
+                }
+                let full = format!("计算机\\{key}");
+                crate::win32::reg_write_last_key(&full)?;
+                // 照原脚本：已经开着就先关掉，再重新拉起（这样才会跳到新的键）
+                for pid in crate::win32::process_ids("regedit.exe") {
+                    let _ = crate::win32::kill_process(pid, false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                crate::win32::shell_execute("regedit.exe", "")?;
+                Ok(())
+            }
+            #[cfg(not(windows))]
+            {
+                Err("仅 Windows".into())
+            }
+        }
+        "calc.answer" => {
+            let formula = values.text("formula", "");
+            // 用户可能直接把选中内容当公式：留空就退回当前选中内容
+            let formula = if formula.trim().is_empty() {
+                crate::selection::current()
+                    .map(|selection| selection.placeholder_text())
+                    .unwrap_or_default()
+            } else {
+                formula
+            };
+            if formula.trim().is_empty() {
+                return Err("没有可计算的公式".into());
+            }
+            let text = crate::calc::answer(&formula)?;
+            crate::win32::paste_text(&text, 220);
+            Ok(())
         }
         "win.open-folder" => {
             #[cfg(windows)]

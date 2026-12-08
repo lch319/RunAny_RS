@@ -4104,6 +4104,92 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         Ok(())
     }
 
+    /// 在 PATH 里找一个程序（`cmd.exe` / `notepad.exe` 这种裸名字）。
+    ///
+    /// ShellExecute 对裸名字的解析在部分机器上不灵（用户实测 `cmd.exe /K ping …`
+    /// 直接报「错误的参数」）。先自己解析成完整路径，再交给系统就稳了。
+    pub fn resolve_on_path(program: &str) -> Option<String> {
+        use windows_sys::Win32::Storage::FileSystem::SearchPathW;
+        fn wide(text: &str) -> Vec<u16> {
+            text.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        let name = wide(program);
+        let mut buffer = vec![0u16; 1024];
+        let found = unsafe {
+            SearchPathW(
+                std::ptr::null(),
+                name.as_ptr(),
+                std::ptr::null(),
+                buffer.len() as u32,
+                buffer.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        if found == 0 || found as usize >= buffer.len() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buffer[..found as usize]))
+    }
+
+    /// 把「注册表编辑器上次停在哪儿」写进 HKCU（原版 RunAny 的
+    /// `system_regedit_zz` 就是干这个：写 `Regedit\LastKey` 再拉起 regedit）。
+    ///
+    /// 用 RegSetValueEx 而不是 `reg.exe`：后者在有些机器上会被安全软件拦掉，
+    /// 而且多起一个进程没必要。
+    pub fn reg_write_last_key(last_key: &str) -> Result<(), String> {
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_WRITE,
+            REG_OPTION_NON_VOLATILE, REG_SZ,
+        };
+        fn wide(text: &str) -> Vec<u16> {
+            let mut out: Vec<u16> = text.encode_utf16().collect();
+            out.push(0);
+            out
+        }
+        let subkey = wide(
+            r"Software\Microsoft\Windows\CurrentVersion\Applets\Regedit",
+        );
+        let name = wide("LastKey");
+        let mut key: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut disposition: u32 = 0;
+        let opened = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                std::ptr::null(),
+                &mut key,
+                &mut disposition,
+            )
+        };
+        if opened != 0 {
+            return Err(format!("打不开注册表键（错误码 {opened}）"));
+        }
+        // REG_SZ 要有结尾的 0，字节数包含它
+        let data = wide(last_key);
+        let bytes = (data.len() * 2) as u32;
+        let written = unsafe {
+            RegSetValueExW(
+                key,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                data.as_ptr() as *const u8,
+                bytes,
+            )
+        };
+        unsafe {
+            RegCloseKey(key);
+        }
+        if written != 0 {
+            return Err(format!("写注册表失败（错误码 {written}）"));
+        }
+        Ok(())
+    }
+
     pub fn mouse_buttons_down() -> [bool; 5] {
         // 优先用钩子自己记的位图（物理按下立刻就能读到）；
         // 钩子还没收到过事件（比如刚启动）时再退回系统查询。
@@ -5293,7 +5379,7 @@ pub use imp::{
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
-    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute,
+    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute, reg_write_last_key, resolve_on_path,
     ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,

@@ -879,6 +879,21 @@ mod tests {
         assert!(!hit(&dotted, "axb"), "`a.b` 里的点必须是字面量");
     }
 
+    /// 用户从 JS / AHK 抄过来的这类正则要能用
+    #[test]
+    fn js_style_arithmetic_regex_parses() {
+        let mut rule = Rule::default();
+        rule.id = "magic-js".to_string();
+        rule.kind = Kind::Regex;
+        rule.pattern =
+            r"^[\(\)\.\s\d]*\d+\s*[+*/\-]+[\(\)\.+*/\d\s\-]*(?:=$)?$".to_string();
+        rule.target = "custom-1".to_string();
+        assert!(problem(&rule).is_none(), "应该能解析");
+        assert!(hit(&rule, "1+2"));
+        assert!(hit(&rule, "  3 * 5 ="));
+        assert!(!hit(&rule, "abc"));
+    }
+
     /// 前瞻 / 后顾（lookaround）必须能用 —— AHK 的 PCRE 支持，用户也这么写
     #[test]
     fn lookaround_patterns_are_supported() {
