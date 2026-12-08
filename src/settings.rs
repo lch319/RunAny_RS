@@ -2194,8 +2194,8 @@ fn default_repeat_rate() -> u32 {
 }
 
 fn default_floating_topmost_ms() -> u32 {
-    // 300ms：别的窗口置顶后最多 0.3 秒就被我们抬回来（用户要「优先级最高」）
-    300
+    // 20 秒：用户要的默认值（以前是 300ms，太频繁地抢最前会打断别的窗口）
+    20_000
 }
 
 /// 「按住修饰键 + 左键点菜单项 → 执行右键菜单里的某条」。
@@ -2510,6 +2510,34 @@ impl MenuSettings {
             items: default_items(),
             tray_menu: None,
         }
+    }
+}
+
+/// 默认配置自检：11 条一键直达规则都在、每条指向的直达项也都存在。
+#[cfg(test)]
+mod bundled_default_tests {
+    #[test]
+    fn default_magic_rules_have_targets() {
+        let menu = crate::settings::bundled_default();
+        let rules = &menu.magic.rules;
+        assert_eq!(rules.len(), 11, "默认应该有 11 条规则");
+        for rule in rules {
+            assert!(
+                menu.find_path(&rule.target).is_some(),
+                "规则「{}」指向的直达项 {} 不存在",
+                rule.note,
+                rule.target
+            );
+        }
+        // 规则表能真命中：BV 号 / IP / 公式
+        assert!(rules.iter().any(|rule| rule.note == "IP地址Ping" && rule.enabled));
+        assert!(rules.iter().any(|rule| rule.note == "一键公式计算"));
+    }
+
+    #[test]
+    fn floating_topmost_default_is_20_seconds() {
+        let menu = crate::settings::bundled_default();
+        assert_eq!(menu.floating_topmost_ms, 20_000);
     }
 }
 

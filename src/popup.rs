@@ -1677,7 +1677,12 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             // 有时候（尤其是**直接用快捷键**跑这一项时）根本没抓过选中内容：
             // 菜单没弹出来过，`current()` 是空的 —— 命令后面就少一个文件路径，
             // 看着像「没获取到选中文件」。这里补一次现场抓取再取参数。
-            let appended = if append_selection {
+            // 命令里**已经写了** `{selection}` / `%getZz%`：说明作者自己在控制选中内容
+            // 放在哪儿，再往末尾接一份就成了两份（用户要求：这种情况下不管
+            // 「末尾自动接上选中」开没开，都不追加）。
+            let already_uses_selection =
+                crate::placeholders::mentions_selection(step.value.trim());
+            let appended = if append_selection && !already_uses_selection {
                 match crate::selection::append_arg() {
                     Some(arg) => Some(arg),
                     None => {

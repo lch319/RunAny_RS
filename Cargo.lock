@@ -4442,7 +4442,7 @@ dependencies = [
 
 [[package]]
 name = "runany_rs"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "fancy-regex",
