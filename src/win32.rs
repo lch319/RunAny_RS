@@ -5941,7 +5941,16 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::imp::virtual_key;
+    use super::imp::{resolve_on_path, virtual_key};
+
+    /// 裸名字（`cmd.exe`）要在 PATH 里解析成完整路径 ——
+    /// 这是「运行方式 = AHK Run」能跑起来的前提
+    #[test]
+    fn bare_program_names_resolve_on_path() {
+        let found = resolve_on_path("cmd.exe").expect("系统里总有 cmd.exe");
+        assert!(found.to_ascii_lowercase().ends_with("cmd.exe"), "{found}");
+        assert!(resolve_on_path("绝对不存在的程序名.exe").is_none());
+    }
 
     #[test]
     fn key_names_map_to_virtual_keys() {
