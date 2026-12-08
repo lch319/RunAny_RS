@@ -179,22 +179,16 @@ pub fn value(name: &str) -> Option<String> {
             if std::env::var_os("GPUI_MENU_DEBUG_CAPTURE").is_some() {
                 eprintln!("[selection] 取值策略 {policy:?} force={force}");
             }
-            // **已经有内容就不要再抓一次**：
-            // 抓取是靠发 Ctrl+C 实现的，执行前再发一次会干扰紧接着启动的程序
-            // （用户实测同一条命令，写了 {selection} 的那条失败、写死 IP 的成功；
-            // 两者日志一模一样，差别只在「执行前多发了一次 Ctrl+C」）。
-            // 只在真的没有内容时（菜单没抓到 / 直接按快捷键跑）才现场补抓。
-            let captured = selection::current();
-            let usable = captured
-                .as_ref()
-                .map(|selection| !selection.placeholder_text().trim().is_empty())
-                .unwrap_or(false);
-            let current = if usable {
-                captured
+            let current = if force {
+                selection::capture_quick()
             } else {
-                selection::capture_quick().or_else(selection::last_good)
+                selection::current()
             };
-            let _ = force;
+            let current = if current.is_none() {
+                selection::capture_quick()
+            } else {
+                current
+            };
             current
                 .map(|selection| selection.placeholder_text())
                 .unwrap_or_default()

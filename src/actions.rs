@@ -103,6 +103,15 @@ const ARG_PATH: &[ParamDef] = &[ParamDef {
     hint: "支持 {clipboard} 这类占位符；留空就是当前选中的文件 / 文件夹",
 }];
 
+/// 「ping 地址」要 ping 谁
+const ARG_PING: &[ParamDef] = &[ParamDef {
+    key: "address",
+    label: "地址",
+    kind: ParamKind::Text,
+    default: "{selection}",
+    hint: "IP 或域名，支持占位符（默认就是选中的内容）。会开一个命令行窗口一直 ping（-t）",
+}];
+
 /// 「定位注册表路径」要跳到哪个键
 const ARG_REG_PATH: &[ParamDef] = &[ParamDef {
     key: "path",
@@ -143,6 +152,13 @@ const ARG_TEXT: &[ParamDef] = &[ParamDef {
 /// 顺序就是界面上的顺序：同分类里越靠前越常用。
 pub static BUILTINS: &[BuiltinDef] = &[
     // ---------------- 菜单与程序 ----------------
+    BuiltinDef {
+        id: "net.ping",
+        name: "ping 地址",
+        desc: "开一个命令行窗口一直 ping 这个地址（原版 RunAny 的 system_ping_zz）",
+        category: Category::Net,
+        params: ARG_PING,
+    },
     BuiltinDef {
         id: "system.reg-jump",
         name: "定位注册表路径",
@@ -1567,6 +1583,28 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
             {
                 Err("仅 Windows".into())
             }
+        }
+        "net.ping" => {
+            let address = values.text("address", "").trim().to_string();
+            let address = if address.is_empty() {
+                crate::selection::current()
+                    .map(|selection| selection.placeholder_text())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            } else {
+                address
+            };
+            if address.is_empty() {
+                return Err("先填要 ping 的地址".into());
+            }
+            // 照原版脚本：`%ComSpec% /C ping <地址> -t`
+            let comspec = std::env::var("ComSpec").unwrap_or_else(|_| {
+                r"C:\Windows\System32\cmd.exe".to_string()
+            });
+            let line = format!("{comspec} /C ping {address} -t");
+            crate::win32::create_process(&line)?;
+            Ok(())
         }
         "system.reg-jump" => {
             #[cfg(windows)]

@@ -721,6 +721,26 @@ fn main() {
             crate::selection::inject_text(&text);
             crate::selection::set_run_policy(crate::selection::RunPolicy::UseCaptured);
         }
+        // 诊断：直接跑一个内置动作（`GPUI_MENU_RUN_BUILTIN=net.ping|223.198.69.78`）
+        if let Ok(spec) = std::env::var("GPUI_MENU_RUN_BUILTIN") {
+            let (id, arg) = match spec.split_once('|') {
+                Some((id, arg)) => (id.trim().to_string(), arg.to_string()),
+                None => (spec.trim().to_string(), String::new()),
+            };
+            let mut params = std::collections::BTreeMap::new();
+            if !arg.is_empty() {
+                params.insert("address".to_string(), arg);
+            }
+            let step = crate::settings::ActionStep {
+                kind: crate::settings::ActionKind::Builtin,
+                value: id,
+                delay_ms: 0,
+                params,
+                ..Default::default()
+            };
+            eprintln!("[builtin-test] {:?}", crate::popup::test_run_step(cx, &step));
+        }
+
         if let Ok(spec) = std::env::var("GPUI_MENU_RUN_TEST") {
             let (mode, value) = match spec.split_once('|') {
                 Some((mode, value)) => (mode.trim().to_string(), value.to_string()),
