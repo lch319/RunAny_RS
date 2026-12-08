@@ -1900,7 +1900,11 @@ fn quote_program(command: &str) -> String {
     // 整条就是一个存在的文件（路径里有空格、但没有任何参数）：
     // 这种也要引起来，否则 `cmd /C` 会把它拆成好几截。
     if std::path::Path::new(text).is_file() {
-        return format!("\"{text}\"");
+        return if text.contains(' ') {
+            format!("\"{text}\"")
+        } else {
+            text.to_string()
+        };
     }
     if !text.contains(' ') {
         return text.to_string();
@@ -1914,7 +1918,13 @@ fn quote_program(command: &str) -> String {
         }
     }
     match best {
-        Some(program) => format!("\"{program}\"{}", &text[program.len()..]),
+        // **路径本身没空格就不要加引号**：`"C:\Windows\System32\cmd.exe" /K ping 1.2.3.4 -t`
+        // 交给 cmd 时，cmd 会把开头这对引号当成「窗口标题」处理掉，后面的参数就错位，
+        // ping 于是回一句「错误的参数 1.2.3.4。」（用户实测）。只有真的带空格时才需要引号。
+        Some(program) if program.contains(' ') => {
+            format!("\"{program}\"{}", &text[program.len()..])
+        }
+        Some(program) => format!("{program}{}", &text[program.len()..]),
         None => text.to_string(),
     }
 }
@@ -3500,6 +3510,18 @@ fn spawn_watchdog(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    /// 程序路径**没有空格**时不要加引号：cmd 会把开头那对引号当窗口标题吃掉，
+    /// 后面的参数就错位（用户实测 `"C://Windows//System32//cmd.exe" /K ping …` 报「错误的参数」）
+    #[test]
+    fn no_space_program_stays_unquoted() {
+        let exe = r"C://Windows//System32//cmd.exe";
+        if !std::path::Path::new(exe).is_file() {
+            return; // 不是 Windows / 没有这个文件就跳过
+        }
+        let fixed = super::quote_program(&format!("{exe} /K ping 1.2.3.4 -t"));
+        assert_eq!(fixed, format!("{exe} /K ping 1.2.3.4 -t"));
+    }
+
     /// 从网页复制来的看不见的字符要被清掉，否则命令行认不出参数
     #[test]
     fn invisible_characters_are_cleaned_from_commands() {

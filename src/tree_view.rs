@@ -1978,7 +1978,7 @@ impl TreeView {
                         // 单击只是选中；双击改内容：
                         // 分隔标记 → 小输入框；其它 → 编辑菜单项窗口
                         if event.click_count() >= 2 {
-                            this.selected_id = Some(id.clone());
+                            this.select_only(&id);
                             window.focus(&this.focus, cx);
                             if is_label {
                                 let current = settings::read(|settings| {
@@ -1997,7 +1997,9 @@ impl TreeView {
                             cx.notify();
                             return;
                         }
-                        this.selected_id = Some(id.clone());
+                        // 和普通行一样走 select_only：只塞 selected_id 不会更新
+                        // 多选集合，界面也不刷新选中态（用户报「点不中」）
+                        this.select_only(&id);
                         cx.notify();
                     }
                 }))
@@ -2063,7 +2065,13 @@ impl TreeView {
                     div()
                         .text_size(px(9.5))
                         .text_color(theme::ui_text_tertiary())
-                        .child(crate::i18n::t(if row.column_break { "多列" } else { "分隔线" })),
+                        .child(crate::i18n::t(if row.column_break {
+                            "多列"
+                        } else if row.kind == ItemKind::Label {
+                            "分隔标记"
+                        } else {
+                            "分隔线"
+                        })),
                 )
                 .child(remove_button(path, cx));
             return measured_row(
