@@ -441,12 +441,34 @@ pub fn current_context() -> Option<Context> {
 pub fn inject_text(text: &str) {
     let selection = Selection {
         text: text.to_string(),
+        kinds: vec![SelectionKind::Text],
         ..Selection::default()
     };
     set(Some(Rc::new(selection)));
 }
 
+thread_local! {
+    /// 上一次**成功**抓到的选中内容。
+    ///
+    /// 「执行前重新抓取」失败时（光标压在菜单上、剪贴板被别的软件占着）不能把
+    /// 之前那份丢掉 —— 丢了 `{selection}` 就变成空，`cmd /K ping {selection} -t`
+    /// 直接变成 `ping -t`，cmd 就报「错误的参数」（用户实测）。
+    static LAST_GOOD: std::cell::RefCell<Option<Rc<Selection>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 上一次成功抓到的内容（没有就是 `None`）。
+pub fn last_good() -> Option<Rc<Selection>> {
+    LAST_GOOD.with(|slot| slot.borrow().clone())
+}
+
 fn set(selection: Option<Rc<Selection>>) {
+    if let Some(current) = &selection {
+        // 空的抓取结果也记着没意义，只记真的抓到东西的那次
+        if !current.placeholder_text().trim().is_empty() {
+            LAST_GOOD.with(|slot| *slot.borrow_mut() = Some(current.clone()));
+        }
+    }
     CURRENT.with(|slot| *slot.borrow_mut() = selection);
 }
 

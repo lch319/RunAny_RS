@@ -720,9 +720,15 @@ fn main() {
                 Some((mode, value)) => (mode.trim().to_string(), value.to_string()),
                 None => (String::new(), spec.clone()),
             };
-            if let Some(text) = crate::win32::read_clipboard_text() {
+            // 选中内容：优先用环境变量直接给（沙箱 / 远程会话里剪贴板读不到）
+            let sel = std::env::var("GPUI_MENU_RUN_TEST_SEL")
+                .ok()
+                .or_else(|| crate::win32::read_clipboard_text());
+            if let Some(text) = sel {
                 crate::selection::inject_text(&text);
             }
+            // 诊断时别再现场重抓（我们的窗口就是前台，抓不到东西）
+            crate::selection::set_run_policy(crate::selection::RunPolicy::UseCaptured);
             let mut params = std::collections::BTreeMap::new();
             if !mode.is_empty() && mode != "direct" {
                 params.insert(

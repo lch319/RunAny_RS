@@ -184,8 +184,10 @@ pub fn value(name: &str) -> Option<String> {
             } else {
                 selection::current()
             };
+            // 重抓失败时先用**上一次抓到的那份**：菜单开着的时候重抓多半抓不到，
+            // 退回空值会让命令少一截（`ping {selection} -t` → `ping -t`）
             let current = if current.is_none() {
-                selection::capture_quick()
+                selection::capture_quick().or_else(selection::last_good)
             } else {
                 current
             };
