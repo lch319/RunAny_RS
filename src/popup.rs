@@ -2618,8 +2618,15 @@ pub fn close_unpinned(cx: &mut App) {
     }
 }
 
+#[track_caller]
 pub fn close_all(cx: &mut App) {
-    crate::runlog::note("[menu] close_all（全关）");
+    // 记下**是谁**调的：置顶菜单被莫名其妙关掉时，日志直接指向那一行
+    let loc = std::panic::Location::caller();
+    crate::runlog::note(&format!(
+        "[menu] close_all（全关）来自 {}:{}",
+        loc.file().rsplit(['\\', '/']).next().unwrap_or(loc.file()),
+        loc.line()
+    ));
     // 一次收掉**所有**还开着的菜单（置顶的那几张也一起收）：
     // 从最后一张往前关，关一张就是「当前这张」
     for _ in 0..16 {
