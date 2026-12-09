@@ -395,13 +395,13 @@ pub fn resolve(name: &str) -> Option<String> {
     found.or_else(|| cached_path(name))
 }
 
-/// `EvFullPath` 缓存：`{"chrome.exe": "C:\\Program Files\\...\\chrome.exe", ...}`
+/// `EvFullPath.json` 缓存：`{"chrome.exe": "C:\\Program Files\\...\\chrome.exe", ...}`
 ///
 /// 存在 exe 同目录。启动时用 Everything 把所有菜单里用到的裸文件名解析一遍写进去，
 /// 之后 **Everything 中途退出** 也能靠它把裸文件名补成完整路径（用户提的需求）。
 fn cache_path() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join("EvFullPath"))
+    Some(exe.parent()?.join("EvFullPath.json"))
 }
 
 thread_local! {

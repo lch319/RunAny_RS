@@ -2029,6 +2029,20 @@ pub fn bare_names_in(items: &[ItemSetting], out: &mut Vec<String>) {
     }
 }
 
+/// 只有**当前配置**里的裸文件名（+ 手动钉过的）。
+pub fn bare_names_current() -> Vec<String> {
+    let mut names = Vec::new();
+    read(|settings| {
+        bare_names_in(&settings.items, &mut names);
+        for name in settings.programs.fixes.keys() {
+            if !names.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+                names.push(name.clone());
+            }
+        }
+    });
+    names
+}
+
 /// **所有菜单配置**里用到的裸文件名（当前这份 + 其它 `.runa` + 手动钉过的）。
 ///
 /// 用途：①「文件名」页要能列全（不然切配置后看不到别的配置里的名字，

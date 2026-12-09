@@ -617,6 +617,11 @@ pub struct SettingsView {
     ctx_picker: Option<(String, gpui::Point<Pixels>)>,
     /// 「文件名」页每个名字下面那个「直接粘贴路径」的输入框
     fix_inputs: std::collections::HashMap<String, gpui::Entity<crate::text_input::TextInput>>,
+    /// 改了「存在 .runa 文件里」的东西（例如「非当前配置也生效」这个勾）：
+    /// 记下原值，`取消` 能回滚，`应用` 才有得点
+    file_edits: Vec<(String, bool)>,
+    /// 文件名页：显示所有配置的名字，还是只看当前配置
+    names_all_profiles: bool,
     /// 脚本行上的右键菜单：(脚本名, 脚本路径, 点在哪)
     script_menu: Option<(String, String, gpui::Point<Pixels>)>,
     profile_scroll: ScrollHandle,
@@ -1175,6 +1180,8 @@ impl SettingsView {
             profile_picker: None,
             ctx_picker: None,
             fix_inputs: std::collections::HashMap::new(),
+            file_edits: Vec::new(),
+            names_all_profiles: false,
             script_menu: None,
             profile_scroll: ScrollHandle::new(),
             font_scroll: ScrollHandle::new(),
@@ -1341,6 +1348,7 @@ impl SettingsView {
     fn apply_changes(&mut self, cx: &mut Context<Self>) {
         settings::commit_pending_profile(cx);
         settings::update(cx, |_| {});
+        self.file_edits.clear();
         self.committed = settings::current();
         arm_close_guard(&self.committed);
         cx.notify();
@@ -1349,6 +1357,13 @@ impl SettingsView {
     /// 取消：把配置整体还原到打开窗口（或上次应用）时的快照。
     /// 只是预览了另一份菜单配置的话，这一下就换回原来那份。
     fn cancel_changes(&mut self, cx: &mut Context<Self>) {
+        // 先把「存在文件里的」改回去（比如「非当前配置也生效」那个勾）
+        if !self.file_edits.is_empty() {
+            for (name, original) in self.file_edits.drain(..) {
+                let _ = crate::menu_files::set_hotkeys_when_inactive(&name, original);
+            }
+            crate::hotkey::install(cx);
+        }
         let snapshot = self.committed.clone();
         settings::cancel_pending_profile(cx);
         settings::update(cx, |settings| *settings = snapshot);
@@ -1409,7 +1424,10 @@ impl SettingsView {
     }
 
     fn action_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dirty = settings::current() != self.committed;
+        // 「脏」有两种：①菜单树/设置变了（快照对比）②改了存在 .runa 里的开关，
+        // 那种改动不进 `MenuSettings`，以前快照对比不出来 → 勾了「非当前配置也生效」
+        // 后「应用」还是灰的（用户报的）
+        let dirty = settings::current() != self.committed || !self.file_edits.is_empty();
         // 切了菜单配置但没确认：说清「现在是预览，还没写盘」，别让人以为已经保存了
         let pending = settings::read(|settings| settings.pending_profile.clone());
         let message = match (&pending, dirty) {
@@ -6951,14 +6969,21 @@ impl SettingsView {
                                 .hover(|style| style.bg(theme::surface_hover()))
                                 .on_click(cx.listener({
                                     let name = name.clone();
-                                    move |_this, _: &ClickEvent, window, cx| {
+                                    move |this, _: &ClickEvent, window, cx| {
                                         let next = !crate::menu_files::load(&name)
                                             .map(|file| file.hotkeys_when_inactive)
                                             .unwrap_or(false);
+                                        let before = !next;
                                         if crate::menu_files::set_hotkeys_when_inactive(&name, next)
                                             .is_ok()
                                         {
                                             crate::hotkey::install(cx);
+                                            // 记下原值（同一套配置只记第一次），
+                                            // 让「应用 / 撤销」能反映这次改动
+                                            if !this.file_edits.iter().any(|(n, _)| *n == name) {
+                                                this.file_edits.push((name.clone(), before));
+                                            }
+                                            cx.notify();
                                         }
                                         window.refresh();
                                         cx.notify();
@@ -8095,10 +8120,13 @@ impl SettingsView {
     }
 
     /// 「运行程序」动作里所有「只写了文件名」的项（去重、保序）。
-    fn bare_program_names(_settings: &MenuSettings) -> Vec<String> {
-        // **所有菜单配置**里用到的名字都列出来（不只是当前这份）：
-        // 不然用快捷键跑别的配置里的项时，裸文件名解析不了、也没地方钉路径
-        crate::settings::all_bare_names()
+    /// `all` = 连别的菜单配置里用到的名字一起列（默认只看当前这份）。
+    fn bare_program_names(all: bool) -> Vec<String> {
+        if all {
+            crate::settings::all_bare_names()
+        } else {
+            crate::settings::bare_names_current()
+        }
     }
 
     /// 程序搜索页。
@@ -9167,7 +9195,7 @@ impl SettingsView {
         let cfg = &settings.programs;
 
         // ---- 菜单里用到的裸文件名 ----
-        let all_names = Self::bare_program_names(settings);
+        let all_names = Self::bare_program_names(self.names_all_profiles);
         // 「这个名字解析到哪个文件」可能要去问 Everything（一次 IPC）。
         // 以前是**每帧每行算两遍**，菜单项一多就整页卡死；现在只在缓存里读，
         // 没算过的排到后台线程，算好一个刷一下（行上先显示「计算中…」）。
@@ -9221,6 +9249,37 @@ impl SettingsView {
             );
         toolbar = toolbar
             .child(div().flex_1())
+            .child(
+                // 看哪份名单：默认只看当前配置，点一下把别的配置里用到的名字也列出来
+                div()
+                    .id("prog-names-scope")
+                    .flex_none()
+                    .h(px(20.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(10.))
+                    .text_color(if self.names_all_profiles {
+                        theme::accent()
+                    } else {
+                        theme::ui_text_secondary()
+                    })
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .child(if self.names_all_profiles {
+                        crate::i18n::t("显示全部配置")
+                    } else {
+                        crate::i18n::t("只看当前配置")
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.names_all_profiles = !this.names_all_profiles;
+                        crate::progindex::clear_probes();
+                        this.probe_task = false;
+                        window.refresh();
+                        cx.notify();
+                    })),
+            )
             .child(
                 // 刷新：把「解析到哪」的缓存全丢掉重新算一遍
                 // （换了 Everything 索引 / 挪了程序位置之后要它）
