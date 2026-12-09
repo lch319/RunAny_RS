@@ -4094,8 +4094,14 @@ fn spawn_watchdog(cx: &mut App) {
             if left {
                 misses += 1;
                 if misses >= 2 {
-                    let _ = cx.update(|app| close_all(app));
-                    return;
+                    // 失焦只收**没置顶**的那些：执行一个程序（cmd / 别的 App）
+                    // 必然把前台抢走，置顶的菜单不该因此被关掉（用户报的正是这个）
+                    let _ = cx.update(|app| close_unpinned(app));
+                    if !still_any_open(cx) {
+                        return;
+                    }
+                    misses = 0;
+                    continue;
                 }
             } else {
                 misses = 0;
