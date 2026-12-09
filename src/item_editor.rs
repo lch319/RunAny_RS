@@ -142,6 +142,13 @@ fn close_window(window: &mut gpui::Window, cx: &mut App) {
 }
 
 fn open_inner(id: &str, cx: &mut App) {
+    if std::env::var_os("GPUI_MENU_DEBUG_CTX").is_some() {
+        eprintln!("[editor] open_inner id={id:?}");
+    }
+    crate::runlog::note(&format!(
+        "[editor] 打开编辑 id={id:?} 外来配置={:?}",
+        crate::settings::foreign_edit_profile()
+    ));
     // 上一次可能停在「切到实时生成，等你确认」的半路上（窗口被关掉了）：
     // 下次打开不应该还悬着，一切从头来
     AUTOFILL_ARM.with(|slot| slot.set(None));

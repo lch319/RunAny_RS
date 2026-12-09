@@ -2098,7 +2098,11 @@ pub fn begin_foreign_edit(cx: &mut App, profile: &str) -> bool {
     }
     let saved = read(|settings| (settings.items.clone(), settings.next_id));
     FOREIGN_EDIT.with(|slot| *slot.borrow_mut() = Some((profile.to_string(), saved.0.clone(), saved.1)));
+    // 这一步之后树由「外来编辑」接管：把「收菜单要切回去」那条登记和 pending 都清掉，
+    // 否则右键小菜单收尾时 `close_all` 会把树换回当前配置，编辑器里就又变成别的项了
+    crate::popup::set_restore_profile(None);
     update(cx, |settings| {
+        settings.pending_profile = None;
         settings.adopt_profile_items(file.items, file.next_id);
     });
     true

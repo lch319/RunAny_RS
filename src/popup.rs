@@ -422,6 +422,14 @@ thread_local! {
 }
 
 /// 登记「收菜单时要切回的配置」。
+/// 右键菜单**构建时**记下来源配置。
+///
+/// 不能等点击时再取：`__ctx:` 命令走到我们手上时，菜单已经关了、配置也还原了，
+/// 那时取到的是原来那份（正是上一版失效的原因）。
+pub fn note_ctx_profile(profile: &str) {
+    CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile.to_string()));
+}
+
 /// 调试用：指定「这次右键来自哪套配置」再跑一条 ctx 命令。
 pub fn debug_run_ctx(profile: &str, rest: &str, cx: &mut App) {
     CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile.to_string()));
@@ -1053,6 +1061,12 @@ fn spawn_key_script(cx: &mut App) {
 /// 顺序很重要：先关菜单，焦点才会还给用户原来那个窗口；
 /// 「发送按键 / 发送文本」这类动作打的正是那个窗口。
 pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, cx: &mut App) {
+    // 在这一刻（还没关菜单、没还原配置）记下「这个菜单是哪套配置的」，
+    // 后面 `__ctx:` 命令按 id 找项才不会串到当前配置上
+    if id.starts_with("__ctx:") && CTX_PROFILE.with(|slot| slot.borrow().is_none()) {
+        let profile = settings::read(|settings| settings.shown_profile());
+        CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile));
+    }
     // 右键菜单里那几条不是普通动作：id 前缀认出来交给专门的处理器
     // 设置页的「下拉选择」：`__pick:<槽位>:<命令>`，选中后直接写进设置
     if let Some(rest) = id.strip_prefix("__pick:") {
@@ -1182,6 +1196,11 @@ fn context_selection() -> Option<std::rc::Rc<crate::selection::Selection>> {
 }
 
 pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
+    // 右键小菜单走的是这里（不是 `finish`）：同样在这一刻记下来源配置
+    if id.starts_with("__ctx:") && CTX_PROFILE.with(|slot| slot.borrow().is_none()) {
+        let profile = settings::read(|settings| settings.shown_profile());
+        CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile));
+    }
     if std::env::var_os("GPUI_MENU_DEBUG_ENTRY").is_some() {
         eprintln!("[entry] id={id} label={label}");
     }
@@ -1244,6 +1263,9 @@ fn run_context_action(rest: &str, cx: &mut App) {
         Some((command, id)) => (command, id),
         None => (rest, ""),
     };
+    if std::env::var_os("GPUI_MENU_DEBUG_CTX").is_some() {
+        eprintln!("[ctx] rest={rest:?} ctx_profile={:?}", CTX_PROFILE.with(|s| s.borrow().clone()));
+    }
     let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
     let mut foreign = false;
     if let Some(profile) = profile {

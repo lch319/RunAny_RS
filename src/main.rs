@@ -451,6 +451,62 @@ fn main() {
             );
         }
 
+        // 调试：`GPUI_MENU_TEST_CTX2=久华|custom-1` —— 完整走「呼出别的配置 → 收菜单 → 右键编辑」
+        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_CTX2") {
+            let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
+            let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
+            let original = settings::read(|s| s.effective_profile());
+            if settings::switch_profile(cx, &profile).is_ok() {
+                crate::popup::set_restore_profile(Some(original));
+            }
+            crate::popup::finish(
+                format!("__ctx:edit:{id}").into(),
+                "".into(),
+                Vec::new(),
+                cx,
+            );
+            eprintln!(
+                "[ctx2-test] foreign={:?} 当前配置={:?}",
+                settings::foreign_edit_profile(),
+                settings::read(|s| s.effective_profile())
+            );
+        }
+
+        // 调试：`GPUI_MENU_TEST_CTX3=久华|custom-1` —— 真正走右键小菜单的入口 `run_entry`
+        // （延迟几秒：菜单窗口的全局状态是启动过程里建好的）
+        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_CTX3") {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = cx.update(move |app| {
+                    let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
+                    let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
+                    let original = settings::read(|s| s.effective_profile());
+                    let switched = settings::switch_profile(app, &profile).is_ok();
+                    eprintln!(
+                        "[ctx3] switched={switched} shown={:?}",
+                        settings::read(|s| s.shown_profile())
+                    );
+                    if switched {
+                        crate::popup::set_restore_profile(Some(original));
+                    }
+                    if !crate::popup::is_open(app) {
+                        crate::popup::open(app);
+                    }
+                    crate::popup::run_entry(format!("__ctx:edit:{id}").into(), "".into(), app);
+                    // 照真实右键小菜单的收尾：改菜单内容的命令跑完还会 close_all
+                    crate::popup::close_all(app);
+                    eprintln!(
+                        "[ctx3] foreign={:?} 当前配置={:?}",
+                        settings::foreign_edit_profile(),
+                        settings::read(|s| s.effective_profile())
+                    );
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_DEBUG_RESOLVE=notepad.exe` 看裸文件名最终解析到哪儿
         // （Everything 没在跑时应该走 EvFullPath 缓存）
         if let Ok(name) = std::env::var("GPUI_MENU_DEBUG_RESOLVE") {
