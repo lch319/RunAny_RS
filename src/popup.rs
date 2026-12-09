@@ -422,23 +422,32 @@ thread_local! {
 }
 
 /// 登记「收菜单时要切回的配置」。
-/// 右键菜单**构建时**记下来源配置。
-///
-/// 不能等点击时再取：`__ctx:` 命令走到我们手上时，菜单已经关了、配置也还原了，
-/// 那时取到的是原来那份（正是上一版失效的原因）。
-pub fn note_ctx_profile(profile: &str) {
-    CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile.to_string()));
-}
-
-/// 调试用：指定「这次右键来自哪套配置」再跑一条 ctx 命令。
-pub fn debug_run_ctx(profile: &str, rest: &str, cx: &mut App) {
-    CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile.to_string()));
-    run_context_action(rest, cx);
-}
-
 thread_local! {
-    /// 这一次右键菜单是哪套配置弹出来的（编辑 / 复制这类按 id 找项要用到）
+    /// 这一次右键菜单是哪套配置弹出来的（编辑按 id 找项要用到）
     static CTX_PROFILE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 调试用：直接按「右键来自 profile」的方式打开某一项的编辑器。
+pub fn debug_external_ctx(profile: &str, id: &str, cx: &mut App) {
+    CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile.to_string()));
+    crate::item_editor::open_for(Some(profile.to_string()), id, cx);
+}
+
+/// 右键菜单点击**入口**调一次：趁菜单还没关、配置还没还原，记下它属于哪套。
+fn note_ctx_source(id: &str, cx: &mut App) {
+    if !id.starts_with("__ctx:") {
+        return;
+    }
+    if CTX_PROFILE.with(|slot| slot.borrow().is_some()) {
+        return;
+    }
+    let profile = settings::read(|settings| settings.shown_profile());
+    CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile));
+    let _ = cx;
+}
+
+pub fn take_restore_profile() -> Option<String> {
+    RESTORE_PROFILE.with(|slot| slot.borrow_mut().take())
 }
 
 pub fn set_restore_profile(name: Option<String>) {
@@ -1061,12 +1070,7 @@ fn spawn_key_script(cx: &mut App) {
 /// 顺序很重要：先关菜单，焦点才会还给用户原来那个窗口；
 /// 「发送按键 / 发送文本」这类动作打的正是那个窗口。
 pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, cx: &mut App) {
-    // 在这一刻（还没关菜单、没还原配置）记下「这个菜单是哪套配置的」，
-    // 后面 `__ctx:` 命令按 id 找项才不会串到当前配置上
-    if id.starts_with("__ctx:") && CTX_PROFILE.with(|slot| slot.borrow().is_none()) {
-        let profile = settings::read(|settings| settings.shown_profile());
-        CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile));
-    }
+    note_ctx_source(&id, cx);
     // 右键菜单里那几条不是普通动作：id 前缀认出来交给专门的处理器
     // 设置页的「下拉选择」：`__pick:<槽位>:<命令>`，选中后直接写进设置
     if let Some(rest) = id.strip_prefix("__pick:") {
@@ -1094,10 +1098,6 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         // 用户想的是先看效果、不对再换个操作。
         // 只有会**改菜单内容**的命令（删除 / 新建 / 粘贴 / 编辑…）才收起主菜单，
         // 因为下次看到的应该是改过之后的样子。
-        // 「这次是拿哪套配置弹的菜单」：收菜单会把当前配置还原回去，
-        // 之后再按 id 找就会撞到当前配置里同名 id 的项（用户报的编辑错项）
-        let source_profile = settings::read(|settings| settings.effective_profile());
-        CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(source_profile));
         crate::quick_menu::close(cx);
         if is_open(cx) && !is_pinned(cx) {
             close_all(cx);
@@ -1196,11 +1196,7 @@ fn context_selection() -> Option<std::rc::Rc<crate::selection::Selection>> {
 }
 
 pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
-    // 右键小菜单走的是这里（不是 `finish`）：同样在这一刻记下来源配置
-    if id.starts_with("__ctx:") && CTX_PROFILE.with(|slot| slot.borrow().is_none()) {
-        let profile = settings::read(|settings| settings.shown_profile());
-        CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile));
-    }
+    note_ctx_source(&id, cx);
     if std::env::var_os("GPUI_MENU_DEBUG_ENTRY").is_some() {
         eprintln!("[entry] id={id} label={label}");
     }
@@ -1257,56 +1253,22 @@ pub fn run_ctx_command(command: &str, id: &str, cx: &mut App) {
 }
 
 fn run_context_action(rest: &str, cx: &mut App) {
-    // 右键菜单如果来自**别的配置**：临时把那套的树换进来再执行（当前配置不动）。
-    // 「编辑这一项」由编辑器关窗时收尾，其它命令跑完立刻还原。
-    let (command, item_id) = match rest.split_once(':') {
-        Some((command, id)) => (command, id),
-        None => (rest, ""),
-    };
-    if std::env::var_os("GPUI_MENU_DEBUG_CTX").is_some() {
-        eprintln!("[ctx] rest={rest:?} ctx_profile={:?}", CTX_PROFILE.with(|s| s.borrow().clone()));
-    }
-    let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
-    let mut foreign = false;
-    if let Some(profile) = profile {
-        let current = settings::read(|settings| settings.effective_profile());
-        let other = !profile.trim().is_empty() && profile != current;
-        if other && command == "float" {
-            // 悬浮按钮绑的是 id，切回当前配置后就找不到这一项了 ——
-            // 与其留个坏按钮，不如直接说清楚
-            crate::hint::show_tip(cx, crate::i18n::t("只有当前配置里的菜单项能悬浮到桌面"));
-            return;
-        }
-        if other {
-            if command == "edit" {
-                // 编辑要活到关窗：交给编辑器自己开「外来编辑」
-                crate::item_editor::open_in(Some(profile), item_id, cx);
-                return;
-            }
-            foreign = crate::settings::begin_foreign_edit(cx, &profile);
-        }
-    }
-    if foreign && command != "edit" {
-        crate::settings::end_foreign_edit(cx);
-    }
-}
-
-fn run_context_action_now(rest: &str, cx: &mut App) {
     let (command, id) = match rest.split_once(':') {
         Some((command, id)) => (command, id),
         None => (rest, ""),
     };
-    // 这个右键菜单如果是**别的配置**弹出来的，而这条命令要按 id 改/读某一项，
-    // 就得先真切到那套配置 —— 否则 id 会撞到当前配置里的同名 id（编辑错项、
-    // 复制错名字、甚至删错项都是这个原因）。
+    // 右键来自**别的配置**：只有「编辑这一项」能安全作用到那一项（走外来编辑，
+    // 直接读写那套的 .runa）；其它命令都按 id 改当前树，会改错项 —— 直接提示。
     if !id.is_empty() {
-        let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
-        if let Some(profile) = profile {
+        let source = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
+        if let Some(profile) = source {
             let current = settings::read(|settings| settings.effective_profile());
-            if !profile.trim().is_empty() && profile != current {
-                if crate::settings::switch_profile(cx, &profile).is_ok() {
-                    let _ = crate::settings::commit_pending_profile(cx);
-                }
+            if !profile.trim().is_empty() && profile != current && command != "edit" {
+                crate::hint::show_tip(
+                    cx,
+                    crate::i18n::t("这个菜单来自别的配置：这里只能「编辑这一项」，其它操作请先用它的配置键切过去"),
+                );
+                return;
             }
         }
     }
@@ -1319,7 +1281,7 @@ fn run_context_action_now(rest: &str, cx: &mut App) {
         "floatsizedown" => crate::floating::resize(id, -8.0, cx),
         "edit" => {
             let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
-            crate::item_editor::open_in(profile, id, cx);
+            crate::item_editor::open_for(profile, id, cx);
         }
         // 「在这一项后面新建…」：插成它的兄弟（和列表上方那排按钮同一套规则）
         "add" | "addsub" | "addsep" | "addcol" => {

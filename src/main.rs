@@ -433,48 +433,8 @@ fn main() {
             }
         }
 
-        // 调试：`GPUI_MENU_TEST_CTX=久华|custom-82`
-        // 模拟「按菜单配置的键呼出别的配置 → 右键编辑这一项」，验证编辑的是那套的项
-        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_CTX") {
-            let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
-            let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
-            eprintln!("[ctx-test] 当前配置 = {:?}", settings::read(|s| s.effective_profile()));
-            crate::popup::debug_run_ctx(&profile, &format!("edit:{id}"), cx);
-            let foreign = settings::foreign_edit_profile();
-            let label = settings::read(|s| {
-                s.find_path(&id)
-                    .and_then(|path| s.node(&path).map(|node| node.label.clone()))
-            });
-            eprintln!(
-                "[ctx-test] 打开后 foreign={foreign:?}，编辑器看到的项 = {label:?}，当前配置仍是 {:?}",
-                settings::read(|s| s.effective_profile())
-            );
-        }
-
-        // 调试：`GPUI_MENU_TEST_CTX2=久华|custom-1` —— 完整走「呼出别的配置 → 收菜单 → 右键编辑」
-        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_CTX2") {
-            let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
-            let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
-            let original = settings::read(|s| s.effective_profile());
-            if settings::switch_profile(cx, &profile).is_ok() {
-                crate::popup::set_restore_profile(Some(original));
-            }
-            crate::popup::finish(
-                format!("__ctx:edit:{id}").into(),
-                "".into(),
-                Vec::new(),
-                cx,
-            );
-            eprintln!(
-                "[ctx2-test] foreign={:?} 当前配置={:?}",
-                settings::foreign_edit_profile(),
-                settings::read(|s| s.effective_profile())
-            );
-        }
-
-        // 调试：`GPUI_MENU_TEST_CTX3=久华|custom-1` —— 真正走右键小菜单的入口 `run_entry`
-        // （延迟几秒：菜单窗口的全局状态是启动过程里建好的）
-        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_CTX3") {
+        // 调试：`GPUI_MENU_TEST_FOREIGN=久华|custom-1` —— 走「外来编辑」的完整开合
+        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_FOREIGN") {
             cx.spawn(async move |cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(3))
@@ -482,25 +442,23 @@ fn main() {
                 let _ = cx.update(move |app| {
                     let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
                     let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
-                    let original = settings::read(|s| s.effective_profile());
-                    let switched = settings::switch_profile(app, &profile).is_ok();
+                    let before = settings::read(|s| (s.effective_profile(), s.pending_profile.clone()));
+                    crate::popup::debug_external_ctx(&profile, &id, app);
                     eprintln!(
-                        "[ctx3] switched={switched} shown={:?}",
-                        settings::read(|s| s.shown_profile())
-                    );
-                    if switched {
-                        crate::popup::set_restore_profile(Some(original));
-                    }
-                    if !crate::popup::is_open(app) {
-                        crate::popup::open(app);
-                    }
-                    crate::popup::run_entry(format!("__ctx:edit:{id}").into(), "".into(), app);
-                    // 照真实右键小菜单的收尾：改菜单内容的命令跑完还会 close_all
-                    crate::popup::close_all(app);
-                    eprintln!(
-                        "[ctx3] foreign={:?} 当前配置={:?}",
-                        settings::foreign_edit_profile(),
+                        "[foreign-test] 打开后 target={:?} 当前配置={:?}",
+                        settings::foreign_edit_target(),
                         settings::read(|s| s.effective_profile())
+                    );
+                    // 模拟「确定」：flush + 还原
+                    if settings::foreign_edit_target().is_some() {
+                        crate::settings::end_foreign_edit(app, true);
+                    }
+                    eprintln!(
+                        "[foreign-test] 关闭后 target={:?} 当前配置={:?} pending={:?}（之前 {:?}）",
+                        settings::foreign_edit_target(),
+                        settings::read(|s| s.effective_profile()),
+                        settings::read(|s| s.pending_profile.clone()),
+                        before
                     );
                 });
             })

@@ -37,7 +37,10 @@ const MIN_HEIGHT: f32 = 560.0;
 /// 把「浮到根菜单以后放哪儿」挤到视口外面（用户会以为没做这个功能）。
 const LEFT_W: f32 = 380.0;
 
-pub struct ItemEditorHandle(pub AnyWindowHandle);
+/// 所有打开着的编辑窗口：`(目标 id, 外来配置名, 窗口句柄)`。
+///
+/// 以前只留一个句柄 → 再开另一项就把前一扇窗的内容顶掉（用户要「多开」）。
+pub struct ItemEditorHandle(pub Vec<(String, Option<String>, AnyWindowHandle)>);
 
 impl Global for ItemEditorHandle {}
 
@@ -83,10 +86,13 @@ fn apply_autofill_mode(id: &str, mode: settings::AutoFillMode, cx: &mut App) {
 }
 
 pub fn window_alive(cx: &mut App) -> bool {
-    let Some(handle) = cx.try_global::<ItemEditorHandle>().map(|handle| handle.0) else {
-        return false;
-    };
-    handle.update(cx, |_, _, _| ()).is_ok()
+    let handles = cx
+        .try_global::<ItemEditorHandle>()
+        .map(|handle| handle.0.clone())
+        .unwrap_or_default();
+    handles
+        .into_iter()
+        .any(|(_, _, handle)| handle.update(cx, |_, _, _| ()).is_ok())
 }
 
 /// 窗口已经被关掉、而改动还没应用过 → 整体退回回滚点。
@@ -102,67 +108,67 @@ pub fn revert_if_dirty(cx: &mut App) {
 }
 
 /// 打开（或切到）某个条目的编辑窗口。
-/// 打开编辑器，并明确「这个 id 属于哪套菜单配置」。
-///
-/// 从「别的配置的菜单」上右键编辑时，收菜单会把当前配置还原回去，再按 id 找就会
-/// 撞到当前配置里同 id 的项（用户实测：编辑「测试11」结果弹出「显_隐文件」）。
-/// 这里先把配置切回那一套，再走普通流程。
-pub fn open_in(profile: Option<String>, id: &str, cx: &mut App) {
-    if let Some(profile) = profile {
-        let current = crate::settings::read(|settings| settings.effective_profile());
-        if !profile.trim().is_empty() && profile != current {
-            // 不切当前配置：只把那套的树临时换进来，保存时写回它的 `.runa`
-            crate::settings::begin_foreign_edit(cx, &profile);
-        }
-    }
-    open_raw(id, cx);
-}
-
-/// 双击 / 普通入口：如果上一次「外来编辑」没收尾，先还原再开，
-/// 否则会在换进来的那套树里找 id（又编错项）
 pub fn open(id: &str, cx: &mut App) {
-    if crate::settings::foreign_edit_profile().is_some() {
-        crate::settings::end_foreign_edit(cx);
-    }
-    open_raw(id, cx);
+    open_for(None, id, cx);
 }
 
-fn open_raw(id: &str, cx: &mut App) {
-    open_inner(id, cx)
-}
-
-/// 关窗：先把「外来编辑」收尾（树换回当前配置），再关窗口。
-fn close_window(window: &mut gpui::Window, cx: &mut App) {
-    if crate::settings::foreign_edit_profile().is_some() {
-        crate::settings::end_foreign_edit(cx);
-        crate::settings_ui::repaint_trees(cx);
-        cx.refresh_windows();
-    }
-    window.remove_window();
-}
-
-fn open_inner(id: &str, cx: &mut App) {
-    if std::env::var_os("GPUI_MENU_DEBUG_CTX").is_some() {
-        eprintln!("[editor] open_inner id={id:?}");
-    }
-    crate::runlog::note(&format!(
-        "[editor] 打开编辑 id={id:?} 外来配置={:?}",
-        crate::settings::foreign_edit_profile()
-    ));
+/// 打开编辑器。`profile` 有值且不是当前配置时，走「外来编辑」：
+/// **不切当前配置**，改动直接写回那套的 `.runa`。
+pub fn open_for(profile: Option<String>, id: &str, cx: &mut App) {
     // 上一次可能停在「切到实时生成，等你确认」的半路上（窗口被关掉了）：
     // 下次打开不应该还悬着，一切从头来
     AUTOFILL_ARM.with(|slot| slot.set(None));
-    if let Some(handle) = cx.try_global::<ItemEditorHandle>().map(|handle| handle.0) {
-        let target = id.to_string();
-        let alive = handle
-            .update(cx, |view, window, cx| {
-                if let Ok(entity) = view.downcast::<ItemEditor>() {
-                    entity.update(cx, |view, cx| view.set_target(target, window, cx));
+    let profile = profile.filter(|name| {
+        let current = crate::settings::read(|settings| settings.effective_profile());
+        !name.trim().is_empty() && name != &current
+    });
+    // 上一次外来编辑的窗被强杀了（Alt+F4 / 任务栏关）：现场不能一直悬着
+    if crate::settings::foreign_edit_target().is_some() && !window_alive(cx) {
+        crate::settings::end_foreign_edit(cx, false);
+    }
+    if let Some(name) = &profile {
+        if crate::settings::foreign_edit_target().is_some() {
+            crate::hint::show_tip(
+                cx,
+                crate::i18n::t("正在编辑别的配置里的一项：一次只能开一个，先关掉那个窗口"),
+            );
+            return;
+        }
+        if !crate::settings::begin_foreign_edit(cx, name) {
+            return;
+        }
+    }
+
+    // 已经开着的窗口：同一项、同一配置就直接切过去，不重复开
+    let mut reused = false;
+    if let Some(handles) = cx.try_global::<ItemEditorHandle>().map(|h| h.0.clone()) {
+        let mut alive_all: Vec<(String, Option<String>, AnyWindowHandle)> = Vec::new();
+        for (target, source, handle) in handles {
+            let same = target == id && source == profile;
+            let target_owned = id.to_string();
+            let alive = handle
+                .update(cx, |view, window, cx| {
+                    if let Ok(entity) = view.downcast::<ItemEditor>() {
+                        if same {
+                            entity.update(cx, |view, cx| {
+                                view.set_target(target_owned, window, cx)
+                            });
+                        }
+                    }
+                    if same {
+                        window.activate_window();
+                    }
+                })
+                .is_ok();
+            if alive {
+                alive_all.push((target, source, handle));
+                if same {
+                    reused = true;
                 }
-                window.activate_window();
-            })
-            .is_ok();
-        if alive {
+            }
+        }
+        cx.set_global(ItemEditorHandle(alive_all));
+        if reused {
             return;
         }
     }
@@ -180,6 +186,8 @@ fn open_inner(id: &str, cx: &mut App) {
     let held = hwnd_cell.clone();
     let before = crate::win32::zed_window_handles();
     let id = id.to_string();
+    let editor_id_for_handle = id.clone();
+    let editor_profile_for_handle = profile.clone();
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -196,13 +204,20 @@ fn open_inner(id: &str, cx: &mut App) {
             window_background: WindowBackgroundAppearance::Opaque,
             ..Default::default()
         },
-        move |_window, cx| cx.new(|cx| ItemEditor::new(id, hwnd_cell, cx)),
+        move |_window, cx| cx.new(|cx| ItemEditor::new(id, profile, hwnd_cell, cx)),
     );
 
     let Ok(handle) = opened else {
         return;
     };
-    cx.set_global(ItemEditorHandle(handle.into()));
+    {
+        let mut list = cx
+            .try_global::<ItemEditorHandle>()
+            .map(|h| h.0.clone())
+            .unwrap_or_default();
+        list.push((editor_id_for_handle.clone(), editor_profile_for_handle.clone(), handle.into()));
+        cx.set_global(ItemEditorHandle(list));
+    }
 
     // HWND 要交回视图：拖动标题栏、最大化 / 还原都靠它
     let hwnd = crate::win32::zed_window_handles()
@@ -301,6 +316,8 @@ fn flag_button(
 
 pub struct ItemEditor {
     id: String,
+    /// 这一扇窗在编辑**别的配置**里的项时，记着那套的名字（`None` = 当前配置）
+    profile: Option<String>,
     /// 第几条动作在改「运行选项」（None = 面板没开）
     run_panel: Option<RunPanel>,
     /// 「运行选项」面板被拖到的偏移（相对居中位置）
@@ -376,7 +393,12 @@ pub struct ItemEditor {
 }
 
 impl ItemEditor {
-    fn new(id: String, hwnd: Rc<Cell<Option<isize>>>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        id: String,
+        profile: Option<String>,
+        hwnd: Rc<Cell<Option<isize>>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (label, badge, accel, shortcut, hotkey) = read_fields(&id);
         let label_input = cx.new(|cx| TextInput::new(label, crate::i18n::t("菜单项文案"), 12.5, cx));
         let badge_input = cx.new(|cx| TextInput::new(badge, crate::i18n::t("字符 / 图片"), 12.5, cx));
@@ -593,6 +615,7 @@ impl ItemEditor {
                     cx,
                 )
             }),
+            profile,
             id,
             run_panel: None,
             run_panel_offset: (0.0, 0.0),
@@ -921,6 +944,14 @@ impl ItemEditor {
     }
 
     /// 显式提交：强制写盘、刷新所有窗口，并把回滚点推到当前状态。
+    /// 关窗：外来编辑的窗先把改动写进目标 `.runa`（或放弃），再关。
+    fn close_window(&mut self, write: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.profile.is_some() {
+            crate::settings::end_foreign_edit(cx, write);
+        }
+        window.remove_window();
+    }
+
     fn apply_changes(&mut self, cx: &mut Context<Self>) {
         settings::update(cx, |_| {});
         self.committed = settings::current();
@@ -2652,7 +2683,7 @@ impl Render for ItemEditor {
                 cx,
                 |this, _: &ClickEvent, window, cx| {
                     this.cancel_changes(cx);
-                    close_window(window, cx);
+                    this.close_window(false, window, cx);
                 },
             ));
 
@@ -4994,11 +5025,11 @@ impl ItemEditor {
             .bg(theme::surface())
             .child(ghost_button(
                 crate::i18n::t("删除这一项"),
-                cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
                     if let Some(path) = path.clone() {
                         settings::update(cx, |settings| settings.remove_at(&path));
                     }
-                    close_window(window, cx);
+                    this.close_window(true, window, cx);
                 }),
             ))
             .child(
@@ -5021,14 +5052,18 @@ impl ItemEditor {
                 crate::i18n::t("取消"),
                 cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.cancel_changes(cx);
-                    close_window(window, cx);
+                    this.close_window(false, window, cx);
                 }),
             ))
             .child(primary_button(
                 crate::i18n::t("确定"),
                 cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.apply_changes(cx);
-                    close_window(window, cx);
+                    // 外来编辑：改动写进**那一套**的 .runa
+                    if this.profile.is_some() {
+                        crate::settings::flush_foreign_edit(cx);
+                    }
+                    this.close_window(true, window, cx);
                 }),
             ))
             .child(ghost_button(

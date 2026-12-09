@@ -2069,58 +2069,117 @@ pub fn all_bare_names() -> Vec<String> {
     names
 }
 
+/// 外来编辑的现场（编辑**别的配置**里的项时用）。
+///
+/// **安全前提**：编辑期间把 `pending_profile` 设成一个非空值 —— `save()` 在 pending
+/// 状态下**不写任何 `.runa`**。这样即使中间出任何岔子，也不会把当前配置的文件覆盖掉
+/// （上一版就是这么把用户 `.runa` 冲掉的）。要落盘的改动，最后由
+/// [`flush_foreign_edit`] / [`end_foreign_edit`] 显式写到目标那套的文件里。
+struct ForeignEdit {
+    /// 正在编辑哪一套
+    target: String,
+    /// 进编辑前**当前配置**的现场（从它的文件读，不用内存树 —— 内存树可能已经被
+    /// 别的配置临时换过，拿它当现场会写错文件）
+    items: Vec<ItemSetting>,
+    next_id: u32,
+    /// 进编辑前的 pending / 「收菜单切回去」登记，退出时原样还回去
+    pending_before: Option<String>,
+    restore_before: Option<String>,
+}
+
 thread_local! {
-    /// 正在「外来编辑」：改的是**别的配置**里的项。
-    ///
-    /// 保存的是换树之前的现场 `(配置名, 原来的 items, 原来的 next_id)`。
-    /// 这样做是为了「编辑别的配置的项时，当前配置不跟着切过去」（用户明确要求）：
-    /// 编辑期间先把那套的树临时换进内存，保存时写回那套 `.runa`，关窗后再换回来。
-    static FOREIGN_EDIT: std::cell::RefCell<Option<(String, Vec<ItemSetting>, u32)>> =
+    static FOREIGN_EDIT: std::cell::RefCell<Option<ForeignEdit>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// 正在外来编辑哪一套（没有就是 `None`）。`save()` 据此决定写哪个文件。
-pub fn foreign_edit_profile() -> Option<String> {
-    FOREIGN_EDIT.with(|slot| slot.borrow().as_ref().map(|(name, _, _)| name.clone()))
+/// 正在外来编辑哪一套（没有就是 `None`）。
+pub fn foreign_edit_target() -> Option<String> {
+    FOREIGN_EDIT.with(|slot| slot.borrow().as_ref().map(|edit| edit.target.clone()))
 }
 
-/// 临时换成 `profile` 那套的树，**不动** `menu_profile` / `pending_profile`。
-pub fn begin_foreign_edit(cx: &mut App, profile: &str) -> bool {
-    if foreign_edit_profile().is_some() {
-        // 上一次没收尾（窗口被强杀了？）：先把现场还原，别叠着换
-        end_foreign_edit(cx);
+/// 开始编辑别的配置：把那套的树换进内存，并让 `save()` 停止写 `.runa`。
+pub fn begin_foreign_edit(cx: &mut App, target: &str) -> bool {
+    if FOREIGN_EDIT.with(|slot| slot.borrow().is_some()) {
+        return false; // 一次只允许一个外来编辑（树只有一份）
     }
-    let Some(file) = crate::menu_files::load(profile) else {
+    let committed = read(|settings| settings.effective_profile());
+    if target.trim().is_empty() || target == committed {
+        return false;
+    }
+    let Some(file) = crate::menu_files::load(target) else {
         return false;
     };
-    if std::env::var_os("GPUI_MENU_TEST_CTX").is_some() {
-        eprintln!("[foreign] begin 换树 -> {profile}");
-    }
-    let saved = read(|settings| (settings.items.clone(), settings.next_id));
-    FOREIGN_EDIT.with(|slot| *slot.borrow_mut() = Some((profile.to_string(), saved.0.clone(), saved.1)));
-    // 这一步之后树由「外来编辑」接管：把「收菜单要切回去」那条登记和 pending 都清掉，
-    // 否则右键小菜单收尾时 `close_all` 会把树换回当前配置，编辑器里就又变成别的项了
+    // 现场以「当前配置的文件」为准
+    let (items, next_id) = crate::menu_files::load(&committed)
+        .map(|base| (base.items, base.next_id))
+        .unwrap_or_else(|| read(|settings| (settings.items.clone(), settings.next_id)));
+    let (pending_before, restore_before) = read(|settings| settings.pending_profile.clone())
+        .pipe(|pending| (pending, crate::popup::take_restore_profile()));
+    FOREIGN_EDIT.with(|slot| {
+        *slot.borrow_mut() = Some(ForeignEdit {
+            target: target.to_string(),
+            items,
+            next_id,
+            pending_before: pending_before.clone(),
+            restore_before: restore_before.clone(),
+        });
+    });
     crate::popup::set_restore_profile(None);
     update(cx, |settings| {
-        settings.pending_profile = None;
+        // pending 有值 = `save()` 不会写任何 `.runa`，这是防覆盖的关键
+        settings.pending_profile = Some(target.to_string());
         settings.adopt_profile_items(file.items, file.next_id);
     });
+    if std::env::var_os("GPUI_MENU_TEST_FOREIGN").is_some() {
+        eprintln!("[foreign] begin {target} 树里有 {} 项", read(|s| s.items.len()));
+    }
     true
 }
 
-/// 结束外来编辑：把树换回原来那套（当前配置一直是它，所以什么都不用改）。
-pub fn end_foreign_edit(cx: &mut App) {
-    let saved = FOREIGN_EDIT.with(|slot| slot.borrow_mut().take());
-    let Some((_name, items, next_id)) = saved else {
+/// 把当前内存树写进**目标那套**的文件（`应用` / 关窗时调）。
+pub fn flush_foreign_edit(cx: &mut App) -> bool {
+    let Some(target) = foreign_edit_target() else {
+        return false;
+    };
+    // 现场被别处还原过（例如设置页点了「取消」把 pending 清掉）：
+    // 这时候内存树已经不是那套配置的了，**绝不能**再写进它的文件
+    if read(|settings| settings.pending_profile.clone()).as_deref() != Some(target.as_str()) {
+        eprintln!("[foreign] 现场已失效，跳过写盘（{target}）");
+        return false;
+    }
+    let (items, next_id) = read(|settings| (settings.items.clone(), settings.next_id));
+    if std::env::var_os("GPUI_MENU_TEST_FOREIGN").is_some() {
+        eprintln!("[foreign] flush -> {target} 写 {} 项", items.len());
+    }
+    let filtered: Vec<ItemSetting> = items
+        .into_iter()
+        .filter(|item| !is_hidden_branch(&item.id))
+        .collect();
+    crate::menu_files::save(&target, &filtered, next_id).is_ok()
+}
+
+/// 结束外来编辑：`write` 为真先把改动写进目标文件，然后恢复现场。
+pub fn end_foreign_edit(cx: &mut App, write: bool) {
+    if write {
+        flush_foreign_edit(cx);
+    }
+    let Some(edit) = FOREIGN_EDIT.with(|slot| slot.borrow_mut().take()) else {
         return;
     };
-    if std::env::var_os("GPUI_MENU_TEST_CTX").is_some() {
-        eprintln!("[foreign] end 换回当前配置（{}）", _name);
-    }
     update(cx, |settings| {
-        settings.adopt_profile_items(items, next_id);
+        settings.adopt_profile_items(edit.items, edit.next_id);
+        settings.pending_profile = edit.pending_before.clone();
     });
+    crate::popup::set_restore_profile(edit.restore_before);
 }
+
+/// `Option` 上的一点点语法糖（读起来顺一点）
+trait Pipe: Sized {
+    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
+        f(self)
+    }
+}
+impl<T> Pipe for T {}
 
 /// 「运行程序」只填文件名时的自动补全。
 ///
@@ -4981,6 +5040,9 @@ impl MenuSettings {
 ///
 /// 配色 / 快捷键 / 热字符串这些**不动** —— 它们属于这台机器，不属于某套菜单。
 pub fn switch_profile(cx: &mut App, name: &str) -> Result<(), String> {
+    if std::env::var_os("GPUI_MENU_TEST_FOREIGN").is_some() {
+        eprintln!("[foreign] switch_profile -> {name}");
+    }
     let Some(name) = crate::menu_files::sanitize(name) else {
         return Err(crate::i18n::t(crate::i18n::t("名字不能为空")).to_string());
     };
@@ -5024,6 +5086,9 @@ pub fn commit_pending_profile(cx: &mut App) -> bool {
 
 /// 放弃这次切换：把菜单树换回原来那份（按「取消 / 撤销」时调）。
 pub fn cancel_pending_profile(cx: &mut App) -> bool {
+    if std::env::var_os("GPUI_MENU_TEST_FOREIGN").is_some() {
+        eprintln!("[foreign] cancel_pending_profile（外来编辑此时={:?}）", foreign_edit_target());
+    }
     let Some(_preview) = read(|settings| settings.pending_profile.clone()) else {
         return false;
     };
@@ -6308,17 +6373,7 @@ fn save(settings: &MenuSettings) {
     // 切了配置但还没点「应用 / 确定」时**一个字节都不写**：否则用户只是点开
     // 下拉看一眼，`menus/` 里那两份文件就都被改写了。
     let mut menu_saved = false;
-    if let Some(foreign) = foreign_edit_profile() {
-        // 外来编辑：这次改的是**那套**配置，写回它的文件；
-        // 当前配置（`menu_profile` / `pending_profile`）一律不碰
-        let profile_items: Vec<ItemSetting> = settings
-            .items
-            .iter()
-            .filter(|item| !is_hidden_branch(&item.id))
-            .cloned()
-            .collect();
-        menu_saved = crate::menu_files::save(&foreign, &profile_items, settings.next_id).is_ok();
-    } else if settings.pending_profile.is_none() {
+    if settings.pending_profile.is_none() {
         let profile = settings.effective_profile();
         // 托盘 / 一键直达 / 自动规则的菜单项都属于**这台机器**，不进 `.runa`：
         // 它们跟着配置走的话，一切换配置就错乱（用户报过）
