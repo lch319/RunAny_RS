@@ -422,6 +422,11 @@ thread_local! {
 }
 
 /// 登记「收菜单时要切回的配置」。
+thread_local! {
+    /// 这一次右键菜单是哪套配置弹出来的（编辑 / 复制这类按 id 找项要用到）
+    static CTX_PROFILE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn set_restore_profile(name: Option<String>) {
     RESTORE_PROFILE.with(|slot| *slot.borrow_mut() = name);
 }
@@ -1069,6 +1074,10 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         // 用户想的是先看效果、不对再换个操作。
         // 只有会**改菜单内容**的命令（删除 / 新建 / 粘贴 / 编辑…）才收起主菜单，
         // 因为下次看到的应该是改过之后的样子。
+        // 「这次是拿哪套配置弹的菜单」：收菜单会把当前配置还原回去，
+        // 之后再按 id 找就会撞到当前配置里同名 id 的项（用户报的编辑错项）
+        let source_profile = settings::read(|settings| settings.effective_profile());
+        CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(source_profile));
         crate::quick_menu::close(cx);
         if is_open(cx) && !is_pinned(cx) {
             close_all(cx);
@@ -1227,6 +1236,20 @@ fn run_context_action(rest: &str, cx: &mut App) {
         Some((command, id)) => (command, id),
         None => (rest, ""),
     };
+    // 这个右键菜单如果是**别的配置**弹出来的，而这条命令要按 id 改/读某一项，
+    // 就得先真切到那套配置 —— 否则 id 会撞到当前配置里的同名 id（编辑错项、
+    // 复制错名字、甚至删错项都是这个原因）。
+    if !id.is_empty() {
+        let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
+        if let Some(profile) = profile {
+            let current = settings::read(|settings| settings.effective_profile());
+            if !profile.trim().is_empty() && profile != current {
+                if crate::settings::switch_profile(cx, &profile).is_ok() {
+                    let _ = crate::settings::commit_pending_profile(cx);
+                }
+            }
+        }
+    }
     match command {
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
         "float" => crate::floating::add(id, cx),
@@ -1234,7 +1257,10 @@ fn run_context_action(rest: &str, cx: &mut App) {
         "floatclose" => crate::floating::close(id, cx),
         "floatsizeup" => crate::floating::resize(id, 8.0, cx),
         "floatsizedown" => crate::floating::resize(id, -8.0, cx),
-        "edit" => crate::item_editor::open(id, cx),
+        "edit" => {
+            let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
+            crate::item_editor::open_in(profile, id, cx);
+        }
         // 「在这一项后面新建…」：插成它的兄弟（和列表上方那排按钮同一套规则）
         "add" | "addsub" | "addsep" | "addcol" => {
             let kind = command;

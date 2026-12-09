@@ -102,6 +102,25 @@ pub fn revert_if_dirty(cx: &mut App) {
 }
 
 /// 打开（或切到）某个条目的编辑窗口。
+/// 打开编辑器，并明确「这个 id 属于哪套菜单配置」。
+///
+/// 从「别的配置的菜单」上右键编辑时，收菜单会把当前配置还原回去，再按 id 找就会
+/// 撞到当前配置里同 id 的项（用户实测：编辑「测试11」结果弹出「显_隐文件」）。
+/// 这里先把配置切回那一套，再走普通流程。
+pub fn open_in(profile: Option<String>, id: &str, cx: &mut App) {
+    if let Some(profile) = profile {
+        let current = crate::settings::read(|settings| settings.effective_profile());
+        if !profile.trim().is_empty() && profile != current {
+            // 必须**真切过去**（并立即提交）：只挂着「待切换」的话，
+            // `save()` 在 pending 状态下一个字节都不写，编辑的改动会悄悄丢掉
+            if crate::settings::switch_profile(cx, &profile).is_ok() {
+                let _ = crate::settings::commit_pending_profile(cx);
+            }
+        }
+    }
+    open(id, cx);
+}
+
 pub fn open(id: &str, cx: &mut App) {
     // 上一次可能停在「切到实时生成，等你确认」的半路上（窗口被关掉了）：
     // 下次打开不应该还悬着，一切从头来
