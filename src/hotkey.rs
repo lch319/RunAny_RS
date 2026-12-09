@@ -1659,7 +1659,7 @@ fn dispatch(target: Target, cx: &mut App) {
                 // 一条都不中再照常弹菜单（用户按的本来就是这个键）。
                 // 菜单开着时仍然是「收起」，别让它去跑规则。
                 if crate::popup::is_open(cx) {
-                    crate::popup::close_all(cx);
+                    crate::popup::close_unpinned(cx);
                 } else if !crate::settings::foreground_blocked() {
                     run_magic(cx, true);
                 }
@@ -1668,7 +1668,7 @@ fn dispatch(target: Target, cx: &mut App) {
                 // 会等焦点 / 等剪贴板，菜单要几百毫秒才出来（用户体感：按住不弹、
                 // 松手才蹦出来）。这时直接弹，不抓。
                 if crate::popup::is_open(cx) {
-                    crate::popup::close_all(cx);
+                    crate::popup::close_unpinned(cx);
                 } else {
                     crate::popup::open_without_capture(cx);
                 }

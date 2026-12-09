@@ -277,9 +277,8 @@ pub fn apply_opacity(cx: &mut App) {
 
 /// 切换「保持显示」。开着菜单时切到「保持」会立刻重新盯一次焦点。
 pub fn set_pinned(pinned: bool, cx: &mut App) {
-    // 快捷栏的按钮是按窗口点的：先按光标把「当前菜单」对准，
-    // 否则点菜单2 的置顶按钮会去改菜单1（用户的实测就是菜单1 的置顶被取消了）
-    sync_active_to_cursor(cx);
+    // 调用方（快捷栏按钮）已经用 `set_active_menu` 把「当前菜单」对准了这张；
+    // 这里**不要**再按光标猜一次 —— 键盘触发时光标可能停在别的菜单上。
     cx.update_global(|host: &mut MenuHost, _app: &mut App| {
         host.pinned = pinned;
     });
@@ -429,14 +428,12 @@ fn root_width(cx: &App, entries: &[crate::menu::MenuEntry]) -> f32 {
 }
 
 pub fn toggle(cx: &mut App) {
-    // 光标在哪张上就操作哪张
-    sync_active_to_cursor(cx);
-    let (is_open_now, pinned) = {
+    let (is_open_now, any_pinned) = {
         let host = cx.global::<MenuHost>();
-        (host.a().live.is_some(), host.a().pinned)
+        (host.a().live.is_some(), host.has_pinned_open())
     };
     if is_open_now {
-        if pinned {
+        if any_pinned {
             // 已经有一张置顶的菜单挂着：这一下**不是**要关它，而是要再叫一张出来
             // （用户：先呼出菜单2 并置顶，再按当前配置的呼出键，结果菜单2 被关掉了）
             if !crate::settings::foreground_blocked() {
@@ -749,6 +746,14 @@ pub fn open_tray(cx: &mut App) {
         return;
     }
     open_with(cx, Source::Tray);
+}
+
+/// 第 index 张菜单是不是置顶的（快捷栏的按钮要按**自己那张**显示，
+/// 不然两张并存时点菜单2 的置顶按钮，菜单1 的按钮也会跟着变色）。
+pub fn pinned_of(index: usize, cx: &App) -> bool {
+    cx.try_global::<MenuHost>()
+        .and_then(|host| host.menus.get(index).map(|menu| menu.pinned))
+        .unwrap_or(false)
 }
 
 /// 把某张菜单设成「当前」。
@@ -1430,7 +1435,7 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         // 因为下次看到的应该是改过之后的样子。
         crate::quick_menu::close(cx);
         if is_open(cx) && !is_pinned(cx) {
-            close_all(cx);
+            close_active_menu(cx);
         }
         run_context_action(rest, cx);
         return;
@@ -1477,9 +1482,10 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
         crate::selection::request_recapture();
     }
     // 置顶 + 「点了也不收」：连续点几项时菜单不该每点一次就消失
+    // 只关**执行的那一张**（置顶的其它菜单不该被它带走）
     let stay_open = is_pinned(cx) && crate::settings::read(|settings| settings.pin_stays_open);
     if !stay_open {
-        close_all(cx);
+        close_active_menu(cx);
     }
     let append = crate::settings::appends_selection(&id);
     // 要现场抓的话，先把前台还给别人：置顶菜单 + 「不抢焦点」关闭时，
@@ -1540,7 +1546,7 @@ pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
         let mutating = ctx_changes_menu(command);
         run_context_action(rest, cx);
         if mutating {
-            crate::popup::close_all(cx);
+            crate::popup::close_active_menu(cx);
         }
         return;
     }
@@ -2310,7 +2316,7 @@ pub fn run_builtin_action(action: BuiltinAction, cx: &mut App) {
             cx.quit();
         }
         BuiltinAction::Quit => cx.quit(),
-        BuiltinAction::CloseMenu => close_all(cx),
+        BuiltinAction::CloseMenu => close_active_menu(cx),
         BuiltinAction::CopySelection => {
             // 菜单第一项：把弹出前抓到的选中内容写回剪贴板
             // （用抓取那一刻的剪贴板快照，所以文件 / 图片也是原样回去的）
@@ -2591,7 +2597,7 @@ pub fn close_all(cx: &mut App) {
     });
 }
 
-fn close_active_menu(cx: &mut App) {
+pub(crate) fn close_active_menu(cx: &mut App) {
     set_open_flag(false);
     // 搜索框那套层级设定要复原，不然下次打开菜单它就是普通层
     set_search_ime_mode(false);
@@ -3670,7 +3676,7 @@ fn handle_key(key: &str, cx: &mut App) {
     });
 
     match outcome {
-        KeyOutcome::Close => close_all(cx),
+        KeyOutcome::Close => close_active_menu(cx),
         KeyOutcome::Activate => match state.update(cx, |state, _cx| state.activate()) {
             Some((id, label, action)) => finish(id, label, action, cx),
             None => sync(cx),

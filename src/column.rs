@@ -779,7 +779,14 @@ impl Render for ColumnView {
             let tab_bar = crate::settings::read(|settings| settings.tab_bar.clone());
             // 右键菜单 / 托盘菜单不画快捷栏（它们连搜索框都没有）
             if tab_bar.enabled && crate::layout::is_full_menu() {
-                card = card.child(tab_strip(&tab_bar, viewport, &state, self.hwnd, cx));
+                card = card.child(tab_strip(
+                    &tab_bar,
+                    viewport,
+                    &state,
+                    self.menu_index,
+                    self.hwnd,
+                    cx,
+                ));
             }
         }
         card
@@ -798,13 +805,14 @@ fn tab_strip(
     tab_bar: &crate::settings::TabBar,
     viewport: f32,
     state: &Entity<crate::state::MenuState>,
+    menu_index: usize,
     hwnd: Option<isize>,
     cx: &Context<ColumnView>,
 ) -> AnyElement {
     use crate::settings::TabPosition;
 
     let level = 0;
-    let pinned = crate::popup::is_pinned(cx);
+    let pinned = crate::popup::pinned_of(menu_index, cx);
     let dark = crate::theme::palette().dark;
     // 只支持顶部 / 底部；老配置里存的左右侧按底部处理
     let vertical = false;
@@ -929,8 +937,10 @@ fn tab_strip(
             "icons/pin.svg",
             "置顶",
             pinned,
-            Box::new(|cx| {
-                let next = !crate::popup::is_pinned(cx);
+            Box::new(move |cx| {
+                let next = !crate::popup::pinned_of(menu_index, cx);
+                // 先按光标/事件把「当前菜单」对齐到这张，再改它自己的置顶
+                crate::popup::set_active_menu(menu_index, cx);
                 crate::popup::set_pinned(next, cx);
             }),
         ));
