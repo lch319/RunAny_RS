@@ -560,6 +560,16 @@ fn main() {
                     eprintln!("[live] 4) 菜单1 搜索\"测\"后两边的 query = {queries:?}");
                 });
                 cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    eprintln!(
+                        "[live] 7) 300ms 后（看门狗跑过）：{}",
+                        crate::popup::debug_menu_stats(app)
+                    );
+                    crate::popup::request_close();
+                });
+                cx.background_executor()
                     .timer(std::time::Duration::from_millis(600))
                     .await;
                 let _ = cx.update(|app: &mut gpui::App| {

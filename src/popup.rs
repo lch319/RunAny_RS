@@ -748,6 +748,13 @@ pub fn open_tray(cx: &mut App) {
     open_with(cx, Source::Tray);
 }
 
+/// 调试：当前活动菜单的索引。
+pub fn debug_active_index(cx: &App) -> usize {
+    cx.try_global::<MenuHost>()
+        .map(|host| host.active)
+        .unwrap_or(0)
+}
+
 /// 第 index 张菜单是不是置顶的（快捷栏的按钮要按**自己那张**显示，
 /// 不然两张并存时点菜单2 的置顶按钮，菜单1 的按钮也会跟着变色）。
 pub fn pinned_of(index: usize, cx: &App) -> bool {

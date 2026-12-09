@@ -813,6 +813,12 @@ fn tab_strip(
 
     let level = 0;
     let pinned = crate::popup::pinned_of(menu_index, cx);
+    if std::env::var_os("GPUI_MENU_DEBUG_PIN").is_some() {
+        eprintln!(
+            "[pin-render] 列窗口 menu_index={menu_index} pinned={pinned} 当前={}",
+            crate::popup::debug_active_index(cx)
+        );
+    }
     let dark = crate::theme::palette().dark;
     // 只支持顶部 / 底部；老配置里存的左右侧按底部处理
     let vertical = false;
