@@ -6863,6 +6863,18 @@ impl SettingsView {
             let profiles = crate::menu_files::list();
             let stored = settings.profile_hotkeys.clone();
             let current = settings.effective_profile();
+            // 「非当前配置也生效」的开关存在各自的 .runa 里：每帧只读一遍，
+            // 循环里查表（不然每行都读一次文件，配置一大就卡）
+            let inactive_flags: std::collections::HashMap<String, bool> =
+                crate::menu_files::list()
+                    .into_iter()
+                    .map(|name| {
+                        let on = crate::menu_files::load(&name)
+                            .map(|file| file.hotkeys_when_inactive)
+                            .unwrap_or(false);
+                        (name, on)
+                    })
+                    .collect();
             let mut rows: Vec<AnyElement> = Vec::new();
             for profile in profiles {
                 let value = stored.get(&profile).cloned().unwrap_or_default();
@@ -6907,6 +6919,51 @@ impl SettingsView {
                         .gap(px(8.))
                         .px(px(9.))
                         .py(px(3.))
+                        .child({
+                            // 「非当前配置也生效」：每套配置自己的开关，就摆在这一行最左边
+                            let name = profile.clone();
+                            let on = inactive_flags.get(&profile).copied().unwrap_or(false);
+                            div()
+                                .id(SharedString::from(format!("inactive-{profile}")))
+                                .flex_none()
+                                .h(px(22.))
+                                .px(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(if on {
+                                    theme::accent()
+                                } else {
+                                    theme::ui_text_tertiary()
+                                })
+                                .hover(|style| style.bg(theme::surface_hover()))
+                                .on_click(cx.listener({
+                                    let name = name.clone();
+                                    move |_this, _: &ClickEvent, window, cx| {
+                                        let next = !crate::menu_files::load(&name)
+                                            .map(|file| file.hotkeys_when_inactive)
+                                            .unwrap_or(false);
+                                        if crate::menu_files::set_hotkeys_when_inactive(&name, next)
+                                            .is_ok()
+                                        {
+                                            crate::hotkey::install(cx);
+                                        }
+                                        window.refresh();
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(if on { "☑" } else { "☐" })
+                                .child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(theme::ui_text_tertiary())
+                                        .child(crate::i18n::t("非当前也用")),
+                                )
+                                .into_any_element()
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -6934,38 +6991,22 @@ impl SettingsView {
                                         .text_size(px(9.5))
                                         .text_color(theme::ui_text_tertiary())
                                         .child(crate::i18n::t(
-                                            "按下就切到这套配置并弹菜单；留空 = 不单独设键",
+                                            "按下就切到这套配置并弹菜单；留空 = 不单独设键；左边勾上 = 这套不是当前配置时，它的键也照样生效",
                                         )),
                                 ),
                         )
-                        .child(
-                            div()
-                                .w(px(200.))
-                                .flex_none()
-                                .h(px(26.))
-                                .px(px(7.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .bg(theme::surface_sunken())
-                                .border_1()
-                                .border_color(theme::border_strong())
-                                .child(input.clone()),
-                        )
-                        .child(crate::keypad::open_button(
-                            SharedString::from(format!("pad-profile-{profile}")),
-                            &input,
-                            false,
-                            None,
-                        ))
                         .child({
                             let target = profile.clone();
                             div()
                                 .id(SharedString::from(format!("set-looking-{profile}")))
                                 .h(px(24.))
-                                .px(px(8.))
+                                // 固定宽度：「当前」比「设为当前」窄，不定宽会把
+                                // 右边的输入框推得一排一个位置（用户截图里就是不对齐）
+                                .w(px(68.))
+                                .flex_none()
                                 .flex()
                                 .items_center()
+                                .justify_center()
                                 .rounded(px(6.))
                                 .text_size(px(10.5))
                                 .cursor_pointer()
@@ -6995,6 +7036,26 @@ impl SettingsView {
                                 })
                                 .into_any_element()
                         })
+                        .child(
+                            div()
+                                .w(px(200.))
+                                .flex_none()
+                                .h(px(26.))
+                                .px(px(7.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(6.))
+                                .bg(theme::surface_sunken())
+                                .border_1()
+                                .border_color(theme::border_strong())
+                                .child(input.clone()),
+                        )
+                        .child(crate::keypad::open_button(
+                            SharedString::from(format!("pad-profile-{profile}")),
+                            &input,
+                            false,
+                            None,
+                        ))
                         .into_any_element(),
                 );
             }
