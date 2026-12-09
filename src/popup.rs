@@ -215,6 +215,22 @@ pub fn menu_scale(cx: &App) -> f32 {
         .unwrap_or(1.0)
 }
 
+/// 所有**开着的**菜单窗口（多张菜单并存时，每一张都算"我们自己的"）。
+///
+/// 以前只看活动那张 → 用户点置顶的菜单1 时，钩子认为是"点了外面"，
+/// 一个 `close_all` 把两张一起关掉（"菜单1 置顶消失、也不能点"就是这个）。
+fn all_menu_windows(cx: &App) -> Vec<isize> {
+    let Some(host) = cx.try_global::<MenuHost>() else {
+        return Vec::new();
+    };
+    host.menus
+        .iter()
+        .flat_map(|menu| menu.slots.iter())
+        .filter(|slot| slot.on_screen)
+        .filter_map(|slot| slot.hwnd)
+        .collect()
+}
+
 /// 主菜单是否被「冻住」：右键小窗开着的时候，主菜单不许点、不许展开子菜单。
 ///
 /// 用原子而不是 thread_local：关窗的轮询跑在**独立线程**上（不能碰 App），
@@ -920,6 +936,7 @@ fn open_with(cx: &mut App, source: Source) {
     };
     let filter = matches!(source, Source::All { filter: true, .. });
     let state = cx.global::<MenuHost>().a().state.clone();
+    let search = cx.global::<MenuHost>().a().search.clone();
     let empty = state.update(cx, |state, cx| {
         match scoped {
             Some(entries) => {
@@ -1006,7 +1023,7 @@ fn open_with(cx: &mut App, source: Source) {
     // 4) 兜底：预热还没跑完就先补建
     let needed = layout::max_columns(&state.read(cx).menu);
     for level in cx.global::<MenuHost>().a().slots.len()..needed {
-        create_slot(cx, state.clone(), level, scale, None);
+        create_slot(cx, state.clone(), search.clone(), level, scale, None);
     }
     timing!(t0, "窗口池就绪（需要 {needed} 列）");
 
@@ -2438,13 +2455,7 @@ fn close_active_menu(cx: &mut App) {
     // 用户反馈的坑：在记事本里打开菜单 → 置顶 → 切到别的窗口 → 取消置顶 →
     // 点菜单外面关掉 → **记事本被捞到最前面**。因为这里的 previous_foreground
     // 还是记事本，无条件 bring_to_front 就等于把它从用户正看着的窗口后面拽出来。
-    let ours: Vec<isize> = cx
-        .global::<MenuHost>()
-        .slots
-        .iter()
-        .filter(|slot| slot.on_screen)
-        .filter_map(|slot| slot.hwnd)
-        .collect();
+    let ours: Vec<isize> = all_menu_windows(cx);
     let foreground = win32::foreground_window();
     let still_ours = foreground == 0 || ours.contains(&foreground);
     if still_ours && live.previous_foreground != 0 {
@@ -2755,11 +2766,12 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         // 出屏了，直接换成「屏幕居中 1440×753」显示出来。用户看到的就是展开子菜单
         // 那一瞬闪一下大白块（也是「卡」的一部分）。
         let mut created_any = false;
+        let search = cx.global::<MenuHost>().a().search.clone();
         while cx.global::<MenuHost>().a().slots.len() < targets.len() {
             let level = cx.global::<MenuHost>().a().slots.len();
             let before = level;
             let at = targets.get(level).copied();
-            create_slot(cx, state.clone(), level, scale, at);
+            create_slot(cx, state.clone(), search.clone(), level, scale, at);
             if cx.global::<MenuHost>().a().slots.len() == before {
                 break; // 建失败，别死循环
             }
@@ -2912,9 +2924,10 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
                 .update(cx, |_, window, _| window.remove_window())
                 .ok();
         }
+        let search = cx.global::<MenuHost>().a().search.clone();
         let mut slots = Vec::new();
         for (level, &(x, y, height, width)) in targets.iter().enumerate() {
-            if create_slot(cx, state.clone(), level, scale, Some((x, y, width, height))).is_some() {
+            if create_slot(cx, state.clone(), search.clone(), level, scale, Some((x, y, width, height))).is_some() {
                 if let Some(slot) = cx.global_mut::<MenuHost>().a_mut().slots.pop() {
                     slots.push(slot);
                 }
@@ -3201,6 +3214,7 @@ fn park(slot: &mut Slot) {    if !slot.on_screen {
 fn create_slot(
     cx: &mut App,
     state: Entity<MenuState>,
+    search: Entity<crate::text_input::TextInput>,
     level: usize,
     scale: f32,
     at: Option<(f32, f32, f32, f32)>,
@@ -3240,7 +3254,7 @@ fn create_slot(
     let before = win32::zed_window_handles();
     let handle = cx
         .open_window(options, |_window, cx| {
-            cx.new(|cx| ColumnView::new(state, level, scale, cx))
+            cx.new(|cx| ColumnView::new(state, search, level, scale, cx))
         })
         .ok()?;
     let hwnd = win32::zed_window_handles()
@@ -3606,17 +3620,20 @@ fn keep_focus_inside(cx: &mut App) {
             return;
         };
         let ours: Vec<isize> = host
-            .slots
+            .menus
             .iter()
+            .flat_map(|menu| menu.slots.iter())
             .filter(|slot| slot.on_screen)
             .filter_map(|slot| slot.hwnd)
             .collect();
         let top = host
+            .a()
             .slots
             .iter()
             .rev()
             .find(|slot| slot.on_screen)
             .and_then(|slot| slot.hwnd);
+        let top = top.or_else(|| ours.last().copied());
         (win32::foreground_window(), ours, top)
     };
     let Some(top) = top else {
@@ -3638,8 +3655,9 @@ fn focus_snapshot(
         let host = app.try_global::<MenuHost>()?;
         Some((
             win32::foreground_window(),
-            host.slots
+            host.menus
                 .iter()
+                .flat_map(|menu| menu.slots.iter())
                 .filter(|slot| slot.on_screen)
                 .filter_map(|slot| slot.hwnd)
                 .collect(),

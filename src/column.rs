@@ -35,6 +35,8 @@ struct Drag {
 
 pub struct ColumnView {
     state: Entity<MenuState>,
+    /// 这张菜单自己的搜索框（多张菜单并存时各搜各的）
+    search: gpui::Entity<crate::text_input::TextInput>,
     level: usize,
     /// 窗口句柄：尺寸变化时要重建圆角裁剪区域
     hwnd: Option<isize>,
@@ -64,9 +66,16 @@ pub struct ColumnView {
 }
 
 impl ColumnView {
-    pub fn new(state: Entity<MenuState>, level: usize, scale: f32, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        state: Entity<MenuState>,
+        search: gpui::Entity<crate::text_input::TextInput>,
+        level: usize,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let _obs = cx.observe(&state, |_this, _state, cx| cx.notify());
         Self {
+            search,
             state,
             level,
             hwnd: None,
@@ -980,7 +989,7 @@ fn tab_strip(
 /// - 文字/中文输入法都由它自己接，输入一变就写进 `MenuState::query` 重新筛；
 /// - 点一下就能定位光标（以前那版是个「长得像输入框」的 div，点了没反应、也打不了字）。
 fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> AnyElement {
-    let input = cx.global::<crate::popup::MenuHost>().search.clone();
+    let input = cx.entity().read(cx).search.clone();
     let focus = input.read(cx).focus_handle(cx);
     let mut boxed = div()
         .absolute()
