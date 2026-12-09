@@ -748,6 +748,29 @@ pub fn open_tray(cx: &mut App) {
     open_with(cx, Source::Tray);
 }
 
+/// 调试：在指定菜单里点第一项（走真实的 finish 路径）。
+pub fn debug_click_first(cx: &mut App, index: usize) -> bool {
+    let picked = {
+        let host = cx.global::<MenuHost>();
+        let Some(menu) = host.menus.get(index) else {
+            return false;
+        };
+        let state = menu.state.read(cx);
+        state
+            .menu
+            .iter()
+            .filter_map(|entry| entry.item())
+            .next()
+            .map(|item| (item.id.clone(), item.label.clone(), item.actions.clone()))
+    };
+    let Some((id, label, actions)) = picked else {
+        return false;
+    };
+    set_active_menu(index, cx);
+    finish(id, label, actions, cx);
+    true
+}
+
 /// 调试：当前活动菜单的索引。
 pub fn debug_active_index(cx: &App) -> usize {
     cx.try_global::<MenuHost>()

@@ -309,10 +309,15 @@ impl ColumnView {
             return;
         };
         self.ctx_shortcut_fired = true;
+        crate::popup::set_active_menu(self.menu_index, cx);
         crate::popup::run_ctx_command(&command, &id, cx);
     }
 
     fn click(&mut self, idx: usize, cx: &mut Context<Self>) {
+        // 点的这一行列属于哪张菜单，就把「当前菜单」切到那张：
+        // 行上的 click 不一定冒泡到卡片根，不在这里对齐，
+        // 后面 `finish` 判「这张置顶没置顶」就会拿另一张的状态（用户报的正是这个）
+        crate::popup::set_active_menu(self.menu_index, cx);
         // 刚才已经用「修饰键 + 点击」执行过右键菜单里的命令了，这次 click 不算
         if std::mem::take(&mut self.ctx_shortcut_fired) {
             return;
