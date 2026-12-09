@@ -5894,14 +5894,27 @@ pub fn items_from_clipboard(text: &str) -> Option<Vec<ItemSetting>> {
 
 /// 右键点菜单项时弹的那几条（id 带 `__ctx:` 前缀，点下去由 `popup::finish` 分发）。
 pub fn item_context_menu(id: &str) -> Vec<MenuEntry> {
-    let Some(item) = read(|settings| {
-        settings
-            .find_path(id)
-            .and_then(|path| settings.node(&path).cloned())
-    }) else {
+    read(|settings| item_context_menu_of(settings, id))
+}
+
+/// 在某一份（可能已经脱离内存的）设置上构建右键菜单。
+///
+/// 菜单窗口现在各自带一份树快照：右键时要按**那张菜单自己的树**建菜单，
+/// 否则置顶的菜单1 和后来呼出的菜单2 会互相串。
+pub fn item_context_menu_in(items: &[ItemSetting], id: &str) -> Vec<MenuEntry> {
+    let mut detached = MenuSettings::default();
+    detached.adopt_profile_items(items.to_vec(), 1);
+    item_context_menu_of(&detached, id)
+}
+
+fn item_context_menu_of(settings: &MenuSettings, id: &str) -> Vec<MenuEntry> {
+    let Some(item) = settings
+        .find_path(id)
+        .and_then(|path| settings.node(&path).cloned())
+    else {
         return Vec::new();
     };
-    let favorite = read(|settings| settings.is_favorite(id));
+    let favorite = settings.is_favorite(id);
     let mut entries = vec![
         ctx_entry(
             format!("__ctx:fav:{id}"),

@@ -79,7 +79,7 @@ struct Slot {
     revision: u64,
 }
 
-struct Live {
+pub(crate) struct Live {
     /// 第 0 列客户区左上角（逻辑像素，屏幕坐标）
     origin: Point<Pixels>,
     screen: Bounds<Pixels>,
@@ -91,36 +91,86 @@ struct Live {
     _keys: Subscription,
 }
 
-pub struct MenuHost {
-    state: Entity<MenuState>,
-    /// 菜单顶上那条搜索框（真的输入框，支持中文输入法 / 点击定位光标）
+/// 一张开着的菜单（每张各有一套窗口 / 树 / 状态）。
+///
+/// 以前 `MenuHost` 只有一份 `slots/live/state`，所以「菜单2 一呼出就把菜单1 关掉」。
+/// 现在一期一张：置顶的菜单留着，新的那份另起一套，各管各的。
+pub struct MenuInstance {
+    pub(crate) state: Entity<MenuState>,
     pub(crate) search: Entity<crate::text_input::TextInput>,
-    slots: Vec<Slot>,
-    live: Option<Live>,
-    /// 「保持显示」：开着的时候点到别的窗口也不收起（调外观时用）。
-    ///
-    /// 只存在内存里、不写盘 —— 它是个临时调试状态，不是配置。
-    pinned: bool,
-    /// 上一次「显示/隐藏窗口」的时间。
-    ///
-    /// 藏一个正拿着前台的窗口会让 Windows 自己去挑下一个前台（很可能是别的程序），
-    /// 这一瞬间的失焦不是用户点走的，watchdog 得放过它。
+    pub(crate) slots: Vec<Slot>,
+    pub(crate) live: Option<Live>,
+    pub(crate) pinned: bool,
     grace: Option<std::time::Instant>,
-    /// 尺寸对账的重试次数：`window.resize()` 是排进 executor 的异步请求，偶尔会被
-    /// 吞掉。读回真实尺寸还对不上就再 sync 一次，这里记着已经重试过几次。
     sync_retry: u8,
+    /// 这张菜单是**哪套配置**弹出来的（空 = 当前配置的正式名字）
+    profile: String,
+    /// 这张菜单是「临时切到某套配置」弹出来的：收掉它时要切回这份
+    restore: Option<String>,
+    /// 弹出来那一刻的菜单树快照：这张菜单停下之后，别的配置怎么切都不影响它，
+    /// 点击执行 / 右键也都按这份快照找项（不会串到别的配置里同 id 的项）
+    items: Vec<crate::settings::ItemSetting>,
+    next_id: u32,
+}
+
+pub struct MenuHost {
+    /// 开着的菜单（最后一个是当前活动的）
+    menus: Vec<MenuInstance>,
+    active: usize,
+    /// 临时切过配置的栈：每呼出一张「别的配置」的菜单压一层，关掉时逐层还原
+    restore_stack: Vec<String>,
 }
 
 impl Global for MenuHost {}
 
+/// 让 `MenuHost` **直接当成当前那张菜单**用：字段访问会自动走到活动实例上。
+///
+/// 这样一来，原来那几十处 `host.slots` / `host.live` / `host.state` 一行都不用改 ——
+/// 多菜单改造才可能在一轮里做完而不是把整个 popup.rs 翻一遍。
+impl std::ops::Deref for MenuHost {
+    type Target = MenuInstance;
+    fn deref(&self) -> &MenuInstance {
+        self.a()
+    }
+}
+
+impl std::ops::DerefMut for MenuHost {
+    fn deref_mut(&mut self) -> &mut MenuInstance {
+        self.a_mut()
+    }
+}
+
 impl MenuHost {
+    /// 当前活动的那张菜单。**永远有一份**（初始化时就建了一个空的），
+    /// 所以访问器不用 `Option`，几百处 `host.slots` 的写法可以原样留着。
+    pub fn a(&self) -> &MenuInstance {
+        &self.menus[self.active]
+    }
+
+    pub fn a_mut(&mut self) -> &mut MenuInstance {
+        &mut self.menus[self.active]
+    }
+
     /// 菜单现在是不是开着（设置窗口里的「预览」按钮要用）。
     pub fn is_open(&self) -> bool {
-        self.live.is_some()
+        self.a().live.is_some()
     }
 
     pub fn is_pinned(&self) -> bool {
-        self.pinned
+        self.a().pinned
+    }
+
+    /// 这张菜单开着、而且是置顶的（"再呼一张不关它"要判断这个）。
+    pub fn has_pinned_open(&self) -> bool {
+        self.menus.iter().any(|menu| menu.live.is_some() && menu.pinned)
+    }
+
+    pub fn active_profile(&self) -> &str {
+        &self.a().profile
+    }
+
+    pub fn active_items(&self) -> &[crate::settings::ItemSetting] {
+        &self.a().items
     }
 }
 
@@ -246,16 +296,14 @@ pub fn set_pinned(pinned: bool, cx: &mut App) {
 // 初始化 / 预热
 // ---------------------------------------------------------------------------
 
-/// 启动时调用一次：建好状态实体，并把窗口池预热起来。
-pub fn init(cx: &mut App) {
-    // **不要**在这里摆一份示例菜单：`state::example()` 会走
-    // `settings::menu_items_for()` 把整棵树都建出来（菜单项多的用户要 3 秒多，
-    // 期间主线程卡死 —— 托盘图标和全局热键都排在它后面，表现就是
-    // 「启动后好几秒托盘才出现、按快捷键没反应」）。
-    // 真正的树在 `open_with` 里由 `rebuild_with` / `replace` 现建，这里留空即可。
+/// 建一对「菜单状态 + 搜索框」，并把两者接上（输入 → 重新筛菜单）。
+fn new_entities(
+    cx: &mut App,
+) -> (
+    Entity<MenuState>,
+    Entity<crate::text_input::TextInput>,
+) {
     let state = cx.new(|_| crate::state::placeholder());
-    // 搜索框：一个真正的输入框实体。打字（含中文输入法）由它接，
-    // 它一变就把词写进 `MenuState::query` 重新筛菜单。
     let search = cx.new(|cx| {
         crate::text_input::TextInput::new("", crate::i18n::t("搜索菜单项…"), 11.0, cx)
     });
@@ -274,20 +322,39 @@ pub fn init(cx: &mut App) {
             if changed {
                 sync(cx);
             }
-            // 输入法候选窗和我们同级置顶，会被菜单压住：每次输入把菜单降一档、
-            // 再把候选抬到最前
             crate::popup::apply_search_ime_layers(cx);
         })
         .detach();
     }
+    (state, search)
+}
+
+/// 启动时调用一次：建好状态实体，并把窗口池预热起来。
+pub fn init(cx: &mut App) {
+    // **不要**在这里摆一份示例菜单：`state::example()` 会走
+    // `settings::menu_items_for()` 把整棵树都建出来（菜单项多的用户要 3 秒多，
+    // 期间主线程卡死 —— 托盘图标和全局热键都排在它后面，表现就是
+    // 「启动后好几秒托盘才出现、按快捷键没反应」）。
+    // 真正的树在 `open_with` 里由 `rebuild_with` / `replace` 现建，这里留空即可。
+    // 先摆一个**空实例**占位：访问器 `a()` 因此永远安全，
+    // 真正要用时 `open_with` 会把它填满（或另起一张）。
+    let (state, search) = new_entities(cx);
     cx.set_global(MenuHost {
-        state,
-        search,
-        slots: Vec::new(),
-        live: None,
-        pinned: false,
-        grace: None,
-        sync_retry: 0,
+        menus: vec![MenuInstance {
+            state,
+            search,
+            slots: Vec::new(),
+            live: None,
+            pinned: false,
+            grace: None,
+            sync_retry: 0,
+            restore: None,
+            profile: String::new(),
+            items: Vec::new(),
+            next_id: 1,
+        }],
+        active: 0,
+        restore_stack: Vec::new(),
     });
     // **不再预建菜单窗口**：一个空窗口就是 25~39 MB（swapchain + 图集 + 一堆
     // GPU 缓冲，GPUI 按窗口分资源），后台常驻时这是最大的一块开销 ——
@@ -343,7 +410,7 @@ fn root_width(cx: &App, entries: &[crate::menu::MenuEntry]) -> f32 {
 }
 
 pub fn toggle(cx: &mut App) {
-    if cx.global::<MenuHost>().live.is_some() {
+    if cx.global::<MenuHost>().a().live.is_some() {
         close_all(cx);
         return;
     }
@@ -363,7 +430,7 @@ pub fn open(cx: &mut App) {
 /// 为什么要有它：抓取是一次「注入 Ctrl+C」，在终端里是中断、在全屏游戏里会卡一下、
 /// 还会把剪贴板翻一遍。有些时候用户只想把菜单叫出来，压根不要 `{selection}`。
 pub fn toggle_no_select(cx: &mut App) {
-    if cx.global::<MenuHost>().live.is_some() {
+    if cx.global::<MenuHost>().a().live.is_some() {
         close_all(cx);
         return;
     }
@@ -451,6 +518,35 @@ fn note_ctx_source(id: &str, cx: &mut App) {
     let _ = cx;
 }
 
+/// 调试：几张菜单、各自几列窗口、属于哪套配置。
+pub fn debug_menu_stats(cx: &App) -> String {
+    let host = cx.global::<MenuHost>();
+    let list: Vec<String> = host
+        .menus
+        .iter()
+        .enumerate()
+        .filter(|(_, menu)| menu.live.is_some())
+        .map(|(index, menu)| {
+            format!(
+                "#{index}[{}] 列={} 置顶={}",
+                menu.profile,
+                menu.slots.len(),
+                menu.pinned
+            )
+        })
+        .collect();
+    format!("活动={} 共{}张 {:?}", host.active, list.len(), list)
+}
+
+/// 记下「这张菜单是临时切了哪套配置弹出来的」，收它的时候切回去。
+///
+/// 以前是全局一个值，多张配置菜单并存时会互相覆盖；现在存在各自的实例上。
+pub fn note_restore(cx: &mut App, original: String) {
+    cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+        host.a_mut().restore = Some(original);
+    });
+}
+
 pub fn take_restore_profile() -> Option<String> {
     RESTORE_PROFILE.with(|slot| slot.borrow_mut().take())
 }
@@ -471,7 +567,7 @@ thread_local! {
 ///
 /// 一键直达「一条规则都没命中」时用它兜底：用户按了键总得有点反应。
 pub fn open_keeping_selection(cx: &mut App) {
-    if cx.global::<MenuHost>().live.is_some() {
+    if cx.global::<MenuHost>().a().live.is_some() {
         return;
     }
     if crate::settings::foreground_blocked() {
@@ -483,7 +579,7 @@ pub fn open_keeping_selection(cx: &mut App) {
 
 /// 只弹某一支子菜单，同样复用已经抓到的那份内容。
 pub fn open_submenu_keeping_selection(cx: &mut App, id: &str) {
-    if cx.global::<MenuHost>().live.is_some() {
+    if cx.global::<MenuHost>().a().live.is_some() {
         return;
     }
     if crate::settings::foreground_blocked() {
@@ -524,7 +620,7 @@ pub fn open_path(cx: &mut App, labels: &[String]) {
     if labels.is_empty() {
         return;
     }
-    let state = cx.global::<MenuHost>().state.clone();
+    let state = cx.global::<MenuHost>().a().state.clone();
     let found = state.update(cx, |state, cx| {
         let mut path: Vec<usize> = Vec::new();
         let mut list: &[crate::menu::MenuEntry] = &state.menu;
@@ -566,7 +662,7 @@ pub fn open_tray(cx: &mut App) {
     // 主菜单还开着（多半是置顶的那个）：托盘菜单也**另开一扇小窗**。
     // 以前是「原地换内容」，结果置顶菜单被顶掉、而且托盘菜单继承了置顶状态
     // ——点它外面都不关。
-    if cx.global::<MenuHost>().live.is_some() {
+    if cx.global::<MenuHost>().a().live.is_some() {
         let entries = crate::settings::tray_menu();
         if entries.is_empty() {
             return;
@@ -577,22 +673,60 @@ pub fn open_tray(cx: &mut App) {
     open_with(cx, Source::Tray);
 }
 
+/// 点的是哪张菜单就把哪张设成「当前」。
+///
+/// 多张菜单并存时，用户可能点的是置顶的菜单1（它的窗口在前台），
+/// 而"当前"还停在最后呼出的菜单2 上 —— 右键 / 执行都必须跟着被点的那张走，
+/// 否则就会拿另一套配置的 id 去办事。
+fn focus_menu_of_foreground(cx: &mut App) {
+    let foreground = win32::foreground_window();
+    if foreground == 0 {
+        return;
+    }
+    let mut target: Option<usize> = None;
+    {
+        let host = cx.global::<MenuHost>();
+        for (index, menu) in host.menus.iter().enumerate() {
+            if menu
+                .slots
+                .iter()
+                .any(|slot| slot.on_screen && slot.hwnd == Some(foreground))
+            {
+                target = Some(index);
+                break;
+            }
+        }
+    }
+    if let Some(index) = target {
+        if index != cx.global::<MenuHost>().active {
+            cx.update_global(|host: &mut MenuHost, _app: &mut App| host.active = index);
+        }
+    }
+}
+
 /// 右键一个菜单项：弹「编辑 / 删除 / 复制名称」这几条。
 ///
 /// 菜单开着的时候**不关再开**，只把树换掉（顺便把原点挪到光标处），
 /// 否则会闪一下、还会把焦点还给别的程序。
 pub fn open_item_context(cx: &mut App, id: &str) {
+    focus_menu_of_foreground(cx);
     // 先留一份「这一刻的选中内容」：等会儿点「加到这一项后面」时
     // 全局那份可能已经没了
     stash_selection_for_context();
-    let entries = crate::settings::item_context_menu(id);
+    // 用**这张菜单自己的**树快照建右键菜单（多张菜单并存时不会串）
+    let items = cx.global::<MenuHost>().a().items.clone();
+    let entries = if items.is_empty() {
+        crate::settings::item_context_menu(id)
+    } else {
+        crate::settings::item_context_menu_in(&items, id)
+    };
     if entries.is_empty() {
         return;
     }
     // 只要主菜单还开着，右键菜单就**另开一扇小窗**，不管置不置顶。
     // 以前是「把主菜单内容换掉」：置顶时等于把主菜单顶掉，没置顶也会让用户
     // 丢掉刚刚的菜单。现在两扇窗各活各的。
-    if cx.global::<MenuHost>().live.is_some() {
+    if cx.global::<MenuHost>().a().live.is_some() {
         crate::quick_menu::open(entries, cx);
         return;
     }
@@ -612,10 +746,55 @@ fn monitor_screen(scale: f32) -> Option<gpui::Bounds<gpui::Pixels>> {
     })
 }
 
-fn open_with(cx: &mut App, source: Source) {
-    if cx.global::<MenuHost>().live.is_some() {
-        return;
+/// 呼出前定「用哪张菜单」：
+///
+/// - 当前这张**置顶**着 → 保留它，另起一张（这就是「菜单1 / 菜单2 同时存在」）
+/// - 当前这张没置顶 → 安静地收掉它，复用同一个实例（窗口池还能用）
+/// - 本来就没开 → 直接用当前实例
+///
+/// 顺手把「这次菜单属于哪套配置、那一刻的树」存进实例：菜单定格之后，
+/// 别的配置怎么切都不影响它，右键 / 执行也都按这份树找项。
+fn prepare_open(cx: &mut App, source: &Source) {
+    let (open, pinned) = {
+        let host = cx.global::<MenuHost>();
+        (host.a().live.is_some(), host.a().pinned)
+    };
+    if open {
+        if pinned {
+            let (state, search) = new_entities(cx);
+            cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+                host.menus.push(MenuInstance {
+                    state,
+                    search,
+                    slots: Vec::new(),
+                    live: None,
+                    pinned: false,
+                    grace: None,
+                    sync_retry: 0,
+                    restore: None,
+                    profile: String::new(),
+                    items: Vec::new(),
+                    next_id: 1,
+                });
+                host.active = host.menus.len() - 1;
+            });
+        } else {
+            close_active_menu(cx);
+        }
     }
+    let _ = source;
+    let (profile, items, next_id) =
+        settings::read(|settings| (settings.shown_profile(), settings.items.clone(), settings.next_id));
+    cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+        let instance = host.a_mut();
+        instance.profile = profile;
+        instance.items = items;
+        instance.next_id = next_id;
+    });
+}
+
+fn open_with(cx: &mut App, source: Source) {
+    prepare_open(cx, &source);
     set_open_flag(true);
     // 只有「完整菜单 / 单支子菜单」带搜索框和快捷栏；
     // 右键某一项、托盘右键、第二问都是小窗，不该有那两条
@@ -659,7 +838,7 @@ fn open_with(cx: &mut App, source: Source) {
         if captured.is_none() {
             // 后台再补两次；真抓到了就把菜单原地换成「按选中内容筛」那一版。
             // 只在菜单还开着、用户还没开始打字的时候换，不然会打断操作。
-            let state = cx.global::<MenuHost>().state.clone();
+            let state = cx.global::<MenuHost>().a().state.clone();
             cx.spawn(async move |cx| {
                 let found = cx
                     .background_executor()
@@ -740,7 +919,7 @@ fn open_with(cx: &mut App, source: Source) {
         Source::All { .. } => "",
     };
     let filter = matches!(source, Source::All { filter: true, .. });
-    let state = cx.global::<MenuHost>().state.clone();
+    let state = cx.global::<MenuHost>().a().state.clone();
     let empty = state.update(cx, |state, cx| {
         match scoped {
             Some(entries) => {
@@ -826,7 +1005,7 @@ fn open_with(cx: &mut App, source: Source) {
 
     // 4) 兜底：预热还没跑完就先补建
     let needed = layout::max_columns(&state.read(cx).menu);
-    for level in cx.global::<MenuHost>().slots.len()..needed {
+    for level in cx.global::<MenuHost>().a().slots.len()..needed {
         create_slot(cx, state.clone(), level, scale, None);
     }
     timing!(t0, "窗口池就绪（需要 {needed} 列）");
@@ -899,9 +1078,9 @@ fn open_with(cx: &mut App, source: Source) {
     // 6) 搜索框：每次打开都清空，并把焦点直接给它 ——
     //    用户弹菜单就是为了打字，不该还得先点一下输入框（点不到就等于「输入不了」）。
     if layout::search_place().enabled() && !no_focus {
-        let input = cx.global::<MenuHost>().search.clone();
+        let input = cx.global::<MenuHost>().a().search.clone();
         input.update(cx, |input, cx| input.set_text("", cx));
-        if let Some(handle) = cx.global::<MenuHost>().slots.first().map(|slot| slot.handle) {
+        if let Some(handle) = cx.global::<MenuHost>().a().slots.first().map(|slot| slot.handle) {
             let _ = handle.update(cx, |_, window, cx| {
                 let focus = input.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
@@ -911,7 +1090,7 @@ fn open_with(cx: &mut App, source: Source) {
     // 调试用：`GPUI_MENU_DEBUG_QUERY=新建` 弹出来就把这串字打进搜索框
     // （这台机器上注入按键会被吞，验「搜索 + 筛选 + 版式」只能这么来）
     if let Ok(text) = std::env::var("GPUI_MENU_DEBUG_QUERY") {
-        let input = cx.global::<MenuHost>().search.clone();
+        let input = cx.global::<MenuHost>().a().search.clone();
         cx.spawn(async move |cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(300))
@@ -1324,6 +1503,7 @@ fn foreign_context_action(profile: &str, command: &str, id: &str, cx: &mut App) 
 }
 
 fn run_context_action(rest: &str, cx: &mut App) {
+    focus_menu_of_foreground(cx);
     let (command, id) = match rest.split_once(':') {
         Some((command, id)) => (command, id),
         None => (rest, ""),
@@ -1334,7 +1514,14 @@ fn run_context_action(rest: &str, cx: &mut App) {
     let source = if id.is_empty() {
         None
     } else {
-        CTX_PROFILE.with(|slot| slot.borrow_mut().take()).filter(|profile| {
+        let from_menu = cx.global::<MenuHost>().a().profile.clone();
+        let picked = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
+        let profile = if from_menu.trim().is_empty() {
+            picked
+        } else {
+            Some(from_menu)
+        };
+        profile.filter(|profile| {
             let current = settings::read(|settings| settings.effective_profile());
             !profile.trim().is_empty() && profile != &current
         })
@@ -1534,7 +1721,7 @@ fn open_add_selection_question(cx: &mut App, id: &str) {
     // 菜单已经开着：**用独立小窗**问这一句。
     // 不能走 `open_with`（它开头 `if live.is_some() { return }`，等于什么都不做），
     // 也不该去改主菜单内容（那是置顶菜单，动了就没了）。
-    if cx.global::<MenuHost>().live.is_some() {
+    if cx.global::<MenuHost>().a().live.is_some() {
         crate::quick_menu::open(add_selection_entries(id), cx);
         return;
     }
@@ -2141,7 +2328,7 @@ fn spawn_shell(args: &[&str]) -> std::io::Result<()> {
 /// 在菜单自己的点击回调中途做，偶发卡死 / 半截菜单。
 fn apply_show_all(cx: &mut App) {
     // 延迟这一拍之间菜单可能已经被关了（点了外面 / Esc）：那就什么都不做
-    if cx.global::<MenuHost>().live.is_none() {
+    if cx.global::<MenuHost>().a().live.is_none() {
         return;
     }
     let started = std::time::Instant::now();
@@ -2149,14 +2336,14 @@ fn apply_show_all(cx: &mut App) {
     // （搜索框 / 快捷栏 / 高度基准都跟着变）。少了它，换完树窗口还是
     // 筛选时那套尺寸 —— 也就是「菜单还是原来那么小」。
     crate::layout::set_full_menu(true);
-    let state = cx.global::<MenuHost>().state.clone();
+    let state = cx.global::<MenuHost>().a().state.clone();
     state.update(cx, |state, cx| {
         state.rebuild_with(false, true);
         state.reset();
         cx.notify();
     });
     // 搜索框清空（否则内容全了、框里还留着上一轮的词）
-    let input = cx.global::<MenuHost>().search.clone();
+    let input = cx.global::<MenuHost>().a().search.clone();
     input.update(cx, |input, cx| input.set_text("", cx));
     // 旧的可视高度、以及每列「上次画的是哪版树」全部作废：
     // 不清的话，新树恰好一样高时那一列不会重画（屏幕上留着旧内容），
@@ -2181,7 +2368,7 @@ fn apply_show_all(cx: &mut App) {
 }
 
 pub fn show_all_now(cx: &mut App) {
-    if cx.global::<MenuHost>().live.is_none() {
+    if cx.global::<MenuHost>().a().live.is_none() {
         return;
     }
     finish(
@@ -2193,6 +2380,33 @@ pub fn show_all_now(cx: &mut App) {
 }
 
 pub fn close_all(cx: &mut App) {
+    // 一次收掉**所有**还开着的菜单（置顶的那几张也一起收）：
+    // 从最后一张往前关，关一张就是「当前这张」
+    for _ in 0..16 {
+        let idx = cx
+            .global::<MenuHost>()
+            .menus
+            .iter()
+            .rposition(|menu| menu.live.is_some());
+        let Some(idx) = idx else {
+            break;
+        };
+        cx.update_global(|host: &mut MenuHost, _app: &mut App| host.active = idx);
+        close_active_menu(cx);
+    }
+    set_open_flag(false);
+    // 关完之后回到那个空实例上，并把它的快照清掉：
+    // 留着旧的配置名，下一次右键会误判成「来自别的配置」
+    cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+        host.active = 0;
+        let instance = host.a_mut();
+        instance.profile.clear();
+        instance.items.clear();
+        instance.restore = None;
+    });
+}
+
+fn close_active_menu(cx: &mut App) {
     set_open_flag(false);
     // 搜索框那套层级设定要复原，不然下次打开菜单它就是普通层
     set_search_ime_mode(false);
@@ -2210,7 +2424,7 @@ pub fn close_all(cx: &mut App) {
     crate::quick_menu::close(cx);
     // 悬停提示跟着菜单一起收（它是独立窗口，不收就一直挂在那儿）
     crate::tooltip::hide_now();
-    let Some(live) = cx.global_mut::<MenuHost>().live.take() else {
+    let Some(live) = cx.global_mut::<MenuHost>().a_mut().live.take() else {
         return;
     };
     // 先把焦点还给用户原来的窗口，再把菜单挪走，
@@ -2244,20 +2458,21 @@ pub fn close_all(cx: &mut App) {
 
     // 按「配置专用键」弹出的菜单：收起来时把配置切回原来那份
     // （切回去只是预览态还原，不落盘）。
-    if let Some(original) = RESTORE_PROFILE.with(|slot| slot.borrow_mut().take()) {
+    let restore = cx.update_global(|host: &mut MenuHost, _app: &mut App| host.a_mut().restore.take());
+    if let Some(original) = restore {
         let _ = crate::settings::switch_profile(cx, &original);
         crate::settings::cancel_pending_profile(cx);
     }
 
     if CAN_MOVE_WINDOWS {
-        let mut slots = std::mem::take(&mut cx.global_mut::<MenuHost>().slots);
+        let mut slots = std::mem::take(&mut cx.global_mut::<MenuHost>().a_mut().slots);
         for slot in slots.iter_mut() {
             park(slot);
         }
-        cx.global_mut::<MenuHost>().slots = slots;
+        cx.global_mut::<MenuHost>().a_mut().slots = slots;
         schedule_idle_shrink(cx);
     } else {
-        let old = std::mem::take(&mut cx.global_mut::<MenuHost>().slots);
+        let old = std::mem::take(&mut cx.global_mut::<MenuHost>().a_mut().slots);
         for slot in old {
             slot.handle
                 .update(cx, |_, window, _| window.remove_window())
@@ -2275,7 +2490,7 @@ pub fn close_all(cx: &mut App) {
 /// 只在「菜单已经关掉」时动手：键盘导航、看门狗那些都要求窗口还在。
 /// 等待期间又弹了一次菜单就什么都不做 —— 那一轮关掉时自己会排下一次。
 fn schedule_idle_shrink(cx: &mut App) {
-    if cx.global::<MenuHost>().slots.is_empty() {
+    if cx.global::<MenuHost>().a().slots.is_empty() {
         return;
     }
     cx.spawn(async move |cx| {
@@ -2540,19 +2755,19 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         // 出屏了，直接换成「屏幕居中 1440×753」显示出来。用户看到的就是展开子菜单
         // 那一瞬闪一下大白块（也是「卡」的一部分）。
         let mut created_any = false;
-        while cx.global::<MenuHost>().slots.len() < targets.len() {
-            let level = cx.global::<MenuHost>().slots.len();
+        while cx.global::<MenuHost>().a().slots.len() < targets.len() {
+            let level = cx.global::<MenuHost>().a().slots.len();
             let before = level;
             let at = targets.get(level).copied();
             create_slot(cx, state.clone(), level, scale, at);
-            if cx.global::<MenuHost>().slots.len() == before {
+            if cx.global::<MenuHost>().a().slots.len() == before {
                 break; // 建失败，别死循环
             }
             // 新窗口一出来，前台可能被系统抖一下 —— 和「收/开一列」一样要放过失焦
             created_any = true;
         }
 
-        let mut slots = std::mem::take(&mut cx.global_mut::<MenuHost>().slots);
+        let mut slots = std::mem::take(&mut cx.global_mut::<MenuHost>().a_mut().slots);
         let opened = targets.len().min(slots.len());
         if timing_enabled() {
             println!("[timing]     取 slots {}ms", t_sync.elapsed().as_millis());
@@ -2626,7 +2841,7 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         if timing_enabled() {
             println!("[timing]     raise 共 {}ms", t_raise.elapsed().as_millis());
         }
-        cx.global_mut::<MenuHost>().slots = slots;
+        cx.global_mut::<MenuHost>().a_mut().slots = slots;
 
         if timing_enabled() {
             println!("[timing]     sync 总计 {}ms", t_sync.elapsed().as_millis());
@@ -2691,7 +2906,7 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         }
     } else {
         // 非 Windows：没有移动窗口的能力，只能每次重建
-        let old = std::mem::take(&mut cx.global_mut::<MenuHost>().slots);
+        let old = std::mem::take(&mut cx.global_mut::<MenuHost>().a_mut().slots);
         for slot in old {
             slot.handle
                 .update(cx, |_, window, _| window.remove_window())
@@ -2700,12 +2915,12 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         let mut slots = Vec::new();
         for (level, &(x, y, height, width)) in targets.iter().enumerate() {
             if create_slot(cx, state.clone(), level, scale, Some((x, y, width, height))).is_some() {
-                if let Some(slot) = cx.global_mut::<MenuHost>().slots.pop() {
+                if let Some(slot) = cx.global_mut::<MenuHost>().a_mut().slots.pop() {
                     slots.push(slot);
                 }
             }
         }
-        cx.global_mut::<MenuHost>().slots = slots;
+        cx.global_mut::<MenuHost>().a_mut().slots = slots;
     }
 }
 
@@ -3162,7 +3377,7 @@ fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
             })
             .unwrap_or(false);
     if focused {
-        let input = cx.global::<MenuHost>().search.clone();
+        let input = cx.global::<MenuHost>().a().search.clone();
         // **组字期间一个键都不许我们自己处理**（抄 QcClip 的做法：从窗口的
         // IME 上下文读 `GCS_COMPSTR`）。以前只信 `input.is_composing()`，
         // gpui 那边有时还没收到组字消息，于是字母照样被塞进输入框 ——

@@ -473,6 +473,30 @@ fn main() {
             eprintln!("[del-test] 做完，当前配置={:?}", settings::read(|s| s.effective_profile()));
         }
 
+        // 调试：`GPUI_MENU_TEST_MULTI=1` —— 呼出一张 → 置顶 → 切配置再呼一张
+        if std::env::var_os("GPUI_MENU_TEST_MULTI").is_some() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    crate::popup::open(app);
+                    crate::popup::set_pinned(true, app);
+                    eprintln!("[multi] 第一张：{}", crate::popup::debug_menu_stats(app));
+                    let profiles = crate::menu_files::list();
+                    if let Some(second) = profiles.iter().find(|p| **p != settings::read(|s| s.shown_profile())) {
+                        let original = settings::read(|s| s.effective_profile());
+                        if settings::switch_profile(app, second).is_ok() {
+                            crate::popup::note_restore(app, original);
+                        }
+                        crate::popup::open(app);
+                        eprintln!("[multi] 第二张：{}", crate::popup::debug_menu_stats(app));
+                    }
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_DEBUG_RESOLVE=notepad.exe` 看裸文件名最终解析到哪儿
         // （Everything 没在跑时应该走 EvFullPath 缓存）
         if let Ok(name) = std::env::var("GPUI_MENU_DEBUG_RESOLVE") {

@@ -1680,13 +1680,21 @@ fn dispatch(target: Target, cx: &mut App) {
             // 只是**用这套配置弹一次菜单**，不把「当前配置」改成它：
             // 记下原来那份，收菜单时还原（`close_all` 里处理）。
             let original = settings::read(|settings| settings.effective_profile());
-            if settings::switch_profile(cx, &name).is_ok() {
-                crate::popup::set_restore_profile(Some(original));
-            }
-            if crate::popup::is_open(cx) {
+            let switched = settings::switch_profile(cx, &name).is_ok();
+            // 已经有一张**置顶**的菜单开着：别关它，另起一张（菜单1 / 菜单2 并存）
+            let keep_pinned = {
+                let host = cx.global::<crate::popup::MenuHost>() as &crate::popup::MenuHost;
+                host.a().live.is_some() && host.a().pinned
+            };
+            if keep_pinned {
+                crate::popup::open(cx);
+            } else if crate::popup::is_open(cx) {
                 crate::popup::close_all(cx);
             } else if !crate::settings::foreground_blocked() {
                 crate::popup::open(cx);
+            }
+            if switched {
+                crate::popup::note_restore(cx, original);
             }
         }
         Target::PopupNoSelect => crate::popup::toggle_no_select(cx),
