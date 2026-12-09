@@ -4104,6 +4104,48 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         Ok(())
     }
 
+    /// 后台（不弹窗）启动一个程序：`SW_HIDE` + 不给它前台。
+    ///
+    /// Everything 用普通 `Command::spawn` 起来会把主窗口摆到桌面上（用户报
+    /// 「随本程序启动时会弹出 Everything 窗口」，原版 RunAny 是后台起来的）。
+    pub fn spawn_hidden(command: &str) -> Result<(), String> {
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, CREATE_NEW_CONSOLE, STARTF_USESHOWWINDOW, STARTUPINFOW,
+        };
+        const SW_HIDE: u16 = 0;
+        let mut line: Vec<u16> = command.encode_utf16().collect();
+        line.push(0);
+        let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        startup.dwFlags = STARTF_USESHOWWINDOW;
+        startup.wShowWindow = SW_HIDE;
+        let mut info: windows_sys::Win32::System::Threading::PROCESS_INFORMATION =
+            unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            CreateProcessW(
+                std::ptr::null(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_NEW_CONSOLE,
+                std::ptr::null(),
+                std::ptr::null(),
+                &startup,
+                &mut info,
+            )
+        };
+        if ok == 0 {
+            let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            return Err(format!("后台启动失败（错误码 {code}）"));
+        }
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(info.hThread);
+            windows_sys::Win32::Foundation::CloseHandle(info.hProcess);
+        }
+        Ok(())
+    }
+
     /// 用 CreateProcess 跑一整条命令行（AHK 的 `Run` 就是这么干的）。
     ///
     /// 为什么要这个而不是 ShellExecute：`cmd.exe /K ping 1.2.3.4 -t` 交给
@@ -5420,7 +5462,7 @@ pub use imp::{
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
-    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute, reg_write_last_key, resolve_on_path, create_process,
+    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute, reg_write_last_key, resolve_on_path, create_process, spawn_hidden,
     ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,

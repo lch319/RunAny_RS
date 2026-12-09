@@ -27,7 +27,22 @@ pub struct ProfileFile {
     pub name: String,
     /// 新加菜单项的 id 序号
     pub next_id: u32,
+    /// 这套菜单**不是当前配置**时，里面配的快捷键还生不生效。
+    ///
+    /// 默认关：几套配置里常常有重复的 `Ctrl+1`，全都注册会互相抢占。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hotkeys_when_inactive: bool,
     pub items: Vec<ItemSetting>,
+}
+
+/// 改一套配置的「非当前配置也用它的快捷键」，然后立刻存盘。
+pub fn set_hotkeys_when_inactive(name: &str, on: bool) -> std::io::Result<()> {
+    let mut file = load(name)
+        .ok_or_else(|| std::io::Error::other(format!("读不到配置 {name}.{EXT}")))?;
+    file.hotkeys_when_inactive = on;
+    let path = path_of(name).ok_or_else(|| std::io::Error::other("找不到配置目录"))?;
+    let text = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
+    std::fs::write(path, text)
 }
 
 /// `exe 同目录/menus`。
@@ -121,10 +136,15 @@ pub fn save(name: &str, items: &[ItemSetting], next_id: u32) -> std::io::Result<
         .filter(|item| item.id != crate::settings::TRAY_ID)
         .cloned()
         .collect();
+    // 这个开关存在文件里，**保存菜单时不能把它冲掉**（不然每次改菜单都要重新勾）
+    let keep_flag = load(name)
+        .map(|file| file.hotkeys_when_inactive)
+        .unwrap_or(false);
     let file = ProfileFile {
         name: name.to_string(),
         next_id,
         items,
+        hotkeys_when_inactive: keep_flag,
     };
     let text = serde_json::to_string_pretty(&file)
         .map_err(|err| std::io::Error::other(err.to_string()))?;

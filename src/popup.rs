@@ -1053,6 +1053,10 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
             "shift" => settings.ctx_shortcuts.shift = command.clone(),
             "alt" => settings.ctx_shortcuts.alt = command.clone(),
             "middle" => settings.ctx_shortcuts.middle = command.clone(),
+            "fctrl" => settings.floating_ctx.ctrl = command.clone(),
+            "fshift" => settings.floating_ctx.shift = command.clone(),
+            "falt" => settings.floating_ctx.alt = command.clone(),
+            "fmiddle" => settings.floating_ctx.middle = command.clone(),
             _ => {}
         });
         return;

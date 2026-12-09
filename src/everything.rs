@@ -830,12 +830,10 @@ mod win {
             return false;
         };
         eprintln!("[everything] 自启：{}", exe.display());
-        Command::new(&exe)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
+        // `-startup` 让它按「开机启动」的方式跑（缩到托盘），再配 SW_HIDE：
+        // 原版 RunAny 是后台拉起来的，不会把 Everything 主窗口甩到桌面上
+        let line = format!("\"{}\" -startup", exe.display());
+        crate::win32::spawn_hidden(&line).is_ok()
     }
 
     /// 当前进程所在的**会话号**（服务跑在 0 会话，用户程序跑在 1 之类的交互会话）。

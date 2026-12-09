@@ -190,7 +190,7 @@
   },
   "everything": {
     "exe": "",
-    "autostart": true
+    "autostart": false
   },
   "hotstrings": {
     "enabled": true,

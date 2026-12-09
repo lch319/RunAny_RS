@@ -100,6 +100,8 @@ struct FloatingView {
     size: f32,
     /// 按下那一刻的鼠标位置（判断「是否只是点了一下」）
     pressed_at: Option<Point<Pixels>>,
+    /// 按下那一刻的修饰键（松手时用来判断「是不是按住 Ctrl 点的」）
+    pressed_mods: Option<gpui::Modifiers>,
     /// 已交给系统拖动（这时候松手不再算点击）
     dragging_window: bool,
     /// 上一次按哪个尺寸设的圆角裁剪区（尺寸一变就得重设，否则只露出一个角）
@@ -177,6 +179,8 @@ impl Render for FloatingView {
                 cx.listener(move |this, event: &MouseDownEvent, _window, _cx| {
                     this.pressed_at = Some(event.position);
                     this.dragging_window = false;
+                    // 按住 Ctrl / Shift / Alt 点按钮 = 执行右键菜单里指定的那一条
+                    this.pressed_mods = Some(event.modifiers);
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -211,6 +215,17 @@ impl Render for FloatingView {
                         return;
                     }
                     let id = this.item_id.clone();
+                    // 手势优先：按住 Ctrl / Shift / Alt 点按钮 → 执行右键菜单里指定的那条
+                    if let Some(command) = this.gesture_command(true) {
+                        let label = this.label.clone();
+                        crate::popup::finish(
+                            SharedString::from(format!("__ctx:{command}:{id}")),
+                            SharedString::from(label),
+                            Vec::new(),
+                            cx,
+                        );
+                        return;
+                    }
                     // 悬浮的是**子菜单**：点它直接展开那一支（不显示父项、不执行）
                     if is_branch(&id) {
                         // 先抓一次选中内容（点按钮时前台还是用户那个程序，
@@ -245,6 +260,23 @@ impl Render for FloatingView {
                     crate::tooltip::schedule(cx, &this.item_id);
                 }
             }))
+            // ---- 中键：按设置里的手势命令执行（没配就什么都不做）
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    let Some(command) = this.gesture_command(false) else {
+                        return;
+                    };
+                    let id = this.item_id.clone();
+                    let label = this.label.clone();
+                    crate::popup::finish(
+                        SharedString::from(format!("__ctx:{command}:{id}")),
+                        SharedString::from(label),
+                        Vec::new(),
+                        cx,
+                    );
+                }),
+            )
             // ---- 右键：弹快捷菜单（不是直接关掉）
             .on_mouse_down(
                 MouseButton::Right,
@@ -257,6 +289,34 @@ impl Render for FloatingView {
 }
 
 impl FloatingView {
+    /// 这次点击要不要走手势：返回右键菜单里的命令名（`floatrun` / `edit` / `copy` …）。
+    ///
+    /// `left` = 左键（看 Ctrl / Shift / Alt），`false` = 中键。
+    fn gesture_command(&self, left: bool) -> Option<String> {
+        let ctx = crate::settings::read(|settings| settings.floating_ctx.clone());
+        let command = if left {
+            let mods = self.pressed_mods?;
+            let pick = if mods.alt {
+                ctx.alt
+            } else if mods.control {
+                ctx.ctrl
+            } else if mods.shift {
+                ctx.shift
+            } else {
+                String::new()
+            };
+            pick
+        } else {
+            ctx.middle
+        };
+        let command = command.trim().to_string();
+        if command.is_empty() {
+            None
+        } else {
+            Some(command)
+        }
+    }
+
     fn save_position(&mut self, cx: &mut App) {
         let id = self.item_id.clone();
         let (x, y) = save_origin_of(self.hwnd);
@@ -414,6 +474,7 @@ fn spawn(
                 hwnd: 0,
                 size,
                 pressed_at: None,
+                pressed_mods: None,
                 dragging_window: false,
                 applied: None,
             })

@@ -2604,7 +2604,8 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (slot, _anchor) = self.ctx_picker.clone()?;
-        const OPTIONS: [(&str, &str); 7] = [
+        // 悬浮按钮的右键菜单和菜单项的不是同一套，选项表要分开
+        const MENU_OPTIONS: [(&str, &str); 7] = [
             ("", "不启用"),
             ("float", "悬浮为按钮"),
             ("edit", "编辑这一项"),
@@ -2613,15 +2614,33 @@ impl SettingsView {
             ("paste", "粘贴到下面"),
             ("fav", "加入收藏"),
         ];
+        const FLOAT_OPTIONS: [(&str, &str); 6] = [
+            ("", "不启用"),
+            ("floatrun", "执行这一项"),
+            ("edit", "编辑这一项"),
+            ("copy", "复制名称"),
+            ("floatsizeup", "按钮大一点"),
+            ("floatclose", "关闭这个按钮"),
+        ];
+        let floating_slot = slot.starts_with('f');
+        let options: &[(&str, &str)] = if floating_slot {
+            &FLOAT_OPTIONS
+        } else {
+            &MENU_OPTIONS
+        };
         let (x, y, panel_w, _panel_h) = self.ctx_picker_rect(window)?;
         let current = settings::read(|settings| match slot.as_str() {
             "ctrl" => settings.ctx_shortcuts.ctrl.clone(),
             "shift" => settings.ctx_shortcuts.shift.clone(),
             "alt" => settings.ctx_shortcuts.alt.clone(),
-            _ => settings.ctx_shortcuts.middle.clone(),
+            "middle" => settings.ctx_shortcuts.middle.clone(),
+            "fctrl" => settings.floating_ctx.ctrl.clone(),
+            "fshift" => settings.floating_ctx.shift.clone(),
+            "falt" => settings.floating_ctx.alt.clone(),
+            _ => settings.floating_ctx.middle.clone(),
         });
         let mut list = div().flex().flex_col().gap(px(1.));
-        for (index, (command, label)) in OPTIONS.iter().enumerate() {
+        for (index, (command, label)) in options.iter().enumerate() {
             let selected = *command == current;
             let picked = command.to_string();
             let slot = slot.clone();
@@ -2652,7 +2671,11 @@ impl SettingsView {
                             "ctrl" => settings.ctx_shortcuts.ctrl = command.clone(),
                             "shift" => settings.ctx_shortcuts.shift = command.clone(),
                             "alt" => settings.ctx_shortcuts.alt = command.clone(),
-                            _ => settings.ctx_shortcuts.middle = command.clone(),
+                            "middle" => settings.ctx_shortcuts.middle = command.clone(),
+                            "fctrl" => settings.floating_ctx.ctrl = command.clone(),
+                            "fshift" => settings.floating_ctx.shift = command.clone(),
+                            "falt" => settings.floating_ctx.alt = command.clone(),
+                            _ => settings.floating_ctx.middle = command.clone(),
                         });
                         if std::env::var_os("GPUI_MENU_DEBUG_PICK").is_some() {
                             eprintln!("[pick] 选中 slot={slot:?} command={command:?}");
@@ -6409,6 +6432,44 @@ impl SettingsView {
                         "鼠标中键单击",
                         settings.ctx_shortcuts.middle.clone(),
                         |settings, command| settings.ctx_shortcuts.middle = command,
+                        cx,
+                    ),
+                ],
+            ),
+            section(
+                "按住修饰键点悬浮按钮",
+                "和上面同款：按住下面那颗键再左键点桌面悬浮按钮（或中键单击），直接执行它右键菜单里的那一条",
+                vec![
+                    self.ctx_shortcut_row(
+                        "fctx-ctrl",
+                        "fctrl",
+                        "按住 Ctrl",
+                        settings.floating_ctx.ctrl.clone(),
+                        |_, _| {},
+                        cx,
+                    ),
+                    self.ctx_shortcut_row(
+                        "fctx-shift",
+                        "fshift",
+                        "按住 Shift",
+                        settings.floating_ctx.shift.clone(),
+                        |_, _| {},
+                        cx,
+                    ),
+                    self.ctx_shortcut_row(
+                        "fctx-alt",
+                        "falt",
+                        "按住 Alt",
+                        settings.floating_ctx.alt.clone(),
+                        |_, _| {},
+                        cx,
+                    ),
+                    self.ctx_shortcut_row(
+                        "fctx-middle",
+                        "fmiddle",
+                        "鼠标中键单击",
+                        settings.floating_ctx.middle.clone(),
+                        |_, _| {},
                         cx,
                     ),
                 ],
@@ -10543,6 +10604,31 @@ impl SettingsView {
                         )
                         .into_any_element(),
                 ],
+            ),
+            // 每套配置自己的「不在当前也算数」开关：几套配置里常有重复的 Ctrl+1，
+            // 默认关；勾上之后这套的快捷键在别的配置生效时也注册
+            section(
+                "非当前配置时的快捷键",
+                "这套菜单不是当前配置时，它的快捷键还要不要生效",
+                vec![toggle_row(
+                    "非当前配置时也可热键执行",
+                    "默认关闭：几套配置里常配了同样的键，都注册会互相抢占。勾上后这套菜单里的快捷键在别的配置生效时也能按",
+                    crate::menu_files::load(&settings.shown_profile())
+                        .map(|file| file.hotkeys_when_inactive)
+                        .unwrap_or(false),
+                    cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        let name = settings::read(|settings| settings.shown_profile());
+                        let next = !crate::menu_files::load(&name)
+                            .map(|file| file.hotkeys_when_inactive)
+                            .unwrap_or(false);
+                        if crate::menu_files::set_hotkeys_when_inactive(&name, next).is_ok() {
+                            // 立刻重新注册一遍：勾上就该马上能按
+                            crate::hotkey::install(cx);
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }),
+                )],
             ),
             section(
                 "从 RunAny 导入",

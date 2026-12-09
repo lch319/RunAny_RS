@@ -1610,6 +1610,9 @@ pub struct MenuSettings {
     /// 值 = 命令名（`float` / `edit` / `copy` / `paste` / `fav`…），空 = 不启用。
     #[serde(default)]
     pub ctx_shortcuts: CtxShortcuts,
+    /// 悬浮桌面按钮上的同款手势（按住 Ctrl / Shift / Alt 点按钮、或中键点）
+    #[serde(default)]
+    pub floating_ctx: CtxShortcuts,
     /// 桌面上的悬浮按钮（Quicker 那种悬浮动作）：存菜单项 id + 屏幕坐标。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<FloatingButton>,
@@ -2456,6 +2459,7 @@ impl MenuSettings {
             floating_restore: true,
             floating_click_slop: default_floating_slop(),
             ctx_shortcuts: CtxShortcuts::default(),
+            floating_ctx: CtxShortcuts::default(),
             plugin_kill_registered: true,
             plugin_kill_unregistered: false,
             plugin_disabled: Vec::new(),
@@ -7420,7 +7424,9 @@ mod tests {
         let mut settings = MenuSettings::default();
         settings.show_badges = true;
         settings.show_shortcuts = true;
-        // 「新建文件」默认带图标位 + 快捷键
+        // 图标位写死一个字符：自动图标要靠 `icon_cache` 的缓存预热，
+        // 测试里没有预热，这里只验「单项覆盖全局」这条逻辑
+        settings.items[0].badge = "N".to_string();
         let entry = settings.menu_for(None);
         let first = entry[0].item().unwrap();
         assert!(first.badge.is_some());

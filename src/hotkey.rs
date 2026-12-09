@@ -76,6 +76,8 @@ enum Target {
     /// 完整菜单，但**不抓**选中内容（`{selection}` 是空的）
     PopupNoSelect,
     Item(String),
+    /// 别的菜单配置里的项（那套配置不常驻内存，执行时按 id 去读文件）
+    ForeignItem { profile: String, id: String },
     Submenu(String),
     /// 极简搜索框（菜单项 / 本地文件）
     QuickSearch,
@@ -607,7 +609,22 @@ pub fn sync(cx: &mut App) {
             repeat: false,
         });
     }
-    settings::read(|settings| collect_hotkeys(&settings.items, &mut wanted));
+    settings::read(|settings| collect_hotkeys(&settings.items, &mut wanted, None));
+    // 其它菜单配置：只有它自己勾了「非当前配置也生效」才注册它的快捷键。
+    // 默认关 —— 几套配置里常有重复的键，全注册会互相抢。
+    let current_profile = settings::read(|settings| settings.effective_profile());
+    for name in crate::menu_files::list() {
+        if name == current_profile {
+            continue;
+        }
+        let Some(file) = crate::menu_files::load(&name) else {
+            continue;
+        };
+        if !file.hotkeys_when_inactive {
+            continue;
+        }
+        collect_hotkeys(&file.items, &mut wanted, Some(&name));
+    }
 
     // 2) 解析 + 去重
     let mut problems = Vec::new();
@@ -759,14 +776,25 @@ fn problem_line(text: &str, problem: &str) -> String {
 ///
 /// 每个条目有**两颗**键：全局的 `hotkey` 和「只在某些窗口里生效」的
 /// `hotkey_local`。两颗都各自占一个坑，互不影响。
-fn collect_hotkeys(items: &[settings::ItemSetting], out: &mut Vec<Wanted>) {
+fn collect_hotkeys(
+    items: &[settings::ItemSetting],
+    out: &mut Vec<Wanted>,
+    profile: Option<&str>,
+) {
     for item in items {
         if item.enabled && item.kind != ItemKind::Separator {
-            let target = || {
-                if item.is_submenu() {
-                    Target::Submenu(item.id.clone())
-                } else {
-                    Target::Item(item.id.clone())
+            let target = || match profile {
+                // 别的配置里的项：记下「哪套配置 + 哪个 id」，执行时读文件
+                Some(name) if !item.is_submenu() => Target::ForeignItem {
+                    profile: name.to_string(),
+                    id: item.id.clone(),
+                },
+                _ => {
+                    if item.is_submenu() {
+                        Target::Submenu(item.id.clone())
+                    } else {
+                        Target::Item(item.id.clone())
+                    }
                 }
             };
             let text = item.hotkey.trim();
@@ -790,8 +818,41 @@ fn collect_hotkeys(items: &[settings::ItemSetting], out: &mut Vec<Wanted>) {
                 });
             }
         }
-        collect_hotkeys(&item.children, out);
+        collect_hotkeys(&item.children, out, profile);
     }
+}
+
+/// 在一棵菜单树里按 id 找项（给「别的配置」执行用）。
+fn find_item<'a>(
+    items: &'a [settings::ItemSetting],
+    id: &str,
+) -> Option<&'a settings::ItemSetting> {
+    for item in items {
+        if item.id == id {
+            return Some(item);
+        }
+        if let Some(found) = find_item(&item.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// 在一棵菜单树里按 id 找名字（给「别的配置」显示用）。
+fn find_item_label(items: &[settings::ItemSetting], id: &str) -> Option<String> {
+    for item in items {
+        if item.id == id {
+            return Some(if item.label.trim().is_empty() {
+                crate::i18n::t("未命名的菜单项").to_string()
+            } else {
+                item.label.clone()
+            });
+        }
+        if let Some(found) = find_item_label(&item.children, id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn lookup(id: u32) -> Option<Target> {
@@ -1382,6 +1443,9 @@ fn describe(target: &Target) -> String {
                 format!("菜单配置：{name}")
             }
         }
+        Target::ForeignItem { profile, id } => crate::menu_files::load(profile)
+            .and_then(|file| find_item_label(&file.items, id))
+            .unwrap_or_else(|| crate::i18n::t("其它配置里的菜单项").to_string()),
         Target::Item(id) | Target::Submenu(id) => settings::read(|settings| {
             settings
                 .find_path(id)
@@ -1643,6 +1707,21 @@ fn dispatch(target: Target, cx: &mut App) {
                 crate::selection::clear();
             }
             if let Some((label, actions)) = settings::item_actions(&id) {
+                crate::popup::finish(id.into(), label.into(), actions, cx);
+            }
+        }
+        // 别的配置里的项：读那套文件，按 id 找动作直接跑
+        Target::ForeignItem { profile, id } => {
+            if settings::item_needs_selection(&id) {
+                crate::selection::capture_quick();
+            } else {
+                crate::selection::clear();
+            }
+            let found = crate::menu_files::load(&profile).and_then(|file| {
+                find_item(&file.items, &id)
+                    .map(|item| (item.label.clone(), item.actions.clone()))
+            });
+            if let Some((label, actions)) = found {
                 crate::popup::finish(id.into(), label.into(), actions, cx);
             }
         }
