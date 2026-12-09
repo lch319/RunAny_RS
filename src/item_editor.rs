@@ -111,17 +111,37 @@ pub fn open_in(profile: Option<String>, id: &str, cx: &mut App) {
     if let Some(profile) = profile {
         let current = crate::settings::read(|settings| settings.effective_profile());
         if !profile.trim().is_empty() && profile != current {
-            // 必须**真切过去**（并立即提交）：只挂着「待切换」的话，
-            // `save()` 在 pending 状态下一个字节都不写，编辑的改动会悄悄丢掉
-            if crate::settings::switch_profile(cx, &profile).is_ok() {
-                let _ = crate::settings::commit_pending_profile(cx);
-            }
+            // 不切当前配置：只把那套的树临时换进来，保存时写回它的 `.runa`
+            crate::settings::begin_foreign_edit(cx, &profile);
         }
     }
-    open(id, cx);
+    open_raw(id, cx);
 }
 
+/// 双击 / 普通入口：如果上一次「外来编辑」没收尾，先还原再开，
+/// 否则会在换进来的那套树里找 id（又编错项）
 pub fn open(id: &str, cx: &mut App) {
+    if crate::settings::foreign_edit_profile().is_some() {
+        crate::settings::end_foreign_edit(cx);
+    }
+    open_raw(id, cx);
+}
+
+fn open_raw(id: &str, cx: &mut App) {
+    open_inner(id, cx)
+}
+
+/// 关窗：先把「外来编辑」收尾（树换回当前配置），再关窗口。
+fn close_window(window: &mut gpui::Window, cx: &mut App) {
+    if crate::settings::foreign_edit_profile().is_some() {
+        crate::settings::end_foreign_edit(cx);
+        crate::settings_ui::repaint_trees(cx);
+        cx.refresh_windows();
+    }
+    window.remove_window();
+}
+
+fn open_inner(id: &str, cx: &mut App) {
     // 上一次可能停在「切到实时生成，等你确认」的半路上（窗口被关掉了）：
     // 下次打开不应该还悬着，一切从头来
     AUTOFILL_ARM.with(|slot| slot.set(None));
@@ -2625,7 +2645,7 @@ impl Render for ItemEditor {
                 cx,
                 |this, _: &ClickEvent, window, cx| {
                     this.cancel_changes(cx);
-                    window.remove_window();
+                    close_window(window, cx);
                 },
             ));
 
@@ -4971,7 +4991,7 @@ impl ItemEditor {
                     if let Some(path) = path.clone() {
                         settings::update(cx, |settings| settings.remove_at(&path));
                     }
-                    window.remove_window();
+                    close_window(window, cx);
                 }),
             ))
             .child(
@@ -4994,14 +5014,14 @@ impl ItemEditor {
                 crate::i18n::t("取消"),
                 cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.cancel_changes(cx);
-                    window.remove_window();
+                    close_window(window, cx);
                 }),
             ))
             .child(primary_button(
                 crate::i18n::t("确定"),
                 cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.apply_changes(cx);
-                    window.remove_window();
+                    close_window(window, cx);
                 }),
             ))
             .child(ghost_button(

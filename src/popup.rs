@@ -422,6 +422,12 @@ thread_local! {
 }
 
 /// 登记「收菜单时要切回的配置」。
+/// 调试用：指定「这次右键来自哪套配置」再跑一条 ctx 命令。
+pub fn debug_run_ctx(profile: &str, rest: &str, cx: &mut App) {
+    CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile.to_string()));
+    run_context_action(rest, cx);
+}
+
 thread_local! {
     /// 这一次右键菜单是哪套配置弹出来的（编辑 / 复制这类按 id 找项要用到）
     static CTX_PROFILE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -1232,6 +1238,38 @@ pub fn run_ctx_command(command: &str, id: &str, cx: &mut App) {
 }
 
 fn run_context_action(rest: &str, cx: &mut App) {
+    // 右键菜单如果来自**别的配置**：临时把那套的树换进来再执行（当前配置不动）。
+    // 「编辑这一项」由编辑器关窗时收尾，其它命令跑完立刻还原。
+    let (command, item_id) = match rest.split_once(':') {
+        Some((command, id)) => (command, id),
+        None => (rest, ""),
+    };
+    let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
+    let mut foreign = false;
+    if let Some(profile) = profile {
+        let current = settings::read(|settings| settings.effective_profile());
+        let other = !profile.trim().is_empty() && profile != current;
+        if other && command == "float" {
+            // 悬浮按钮绑的是 id，切回当前配置后就找不到这一项了 ——
+            // 与其留个坏按钮，不如直接说清楚
+            crate::hint::show_tip(cx, crate::i18n::t("只有当前配置里的菜单项能悬浮到桌面"));
+            return;
+        }
+        if other {
+            if command == "edit" {
+                // 编辑要活到关窗：交给编辑器自己开「外来编辑」
+                crate::item_editor::open_in(Some(profile), item_id, cx);
+                return;
+            }
+            foreign = crate::settings::begin_foreign_edit(cx, &profile);
+        }
+    }
+    if foreign && command != "edit" {
+        crate::settings::end_foreign_edit(cx);
+    }
+}
+
+fn run_context_action_now(rest: &str, cx: &mut App) {
     let (command, id) = match rest.split_once(':') {
         Some((command, id)) => (command, id),
         None => (rest, ""),

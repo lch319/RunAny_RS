@@ -433,6 +433,24 @@ fn main() {
             }
         }
 
+        // 调试：`GPUI_MENU_TEST_CTX=久华|custom-82`
+        // 模拟「按菜单配置的键呼出别的配置 → 右键编辑这一项」，验证编辑的是那套的项
+        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_CTX") {
+            let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
+            let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
+            eprintln!("[ctx-test] 当前配置 = {:?}", settings::read(|s| s.effective_profile()));
+            crate::popup::debug_run_ctx(&profile, &format!("edit:{id}"), cx);
+            let foreign = settings::foreign_edit_profile();
+            let label = settings::read(|s| {
+                s.find_path(&id)
+                    .and_then(|path| s.node(&path).map(|node| node.label.clone()))
+            });
+            eprintln!(
+                "[ctx-test] 打开后 foreign={foreign:?}，编辑器看到的项 = {label:?}，当前配置仍是 {:?}",
+                settings::read(|s| s.effective_profile())
+            );
+        }
+
         // 调试：`GPUI_MENU_DEBUG_RESOLVE=notepad.exe` 看裸文件名最终解析到哪儿
         // （Everything 没在跑时应该走 EvFullPath 缓存）
         if let Ok(name) = std::env::var("GPUI_MENU_DEBUG_RESOLVE") {
