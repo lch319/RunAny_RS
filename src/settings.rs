@@ -2181,6 +2181,49 @@ trait Pipe: Sized {
 }
 impl<T> Pipe for T {}
 
+/// 在**别的配置**上做一次操作（增删改 / 取内容），然后写回它自己的 `.runa`。
+///
+/// 关键点：整个过程用的是一个**脱离的** `MenuSettings`（不动内存里那棵树），
+/// 所以绝不会把当前配置的文件或内存状态带歪 —— 这是被上一版事故换来的教训：
+/// 凡是「先换树、做完再换回去」的写法，都可能在收尾时写错文件。
+pub fn with_foreign_profile<R>(
+    profile: &str,
+    f: impl FnOnce(&mut MenuSettings) -> R,
+) -> Option<R> {
+    if profile.trim().is_empty() {
+        return None;
+    }
+    let file = crate::menu_files::load(profile)?;
+    let mut detached = MenuSettings::default();
+    detached.items = file.items;
+    detached.next_id = file.next_id;
+    let result = f(&mut detached);
+    let items: Vec<ItemSetting> = detached
+        .items
+        .into_iter()
+        .filter(|item| !is_hidden_branch(&item.id))
+        .collect();
+    crate::menu_files::save(profile, &items, detached.next_id).ok()?;
+    Some(result)
+}
+
+/// 在别的配置里按 id 找一项（只读，不写盘）。
+pub fn foreign_item(profile: &str, id: &str) -> Option<ItemSetting> {
+    let file = crate::menu_files::load(profile)?;
+    fn find(items: &[ItemSetting], id: &str) -> Option<ItemSetting> {
+        for item in items {
+            if item.id == id {
+                return Some(item.clone());
+            }
+            if let Some(found) = find(&item.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    find(&file.items, id)
+}
+
 /// 「运行程序」只填文件名时的自动补全。
 ///
 /// 索引本身是 `progindex` 那套（扫 PATH / Program Files / LocalAppData\\Programs），

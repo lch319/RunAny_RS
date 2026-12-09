@@ -210,6 +210,14 @@ pub fn open_for(profile: Option<String>, id: &str, cx: &mut App) {
     let Ok(handle) = opened else {
         return;
     };
+    // 编辑别的配置的项时，标题里写清是哪套（`titlebar` 只吃 &'static str，
+    // 这里建好窗口再改一次标题，省得为每个窗口漏一段字符串）
+    if let Some(name) = &editor_profile_for_handle {
+        if !name.trim().is_empty() {
+            let title = format!("{} · {}", crate::i18n::t("编辑菜单项"), name);
+            let _ = handle.update(cx, |_, window, _| window.set_window_title(&title));
+        }
+    }
     {
         let mut list = cx
             .try_global::<ItemEditorHandle>()

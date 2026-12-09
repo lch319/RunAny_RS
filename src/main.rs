@@ -465,6 +465,14 @@ fn main() {
             .detach();
         }
 
+        // 调试：`GPUI_MENU_TEST_DELETE=测试F|custom-1` —— 跨配置右键「删除这一项」
+        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_DELETE") {
+            let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
+            let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
+            crate::popup::debug_foreign_action(&profile, "delete", &id, cx);
+            eprintln!("[del-test] 做完，当前配置={:?}", settings::read(|s| s.effective_profile()));
+        }
+
         // 调试：`GPUI_MENU_DEBUG_RESOLVE=notepad.exe` 看裸文件名最终解析到哪儿
         // （Everything 没在跑时应该走 EvFullPath 缓存）
         if let Ok(name) = std::env::var("GPUI_MENU_DEBUG_RESOLVE") {

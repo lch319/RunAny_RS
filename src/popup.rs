@@ -427,6 +427,11 @@ thread_local! {
     static CTX_PROFILE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+/// 调试用：跨配置执行一条右键命令。
+pub fn debug_foreign_action(profile: &str, command: &str, id: &str, cx: &mut App) {
+    foreign_context_action(profile, command, id, cx);
+}
+
 /// 调试用：直接按「右键来自 profile」的方式打开某一项的编辑器。
 pub fn debug_external_ctx(profile: &str, id: &str, cx: &mut App) {
     CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile.to_string()));
@@ -1252,25 +1257,95 @@ pub fn run_ctx_command(command: &str, id: &str, cx: &mut App) {
     run_context_action(&format!("{command}:{id}"), cx);
 }
 
+/// 右键菜单作用在**别的配置**的某一项上。
+///
+/// 每个命令都在那份文件上做（脱离的 `MenuSettings`），做完写回同一个文件；
+/// 当前配置的内存树和文件都不参与。
+fn foreign_context_action(profile: &str, command: &str, id: &str, cx: &mut App) {
+    // 收藏表记的是 id，跨配置会撞号：不做
+    if matches!(command, "fav" | "float" | "addselfull" | "addselbare") {
+        crate::hint::show_tip(
+            cx,
+            crate::i18n::t("这个菜单来自别的配置：这条操作只能在它自己的配置里用"),
+        );
+        return;
+    }
+    let done = crate::settings::with_foreign_profile(profile, |detached| match command {
+        "copy" => detached
+            .find_path(id)
+            .and_then(|path| detached.node(&path).map(|item| item.label.clone()))
+            .map(|label| {
+                if !label.is_empty() {
+                    win32::write_clipboard_text(&label);
+                }
+            })
+            .is_some(),
+        "copyitem" => detached
+            .find_path(id)
+            .and_then(|path| detached.node(&path))
+            .and_then(|item| crate::settings::clipboard_payload(std::slice::from_ref(item)))
+            .map(|text| win32::write_clipboard_text(&text))
+            .is_some(),
+        "delete" => match detached.find_path(id) {
+            Some(path) => {
+                detached.remove_at(&path);
+                true
+            }
+            None => false,
+        },
+        "toggle" => match detached.find_path(id) {
+            Some(path) => {
+                if let Some(item) = detached.node_mut(&path) {
+                    item.enabled = !item.enabled;
+                }
+                true
+            }
+            None => false,
+        },
+        "paste" => {
+            let Some(text) = win32::read_clipboard_text() else {
+                return false;
+            };
+            let Some(items) = crate::settings::items_from_clipboard(&text) else {
+                return false;
+            };
+            let Some(path) = detached.find_path(id) else {
+                return false;
+            };
+            let container = path[..path.len().saturating_sub(1)].to_vec();
+            detached.paste_items(&container, Some(&path), items);
+            true
+        }
+        _ => false,
+    });
+    if done != Some(true) {
+        crate::hint::show_tip(cx, crate::i18n::t("这条操作在这里没有生效"));
+    }
+}
+
 fn run_context_action(rest: &str, cx: &mut App) {
     let (command, id) = match rest.split_once(':') {
         Some((command, id)) => (command, id),
         None => (rest, ""),
     };
-    // 右键来自**别的配置**：只有「编辑这一项」能安全作用到那一项（走外来编辑，
-    // 直接读写那套的 .runa）；其它命令都按 id 改当前树，会改错项 —— 直接提示。
-    if !id.is_empty() {
-        let source = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
-        if let Some(profile) = source {
+    // 右键来自**别的配置**：所有条目都要作用到那套配置里的那一项上。
+    // 做法是拿一份**脱离的**设置对象在它的 `.runa` 上做操作再写回 ——
+    // 内存里那棵树（当前配置）全程不碰，也就不会写错文件。
+    let source = if id.is_empty() {
+        None
+    } else {
+        CTX_PROFILE.with(|slot| slot.borrow_mut().take()).filter(|profile| {
             let current = settings::read(|settings| settings.effective_profile());
-            if !profile.trim().is_empty() && profile != current && command != "edit" {
-                crate::hint::show_tip(
-                    cx,
-                    crate::i18n::t("这个菜单来自别的配置：这里只能「编辑这一项」，其它操作请先用它的配置键切过去"),
-                );
-                return;
-            }
+            !profile.trim().is_empty() && profile != &current
+        })
+    };
+    if let Some(profile) = source {
+        if command == "edit" {
+            crate::item_editor::open_for(Some(profile), id, cx);
+            return;
         }
+        foreign_context_action(&profile, command, id, cx);
+        return;
     }
     match command {
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
