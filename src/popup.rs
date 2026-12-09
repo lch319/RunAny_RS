@@ -534,6 +534,34 @@ fn note_ctx_source(id: &str, cx: &mut App) {
     let _ = cx;
 }
 
+/// 调试：给第 index 张菜单的搜索框写字，返回各菜单的 query（验证各搜各的）。
+pub fn debug_search(cx: &mut App, index: usize, text: &str) -> Vec<String> {
+    let search = cx
+        .global::<MenuHost>()
+        .menus
+        .get(index)
+        .map(|menu| menu.search.clone());
+    if let Some(search) = search {
+        search.update(cx, |input, cx| input.set_text(text, cx));
+    }
+    let host = cx.global::<MenuHost>();
+    host.menus
+        .iter()
+        .filter(|menu| menu.live.is_some())
+        .map(|menu| menu.state.read(cx).query().to_string())
+        .collect()
+}
+
+/// 调试：第一张（非活动）菜单的首列窗口句柄。
+pub fn debug_first_menu_hwnd(cx: &App) -> Option<isize> {
+    let host = cx.global::<MenuHost>();
+    host.menus
+        .iter()
+        .enumerate()
+        .find(|(index, menu)| *index != host.active && menu.live.is_some())
+        .and_then(|(_, menu)| menu.slots.iter().find(|slot| slot.on_screen).and_then(|slot| slot.hwnd))
+}
+
 /// 调试：几张菜单、各自几列窗口、属于哪套配置。
 pub fn debug_menu_stats(cx: &App) -> String {
     let host = cx.global::<MenuHost>();
@@ -3615,7 +3643,7 @@ fn keep_focus_inside(cx: &mut App) {
     if settings::read(|settings| settings.menu_no_focus) {
         return;
     }
-    let (foreground, ours, top) = {
+    let (foreground, ours, top, owner) = {
         let Some(host) = cx.try_global::<MenuHost>() else {
             return;
         };
@@ -3634,13 +3662,28 @@ fn keep_focus_inside(cx: &mut App) {
             .find(|slot| slot.on_screen)
             .and_then(|slot| slot.hwnd);
         let top = top.or_else(|| ours.last().copied());
-        (win32::foreground_window(), ours, top)
+        let foreground = win32::foreground_window();
+        // 前台落在哪一张菜单上（多张并存时要跟着它切换"当前菜单"）
+        let owner = host.menus.iter().position(|menu| {
+            menu.slots
+                .iter()
+                .any(|slot| slot.on_screen && slot.hwnd == Some(foreground))
+        });
+        (foreground, ours, top, owner)
     };
     let Some(top) = top else {
         return;
     };
-    // 前台本来就在菜单的某一列上：别去动它，免得每次悬停都换一次前台。
+    // 前台就在菜单的某一列上：别去动它；如果它属于**另一张**菜单
+    // （用户点了置顶的菜单1），把"当前"切到那一张 —— 以前这里直接 return，
+    // 当前还停在菜单2，于是后面所有键盘/搜索/右键都对着菜单2，
+    // 用户看到的就是"菜单1 点不动"。
     if ours.contains(&foreground) {
+        if let Some(index) = owner {
+            if index != cx.global::<MenuHost>().active {
+                cx.update_global(|host: &mut MenuHost, _app: &mut App| host.active = index);
+            }
+        }
         return;
     }
     win32::set_foreground(top);
@@ -3710,6 +3753,11 @@ fn spawn_watchdog(cx: &mut App) {
         let mut clicks = crate::win32::click_tick();
         let mut misses = 0u8;
         loop {
+            // 每一拍都看一眼「前台在谁身上」：用户点了置顶的菜单1，
+            // 「当前菜单」就要跟着换成菜单1（键盘 / 搜索 / 右键都对着它）。
+            // 以前这里只判断"是不是在外面"，点了菜单1 也不会切过去，
+            // 表现就是菜单1 看着在、却点不动。
+            let _ = cx.update(|app| focus_menu_of_foreground(app));
             let Some((foreground, ours, grace, pinned)) = focus_snapshot(cx) else {
                 return;
             };

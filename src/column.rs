@@ -515,10 +515,12 @@ impl Render for ColumnView {
         let search_elements: Vec<AnyElement> = if level == 0 {
             let mut elements = Vec::new();
             if let Some(top) = layout::search_top(0) {
-                elements.push(search_box(top, false, cx));
+                let input = self.search.clone();
+                elements.push(search_box(top, false, input, cx));
             }
             if let Some(bottom) = layout::search_bottom(0) {
-                elements.push(search_box(bottom, true, cx));
+                let input = self.search.clone();
+                elements.push(search_box(bottom, true, input, cx));
             }
             elements
         } else {
@@ -988,8 +990,12 @@ fn tab_strip(
 /// 是一个**真的输入框**（`text_input::TextInput` 实体）：
 /// - 文字/中文输入法都由它自己接，输入一变就写进 `MenuState::query` 重新筛；
 /// - 点一下就能定位光标（以前那版是个「长得像输入框」的 div，点了没反应、也打不了字）。
-fn search_box(offset: f32, at_bottom: bool, cx: &mut Context<ColumnView>) -> AnyElement {
-    let input = cx.entity().read(cx).search.clone();
+fn search_box(
+    offset: f32,
+    at_bottom: bool,
+    input: gpui::Entity<crate::text_input::TextInput>,
+    cx: &mut Context<ColumnView>,
+) -> AnyElement {
     let focus = input.read(cx).focus_handle(cx);
     let mut boxed = div()
         .absolute()

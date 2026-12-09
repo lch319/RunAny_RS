@@ -497,6 +497,62 @@ fn main() {
             .detach();
         }
 
+        // 调试：`GPUI_MENU_TEST_LIVE=1` —— 逐步模拟「呼出1 → 置顶 → 呼出2 → 点菜单1」
+        if std::env::var_os("GPUI_MENU_TEST_LIVE").is_some() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    crate::popup::open(app);
+                    crate::popup::set_pinned(true, app);
+                    eprintln!("[live] 1) 呼出+置顶：{}", crate::popup::debug_menu_stats(app));
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    let profiles = crate::menu_files::list();
+                    if let Some(second) = profiles
+                        .iter()
+                        .find(|p| **p != settings::read(|s| s.shown_profile()))
+                    {
+                        let original = settings::read(|s| s.effective_profile());
+                        if settings::switch_profile(app, second).is_ok() {
+                            crate::popup::note_restore(app, original);
+                        }
+                        crate::popup::open(app);
+                    }
+                    eprintln!("[live] 2) 呼出菜单2：{}", crate::popup::debug_menu_stats(app));
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    // 模拟「用户用鼠标点了菜单1 的窗口」：把前台给菜单1
+                    let first = crate::popup::debug_first_menu_hwnd(app);
+                    eprintln!("[live] 菜单1 的窗口 = {first:?}");
+                    if let Some(hwnd) = first {
+                        crate::win32::set_foreground(hwnd);
+                    }
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(700))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    eprintln!(
+                        "[live] 3) 点完菜单1 之后：{} 前台={:#x}",
+                        crate::popup::debug_menu_stats(app),
+                        crate::win32::foreground_window()
+                    );
+                    // 搜索隔离：给菜单1 打字，看两张菜单各自的 query
+                    let queries = crate::popup::debug_search(app, 0, "测");
+                    eprintln!("[live] 4) 菜单1 搜索\"测\"后两边的 query = {queries:?}");
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_DEBUG_RESOLVE=notepad.exe` 看裸文件名最终解析到哪儿
         // （Everything 没在跑时应该走 EvFullPath 缓存）
         if let Ok(name) = std::env::var("GPUI_MENU_DEBUG_RESOLVE") {
