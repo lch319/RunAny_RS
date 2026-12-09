@@ -1953,6 +1953,108 @@ impl Default for EverythingSettings {
     }
 }
 
+/// 菜单里用到的**裸文件名**（不含路径），去重后按出现顺序返回。
+///
+/// 判断标准和「文件名」页一致：`exe/com/bat/cmd` 结尾、不是一大段代码那种。
+fn looks_like_program_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 120 {
+        return false;
+    }
+    if name
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, '%' | '{' | '}' | '/' | '\\' | ',' | '(' | ')'))
+    {
+        return false;
+    }
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "exe" | "com" | "bat" | "cmd"
+        ),
+        _ => false,
+    }
+}
+
+/// 一棵树里用到的裸文件名（动作值 + 参数里的 `{path:...}` / `%"..."%`）。
+pub fn bare_names_in(items: &[ItemSetting], out: &mut Vec<String>) {
+    fn push(out: &mut Vec<String>, name: &str) {
+        let name = name.trim().trim_matches('"').trim();
+        if !looks_like_program_name(name) {
+            return;
+        }
+        if !out.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+            out.push(name.to_string());
+        }
+    }
+    fn scan_text(text: &str, out: &mut Vec<String>) {
+        let mut rest = text;
+        while let Some(start) = rest.find("{path:") {
+            let tail = &rest[start + 6..];
+            if let Some(end) = tail.find('}') {
+                push(out, &tail[..end]);
+                rest = &tail[end + 1..];
+            } else {
+                break;
+            }
+        }
+        let mut rest = text;
+        while let Some(start) = rest.find("%\"") {
+            let Some(tail) = rest.get(start + 2..) else {
+                break;
+            };
+            if let Some(end) = tail.find("\"%") {
+                push(out, &tail[..end]);
+                match tail.get(end + 2..) {
+                    Some(next) => rest = next,
+                    None => break,
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    for item in items {
+        for step in &item.actions {
+            if step.kind == ActionKind::Run {
+                if let Some(name) = crate::progindex::bare_name(&step.value) {
+                    push(out, &name);
+                }
+            }
+            scan_text(&step.value, out);
+            for (_, value) in step.params.iter() {
+                scan_text(value, out);
+            }
+        }
+        bare_names_in(&item.children, out);
+    }
+}
+
+/// **所有菜单配置**里用到的裸文件名（当前这份 + 其它 `.runa` + 手动钉过的）。
+///
+/// 用途：①「文件名」页要能列全（不然切配置后看不到别的配置里的名字，
+/// 也就没法给它钉路径）；②启动时用 Everything 把它们解析成 `EvFullPath` 缓存。
+pub fn all_bare_names() -> Vec<String> {
+    let mut names = Vec::new();
+    read(|settings| bare_names_in(&settings.items, &mut names));
+    let current = read(|settings| settings.effective_profile());
+    for name in crate::menu_files::list() {
+        if name == current {
+            continue;
+        }
+        if let Some(file) = crate::menu_files::load(&name) {
+            bare_names_in(&file.items, &mut names);
+        }
+    }
+    // 手动钉过、但菜单里已经不用的也列出来（不然用户没法清掉它）
+    let fixes = read(|settings| settings.programs.fixes.keys().cloned().collect::<Vec<_>>());
+    for name in fixes {
+        if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// 「运行程序」只填文件名时的自动补全。
 ///
 /// 索引本身是 `progindex` 那套（扫 PATH / Program Files / LocalAppData\\Programs），

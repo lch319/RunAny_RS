@@ -130,6 +130,41 @@ impl AssetSource for Assets {
 }
 
 /// 启动计时：`GPUI_MENU_DEBUG_STARTUP=1` 时打印每一段花了多久。
+/// 给「从文件夹自动生成」的菜单项补图标（后台抠，回来再写回运行时缓存）。
+///
+/// 抠图标一条要 100~200ms，只能在后台做；做完让菜单 / 设置页重画一次。
+fn warm_generated_icons(cx: &mut gpui::AsyncApp) {
+    let jobs = crate::autofill_runtime::warm_jobs();
+    if jobs.is_empty() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let found = cx
+            .background_executor()
+            .spawn(async move {
+                let mut out: Vec<(String, String, String)> = Vec::new();
+                for (sub_id, item_id, value) in jobs {
+                    if let Some(icon) = crate::icon_cache::badge_for_warm(&value) {
+                        out.push((sub_id, item_id, icon));
+                    }
+                }
+                out
+            })
+            .await;
+        if found.is_empty() {
+            return;
+        }
+        for (sub_id, item_id, icon) in found {
+            crate::autofill_runtime::set_badge(&sub_id, &item_id, &icon);
+        }
+        let _ = cx.update(|app: &mut gpui::App| {
+            crate::settings_ui::repaint_trees(app);
+            app.refresh_windows();
+        });
+    })
+    .detach();
+}
+
 fn boot_mark(label: &str) {
     use std::sync::OnceLock;
     static BOOT: OnceLock<std::time::Instant> = OnceLock::new();
@@ -253,6 +288,40 @@ fn main() {
             println!("[everything] 已随本程序启动 Everything");
         }
 
+        // 裸文件名的「路况缓存」`EvFullPath`：Everything 要是在跑，就把**所有菜单配置**
+        // 里用到的裸文件名都解析一遍存到 exe 同目录。这样 Everything 中途退出后，
+        // 运行这些菜单项还能靠缓存补出完整路径（用户提的兜底需求）。
+        if crate::everything::is_running() {
+            let names = settings::all_bare_names();
+            if !names.is_empty() {
+                cx.spawn(async move |cx| {
+                    let mut pairs: Vec<(String, String)> = Vec::new();
+                    // 分批解析、每批之间让出一下：解析要读线程本地设置，只能主线程做，
+                    // 一次几十条会在启动时卡住界面
+                    for chunk in names.chunks(6) {
+                        let batch = cx.update(|_app| {
+                            chunk
+                                .iter()
+                                .filter_map(|name| {
+                                    crate::progindex::resolve(name).map(|path| (name.clone(), path))
+                                })
+                                .collect::<Vec<_>>()
+                        });
+                        pairs.extend(batch);
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(30))
+                            .await;
+                    }
+                    let written = cx.update(|_app| crate::progindex::write_cache(&pairs));
+                    println!(
+                        "[progindex] EvFullPath 写了 {written} 条（共 {} 个裸文件名）",
+                        names.len()
+                    );
+                })
+                .detach();
+            }
+        }
+
         // 子菜单的「自动生成」：启动后跑一遍**开了「仅开启软件时」的那些**。
         //
         // 手动模式等用户点「立即生成」；实时模式在每次呼出菜单那一刻重建
@@ -289,11 +358,25 @@ fn main() {
                         }
                         println!("[autofill] 启动时生成了 {n} 项（仅开启软件时的那几支，不写配置）");
                         let _ = cx.update(settings_ui::repaint_trees);
+                        // 生成项的图标：后台抠一遍再写回（生成项不在配置里，
+                        // 启动那轮 icon_cache::warm 扫不到，图标位一直空着）
+                        warm_generated_icons(cx);
                         return;
                     }
                 })
                 .detach();
             }
+        }
+
+        // 调试：`GPUI_MENU_DEBUG_RESOLVE=notepad.exe` 看裸文件名最终解析到哪儿
+        // （Everything 没在跑时应该走 EvFullPath 缓存）
+        if let Ok(name) = std::env::var("GPUI_MENU_DEBUG_RESOLVE") {
+            let ev = crate::everything::is_running();
+            eprintln!(
+                "[resolve] {name} -> {:?}（Everything {}）",
+                crate::progindex::resolve(&name),
+                if ev { "在跑" } else { "没在跑，走缓存" }
+            );
         }
 
         // 调试：`GPUI_MENU_DEBUG_EVERYTHING=notepad.exe` 直接打一次 Everything 查询结果

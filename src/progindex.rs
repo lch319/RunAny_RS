@@ -384,6 +384,112 @@ pub fn resolve(name: &str) -> Option<String> {
         reindex();
     }
     if !enabled() {
+        // Everything 没在跑：用启动时存下的 `EvFullPath` 兜底
+        return cached_path(name);
+    }
+    let found = candidates(name)
+        .into_iter()
+        .find(|candidate| still_there(&candidate.path))
+        .map(|candidate| candidate.path);
+    // 查不到（索引还没建好 / 名字不在索引里）也退回缓存
+    found.or_else(|| cached_path(name))
+}
+
+/// `EvFullPath` 缓存：`{"chrome.exe": "C:\\Program Files\\...\\chrome.exe", ...}`
+///
+/// 存在 exe 同目录。启动时用 Everything 把所有菜单里用到的裸文件名解析一遍写进去，
+/// 之后 **Everything 中途退出** 也能靠它把裸文件名补成完整路径（用户提的需求）。
+fn cache_path() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join("EvFullPath"))
+}
+
+thread_local! {
+    /// (读进来的表, 文件的修改时间秒) —— 文件改了才重读
+    static CACHE: std::cell::RefCell<Option<(std::collections::HashMap<String, String>, u64)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 缓存里的路径（没有就是 `None`）。
+pub fn cached_path(name: &str) -> Option<String> {
+    let path = cache_path()?;
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|dur| dur.as_secs())
+        .unwrap_or(0);
+    let table = CACHE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let stale = match slot.as_ref() {
+            Some((_, known)) => *known != stamp,
+            None => true,
+        };
+        if stale {
+            let map = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| {
+                    serde_json::from_str::<std::collections::HashMap<String, String>>(&text).ok()
+                })
+                .unwrap_or_default();
+            *slot = Some((map, stamp));
+        }
+        slot.as_ref().map(|(map, _)| map.clone()).unwrap_or_default()
+    });
+    table
+        .get(&cache_key(name))
+        .filter(|value| still_there(value))
+        .cloned()
+}
+
+/// 把所有裸文件名解析一遍，写成 `EvFullPath`。返回写进去几条。
+///
+/// 手动钉过的路径优先（`resolve` 里就是这么排的），所以缓存里也是用户指定的那份。
+pub fn refresh_cache(names: &[String]) -> usize {
+    let pairs: Vec<(String, String)> = names
+        .iter()
+        .filter_map(|name| resolve_uncached_for_cache(name).map(|path| (name.clone(), path)))
+        .collect();
+    write_cache(&pairs)
+}
+
+/// 把「名字 → 完整路径」写进 `EvFullPath`。
+///
+/// 启动那一轮是**分批**在主线程解析、再一次性调这个（解析要读线程本地设置，
+/// 只能主线程做；分批是为了别让启动卡住）。
+pub fn write_cache(pairs: &[(String, String)]) -> usize {
+    let Some(path) = cache_path() else {
+        return 0;
+    };
+    let mut map: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for (name, found) in pairs {
+        map.insert(cache_key(name), found.clone());
+    }
+    let text = match serde_json::to_string_pretty(&map) {
+        Ok(text) => text,
+        Err(_) => return 0,
+    };
+    if std::fs::write(&path, text).is_ok() {
+        CACHE.with(|slot| *slot.borrow_mut() = None);
+        map.len()
+    } else {
+        0
+    }
+}
+
+/// 和 [`resolve`] 一样，但**不看缓存**（写缓存时用，避免自己喂自己）。
+fn resolve_uncached_for_cache(name: &str) -> Option<String> {
+    let keys = lookup_keys(name);
+    let fixed = crate::settings::read(|settings| {
+        keys.iter()
+            .find_map(|key| settings.programs.fixes.get(key).cloned())
+    });
+    if let Some(path) = fixed {
+        if still_there(&path) {
+            return Some(path);
+        }
+    }
+    if !enabled() {
         return None;
     }
     candidates(name)
@@ -440,9 +546,6 @@ pub fn split_program(command: &str) -> Option<(String, String)> {
 /// 补不上就**原样返回** —— `cmd` 还会自己按 `PATH` 找一次，
 /// Everything 没装 / 没跑也不代表它跑不起来。
 pub fn resolve_command(command: &str) -> String {
-    if !enabled() {
-        return command.to_string();
-    }
     let Some((program, rest)) = split_program(command) else {
         return command.to_string();
     };

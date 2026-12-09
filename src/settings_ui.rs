@@ -615,6 +615,8 @@ pub struct SettingsView {
     profile_picker: Option<FontPicker>,
     /// 「修饰键 + 点菜单项」那一行的下拉：存（槽位, 点击位置）
     ctx_picker: Option<(String, gpui::Point<Pixels>)>,
+    /// 「文件名」页每个名字下面那个「直接粘贴路径」的输入框
+    fix_inputs: std::collections::HashMap<String, gpui::Entity<crate::text_input::TextInput>>,
     /// 脚本行上的右键菜单：(脚本名, 脚本路径, 点在哪)
     script_menu: Option<(String, String, gpui::Point<Pixels>)>,
     profile_scroll: ScrollHandle,
@@ -1172,6 +1174,7 @@ impl SettingsView {
             font_picker: None,
             profile_picker: None,
             ctx_picker: None,
+            fix_inputs: std::collections::HashMap::new(),
             script_menu: None,
             profile_scroll: ScrollHandle::new(),
             font_scroll: ScrollHandle::new(),
@@ -6497,16 +6500,22 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let _ = apply;
-        const OPTIONS: [(&str, &str); 7] = [
+        // 显示用：两张表合起来查 —— 悬浮按钮那几条（`floatrun` / `floatsizeup` …）
+        // 以前不在表里，选完存进去了但按钮上还是显示「不启用」（用户报的“点了没反应”）
+        const ALL_OPTIONS: [(&str, &str); 11] = [
             ("", "不启用"),
             ("float", "悬浮为按钮"),
+            ("floatrun", "执行这一项"),
+            ("floatsizeup", "按钮大一点"),
+            ("floatsizedown", "按钮小一点"),
+            ("floatclose", "关闭这个按钮"),
             ("edit", "编辑这一项"),
             ("copy", "复制名称"),
             ("copyitem", "复制整项"),
             ("paste", "粘贴到下面"),
             ("fav", "加入收藏"),
         ];
-        let label = OPTIONS
+        let label = ALL_OPTIONS
             .iter()
             .find(|(command, _)| *command == current)
             .map(|(_, label)| crate::i18n::t(label).to_string())
@@ -6960,7 +6969,7 @@ impl SettingsView {
                                     div()
                                         .text_size(px(9.5))
                                         .text_color(theme::ui_text_tertiary())
-                                        .child(crate::i18n::t("非当前也用")),
+                                        .child(crate::i18n::t("非当前配置也生效")),
                                 )
                                 .into_any_element()
                         })
@@ -6986,14 +6995,7 @@ impl SettingsView {
                                             profile.clone()
                                         }),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(px(9.5))
-                                        .text_color(theme::ui_text_tertiary())
-                                        .child(crate::i18n::t(
-                                            "按下就切到这套配置并弹菜单；留空 = 不单独设键；左边勾上 = 这套不是当前配置时，它的键也照样生效",
-                                        )),
-                                ),
+
                         )
                         .child({
                             let target = profile.clone();
@@ -7070,7 +7072,7 @@ impl SettingsView {
             ),
             section(
                 "菜单配置的键",
-                "每套菜单配置各挂一颗键（原版「菜单1 / 菜单2」同时可用的那种）",
+                "每套菜单配置各挂一颗键（原版「菜单1 / 菜单2」同时可用的那种）：按下就切到这套配置并弹菜单，输入框留空 = 不单独设键；左边那个勾 = 这套菜单不是当前配置时，它的快捷键还要不要生效（默认不生效）",
                 profile_rows,
             ),
             section("菜单项自己的键", "点进去就能改，改完立刻生效", item_rows),
@@ -8093,88 +8095,10 @@ impl SettingsView {
     }
 
     /// 「运行程序」动作里所有「只写了文件名」的项（去重、保序）。
-    fn bare_program_names(settings: &MenuSettings) -> Vec<String> {
-        /// 名字得像一个程序文件名，不然会把一大段代码当成「文件名」收进来。
-        fn looks_like_program(name: &str) -> bool {
-            if name.is_empty() || name.len() > 120 {
-                return false;
-            }
-            if name.chars().any(|ch| ch.is_whitespace() || matches!(ch, '%' | '{' | '}' | '/' | '\\' | ',' | '(' | ')')) {
-                return false;
-            }
-            match name.rsplit_once('.') {
-                Some((stem, ext)) if !stem.is_empty() => matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "exe" | "com" | "bat" | "cmd"
-                ),
-                _ => false,
-            }
-        }
-
-        fn push(out: &mut Vec<String>, name: &str) {
-            let name = name.trim().trim_matches('"').trim();
-            if !looks_like_program(name) {
-                return;
-            }
-            if !out.iter().any(|known| known.eq_ignore_ascii_case(name)) {
-                out.push(name.to_string());
-            }
-        }
-
-        /// 从一段文本里挖出「裸文件名」的两种写法：
-        /// - 占位符 `{path:Everything.exe}`（执行时也是去找那个程序）
-        /// - 原版插件专用 `%"everything.exe"%`
-        fn scan_text(text: &str, out: &mut Vec<String>) {
-            // `{path:…}`
-            let mut rest = text;
-            while let Some(start) = rest.find("{path:") {
-                let tail = &rest[start + 6..];
-                if let Some(end) = tail.find('}') {
-                    push(out, &tail[..end]);
-                    rest = &tail[end + 1..];
-                } else {
-                    break;
-                }
-            }
-            // `%"name.exe"%`
-            let mut rest = text;
-            while let Some(start) = rest.find("%\"") {
-                let Some(tail) = rest.get(start + 2..) else { break };
-                if let Some(end) = tail.find("\"%") {
-                    push(out, &tail[..end]);
-                    match tail.get(end + 2..) { Some(next) => rest = next, None => break }
-                } else {
-                    break;
-                }
-            }
-        }
-
-        fn walk(items: &[ItemSetting], out: &mut Vec<String>) {
-            for item in items {
-                for step in &item.actions {
-                    if step.kind == crate::settings::ActionKind::Run {
-                        if let Some(name) = crate::progindex::bare_name(&step.value) {
-                            push(out, &name);
-                        }
-                    }
-                    // 占位符 / 插件参数里也会用到程序名
-                    scan_text(&step.value, out);
-                    for (_, value) in step.params.iter() {
-                        scan_text(value, out);
-                    }
-                }
-                walk(&item.children, out);
-            }
-        }
-        let mut names = Vec::new();
-        walk(&settings.items, &mut names);
-        // 手动钉死过、但菜单里已经不用的名字也列出来（不然用户没法清掉它）
-        for name in settings.programs.fixes.keys() {
-            if !names.iter().any(|known| known.eq_ignore_ascii_case(name)) {
-                names.push(name.clone());
-            }
-        }
-        names
+    fn bare_program_names(_settings: &MenuSettings) -> Vec<String> {
+        // **所有菜单配置**里用到的名字都列出来（不只是当前这份）：
+        // 不然用快捷键跑别的配置里的项时，裸文件名解析不了、也没地方钉路径
+        crate::settings::all_bare_names()
     }
 
     /// 程序搜索页。
@@ -9598,6 +9522,57 @@ impl SettingsView {
                     ));
                     candidate_list = candidate_list.child(crow);
                 }
+                // 直接粘路径：省得每次都要点开系统对话框。粘完（或回车）如果是个
+                // 存在的文件就直接钉死给这个名字。
+                {
+                    let name_owned = name.clone();
+                    let key_owned = key.clone();
+                    let current_fix = settings::read(|settings| {
+                        settings.programs.fixes.get(name.as_str()).cloned().unwrap_or_default()
+                    });
+                    let input = self.fix_input(name.as_str(), &current_fix, cx);
+                    candidate_list = candidate_list.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(9.))
+                            .h(px(24.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(22.))
+                                    .px(px(7.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .bg(theme::surface_sunken())
+                                    .border_1()
+                                    .border_color(theme::border_strong())
+                                    .child(input),
+                            )
+                            .child(ghost_button(
+                                crate::i18n::t("钉死这个路径"),
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    let text = this
+                                        .fix_inputs
+                                        .get(&name_owned)
+                                        .map(|input| input.read(cx).text().trim().to_string())
+                                        .unwrap_or_default();
+                                    if text.is_empty() {
+                                        return;
+                                    }
+                                    this.fix_program(&name_owned, Some(text), cx);
+                                    this.expanded_names.remove(&key_owned);
+                                    window.refresh();
+                                    cx.notify();
+                                }),
+                            )),
+                    );
+                }
                 // 兜底：打开系统文件对话框
                 let name_owned3 = name.clone();
                 candidate_list = candidate_list.child(
@@ -9747,6 +9722,29 @@ impl SettingsView {
 
 
     /// 手动钉死 / 取消钉死某个名字用哪个路径。
+    /// 「文件名」页里那个「直接粘贴路径」的输入框（每个名字一个）。
+    fn fix_input(
+        &mut self,
+        name: &str,
+        initial: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<crate::text_input::TextInput> {
+        if let Some(input) = self.fix_inputs.get(name) {
+            return input.clone();
+        }
+        let text = initial.to_string();
+        let input = cx.new(|cx| {
+            crate::text_input::TextInput::new(
+                &text,
+                crate::i18n::t("把完整路径粘到这里，或点右边…"),
+                10.5,
+                cx,
+            )
+        });
+        self.fix_inputs.insert(name.to_string(), input.clone());
+        input
+    }
+
     fn fix_program(&mut self, name: &str, path: Option<String>, cx: &mut Context<Self>) {
         // 「手动指定」变了：这一页的解析结果全作废，重新算
         crate::progindex::clear_probes();
@@ -10665,31 +10663,6 @@ impl SettingsView {
                         )
                         .into_any_element(),
                 ],
-            ),
-            // 每套配置自己的「不在当前也算数」开关：几套配置里常有重复的 Ctrl+1，
-            // 默认关；勾上之后这套的快捷键在别的配置生效时也注册
-            section(
-                "非当前配置时的快捷键",
-                "这套菜单不是当前配置时，它的快捷键还要不要生效",
-                vec![toggle_row(
-                    "非当前配置时也可热键执行",
-                    "默认关闭：几套配置里常配了同样的键，都注册会互相抢占。勾上后这套菜单里的快捷键在别的配置生效时也能按",
-                    crate::menu_files::load(&settings.shown_profile())
-                        .map(|file| file.hotkeys_when_inactive)
-                        .unwrap_or(false),
-                    cx.listener(|_this, _: &ClickEvent, window, cx| {
-                        let name = settings::read(|settings| settings.shown_profile());
-                        let next = !crate::menu_files::load(&name)
-                            .map(|file| file.hotkeys_when_inactive)
-                            .unwrap_or(false);
-                        if crate::menu_files::set_hotkeys_when_inactive(&name, next).is_ok() {
-                            // 立刻重新注册一遍：勾上就该马上能按
-                            crate::hotkey::install(cx);
-                        }
-                        window.refresh();
-                        cx.notify();
-                    }),
-                )],
             ),
             section(
                 "从 RunAny 导入",

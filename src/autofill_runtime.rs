@@ -95,3 +95,37 @@ pub fn merge(item: &ItemSetting) -> Option<ItemSetting> {
     }
     Some(node)
 }
+
+
+/// 生成出来的项：(子菜单 id, 项 id, 「运行程序」动作的值)。
+///
+/// 图标要靠它预热 —— 生成项不在配置里，启动时那轮 `icon_cache::warm` 扫不到它们，
+/// 结果就是「文件夹生成的菜单项没有图标」（用户反馈）。
+pub fn warm_jobs() -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    SLOTS.with(|slots| {
+        for (sub_id, slot) in slots.borrow().iter() {
+            for item in &slot.items {
+                if let Some(step) = item
+                    .actions
+                    .iter()
+                    .find(|step| step.kind == crate::settings::ActionKind::Run)
+                {
+                    out.push((sub_id.clone(), item.id.clone(), step.value.clone()));
+                }
+            }
+        }
+    });
+    out
+}
+
+/// 把抠好的图标写回生成项（`badge` 存的是 png 路径，`to_entry` 直接拿去画）。
+pub fn set_badge(sub_id: &str, item_id: &str, badge: &str) {
+    SLOTS.with(|slots| {
+        if let Some(slot) = slots.borrow_mut().get_mut(sub_id) {
+            if let Some(item) = slot.items.iter_mut().find(|item| item.id == item_id) {
+                item.badge = badge.to_string();
+            }
+        }
+    });
+}
