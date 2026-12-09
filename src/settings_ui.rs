@@ -1181,7 +1181,7 @@ impl SettingsView {
             ctx_picker: None,
             fix_inputs: std::collections::HashMap::new(),
             file_edits: Vec::new(),
-            names_all_profiles: false,
+            names_all_profiles: true,
             script_menu: None,
             profile_scroll: ScrollHandle::new(),
             font_scroll: ScrollHandle::new(),

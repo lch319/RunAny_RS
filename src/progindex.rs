@@ -404,6 +404,19 @@ fn cache_path() -> Option<std::path::PathBuf> {
     Some(exe.parent()?.join("EvFullPath.json"))
 }
 
+/// 缓存文件还不存在？（启动时没生成过 / 用户删了）
+pub fn cache_missing() -> bool {
+    match cache_path() {
+        Some(path) => match std::fs::metadata(&path) {
+            // 空表（`{}`）等于没有：Everything 那会儿可能还没建好索引，
+            // 别让一个 2 字节的文件把「补生成」永远挡住
+            Ok(meta) => meta.len() < 5,
+            Err(_) => true,
+        },
+        None => true,
+    }
+}
+
 thread_local! {
     /// (读进来的表, 文件的修改时间秒) —— 文件改了才重读
     static CACHE: std::cell::RefCell<Option<(std::collections::HashMap<String, String>, u64)>> =
@@ -461,6 +474,11 @@ pub fn write_cache(pairs: &[(String, String)]) -> usize {
     let Some(path) = cache_path() else {
         return 0;
     };
+    if pairs.is_empty() {
+        // 一条都没解析出来（Everything 刚起来、索引还没就绪）：**不要写空文件**，
+        // 否则「目录里没有缓存就补生成」这条规则会被一个空壳挡住
+        return 0;
+    }
     let mut map: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for (name, found) in pairs {
         map.insert(cache_key(name), found.clone());

@@ -165,6 +165,94 @@ fn warm_generated_icons(cx: &mut gpui::AsyncApp) {
     .detach();
 }
 
+/// 把所有裸文件名解析一遍写成 `EvFullPath.json`（后台、分批，别卡界面）。
+fn spawn_ev_cache(cx: &mut gpui::App, names: Vec<String>) {
+    if names.is_empty() {
+        return;
+    }
+    let total = names.len();
+    cx.spawn(async move |cx| {
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        // 分批解析、每批之间让出一下：解析要读线程本地设置，只能主线程做，
+        // 一次几十条会在启动时卡住界面
+        for chunk in names.chunks(6) {
+            let batch = cx.update(|_app| {
+                chunk
+                    .iter()
+                    .filter_map(|name| {
+                        crate::progindex::resolve(name).map(|path| (name.clone(), path))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            pairs.extend(batch);
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(30))
+                .await;
+        }
+        let written = cx.update(|_app| crate::progindex::write_cache(&pairs));
+        println!("[progindex] EvFullPath.json 写了 {written} 条（共 {total} 个裸文件名）");
+    })
+    .detach();
+}
+
+/// 正在生成缓存的标记：别让 8 秒的循环连着派几次活
+static EV_CACHE_BUILDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 盯着 Everything：它中途起来、而目录里还没有 `EvFullPath.json` 时补生成一次。
+///
+/// 场景：先开本程序（Everything 没跑，缓存也还没生成过），之后用户才启动 Everything。
+fn spawn_ev_cache_watch(cx: &mut gpui::App) {
+    cx.spawn(async move |cx| {
+        // 每 8 秒看一眼：进程扫描很便宜，不值得上钩子
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(8))
+                .await;
+            let need = crate::progindex::cache_missing()
+                && crate::everything::is_running()
+                && !EV_CACHE_BUILDING.load(std::sync::atomic::Ordering::Relaxed);
+            if !need {
+                continue;
+            }
+            let names = cx.update(|_app| crate::settings::all_bare_names());
+            if names.is_empty() {
+                continue;
+            }
+            println!("[progindex] 检测到 Everything 起来了，补生成 EvFullPath.json");
+            EV_CACHE_BUILDING.store(true, std::sync::atomic::Ordering::Relaxed);
+            spawn_ev_cache_from(cx, names);
+        }
+    })
+    .detach();
+}
+
+/// `AsyncApp` 版本的生成器（循环里拿到的是异步上下文）。
+fn spawn_ev_cache_from(cx: &mut gpui::AsyncApp, names: Vec<String>) {
+    let total = names.len();
+    cx.spawn(async move |cx| {
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for chunk in names.chunks(6) {
+            let batch = cx.update(|_app| {
+                chunk
+                    .iter()
+                    .filter_map(|name| {
+                        crate::progindex::resolve(name).map(|path| (name.clone(), path))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            pairs.extend(batch);
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(30))
+                .await;
+        }
+        let written = cx.update(|_app| crate::progindex::write_cache(&pairs));
+        EV_CACHE_BUILDING.store(false, std::sync::atomic::Ordering::Relaxed);
+        println!("[progindex] EvFullPath.json 补写了 {written} 条（共 {total} 个裸文件名）");
+    })
+    .detach();
+}
+
 fn boot_mark(label: &str) {
     use std::sync::OnceLock;
     static BOOT: OnceLock<std::time::Instant> = OnceLock::new();
@@ -288,39 +376,16 @@ fn main() {
             println!("[everything] 已随本程序启动 Everything");
         }
 
-        // 裸文件名的「路况缓存」`EvFullPath`：Everything 要是在跑，就把**所有菜单配置**
+        // 裸文件名的「路况缓存」`EvFullPath.json`：Everything 要是在跑，就把**所有菜单配置**
         // 里用到的裸文件名都解析一遍存到 exe 同目录。这样 Everything 中途退出后，
         // 运行这些菜单项还能靠缓存补出完整路径（用户提的兜底需求）。
+        //
+        // 顺序反过来也管：先开本程序、Everything 后起来、目录里又没有缓存文件时，
+        // 下面那个盯着的循环会补一次（用户明确要的）。
         if crate::everything::is_running() {
-            let names = settings::all_bare_names();
-            if !names.is_empty() {
-                cx.spawn(async move |cx| {
-                    let mut pairs: Vec<(String, String)> = Vec::new();
-                    // 分批解析、每批之间让出一下：解析要读线程本地设置，只能主线程做，
-                    // 一次几十条会在启动时卡住界面
-                    for chunk in names.chunks(6) {
-                        let batch = cx.update(|_app| {
-                            chunk
-                                .iter()
-                                .filter_map(|name| {
-                                    crate::progindex::resolve(name).map(|path| (name.clone(), path))
-                                })
-                                .collect::<Vec<_>>()
-                        });
-                        pairs.extend(batch);
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(30))
-                            .await;
-                    }
-                    let written = cx.update(|_app| crate::progindex::write_cache(&pairs));
-                    println!(
-                        "[progindex] EvFullPath 写了 {written} 条（共 {} 个裸文件名）",
-                        names.len()
-                    );
-                })
-                .detach();
-            }
+            spawn_ev_cache(cx, settings::all_bare_names());
         }
+        spawn_ev_cache_watch(cx);
 
         // 子菜单的「自动生成」：启动后跑一遍**开了「仅开启软件时」的那些**。
         //
