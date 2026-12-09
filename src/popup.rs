@@ -936,8 +936,16 @@ fn monitor_screen(scale: f32) -> Option<gpui::Bounds<gpui::Pixels>> {
 fn prepare_open(cx: &mut App, source: &Source) {
     let (open, pinned) = {
         let host = cx.global::<MenuHost>();
-        (host.a().live.is_some(), host.a().pinned)
+        // 用「有没有置顶菜单」而不是「当前这张置不置顶」：
+        // 当前那张可能正好是刚点过的那张没置顶的菜单
+        (host.a().live.is_some(), host.has_pinned_open())
     };
+    crate::runlog::note(&format!(
+        "[menu] prepare_open 现有{}{} 已置顶={}",
+        if open { "一张" } else { "零张" },
+        "",
+        pinned
+    ));
     if open {
         if pinned {
             let (state, search) = new_entities(cx);
@@ -957,6 +965,7 @@ fn prepare_open(cx: &mut App, source: &Source) {
                 });
                 host.active = host.menus.len() - 1;
             });
+            crate::runlog::note("[menu] prepare_open 另起一张");
         } else {
             close_active_menu(cx);
         }
@@ -2565,6 +2574,15 @@ pub fn show_all_now(cx: &mut App) {
 ///
 /// 点菜单外面时用这个：置顶的菜单1 不该被菜单2 陪着一起关掉。
 pub fn close_unpinned(cx: &mut App) {
+    if let Some(host) = cx.try_global::<MenuHost>() {
+        let list: Vec<String> = host
+            .menus
+            .iter()
+            .filter(|menu| menu.live.is_some())
+            .map(|menu| format!("{}(置顶={})", menu.profile, menu.pinned))
+            .collect();
+        crate::runlog::note(&format!("[menu] close_unpinned 开着的：{list:?}"));
+    }
     for _ in 0..16 {
         let idx = cx
             .global::<MenuHost>()
@@ -2601,6 +2619,7 @@ pub fn close_unpinned(cx: &mut App) {
 }
 
 pub fn close_all(cx: &mut App) {
+    crate::runlog::note("[menu] close_all（全关）");
     // 一次收掉**所有**还开着的菜单（置顶的那几张也一起收）：
     // 从最后一张往前关，关一张就是「当前这张」
     for _ in 0..16 {
@@ -2628,6 +2647,16 @@ pub fn close_all(cx: &mut App) {
 }
 
 pub(crate) fn close_active_menu(cx: &mut App) {
+    if let Some(host) = cx.try_global::<MenuHost>() {
+        let menu = host.a();
+        crate::runlog::note(&format!(
+            "[menu] close_active 当前#{}({}) 置顶={} 共{}张",
+            host.active,
+            menu.profile,
+            menu.pinned,
+            host.menus.iter().filter(|m| m.live.is_some()).count()
+        ));
+    }
     set_open_flag(false);
     // 搜索框那套层级设定要复原，不然下次打开菜单它就是普通层
     set_search_ime_mode(false);
