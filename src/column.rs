@@ -37,6 +37,9 @@ pub struct ColumnView {
     state: Entity<MenuState>,
     /// 这张菜单自己的搜索框（多张菜单并存时各搜各的）
     search: gpui::Entity<crate::text_input::TextInput>,
+    /// 这一列属于**哪张菜单**（多张并存时，鼠标一进来就要把"当前菜单"切过去，
+    /// 否则快捷栏按钮 / 键盘都会作用到另一张上）
+    menu_index: usize,
     level: usize,
     /// 窗口句柄：尺寸变化时要重建圆角裁剪区域
     hwnd: Option<isize>,
@@ -69,12 +72,14 @@ impl ColumnView {
     pub fn new(
         state: Entity<MenuState>,
         search: gpui::Entity<crate::text_input::TextInput>,
+        menu_index: usize,
         level: usize,
         scale: f32,
         cx: &mut Context<Self>,
     ) -> Self {
         let _obs = cx.observe(&state, |_this, _state, cx| cx.notify());
         Self {
+            menu_index,
             search,
             state,
             level,
@@ -650,7 +655,8 @@ impl Render for ColumnView {
             // 以前挂在搜索框上，所以点空白处那个小窗一直赖着。
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    crate::popup::set_active_menu(this.menu_index, cx);
                     if crate::popup::is_frozen() {
                         crate::quick_menu::close(cx);
                     }
@@ -659,6 +665,8 @@ impl Render for ColumnView {
             // 拖动滚动条时，指针几乎一定已经离开那条 12px 的滑轨了，
             // 所以 move / up 挂在铺满窗口的卡片上（父 hitbox 也在命中链里）。
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                // 指针一进这张卡片，就把它设成当前菜单（事件来自具体窗口，归属确定）
+                crate::popup::set_active_menu(this.menu_index, cx);
                 // 指针在卡片上动（行与行之间的留白也算）
                 this.drag_move(event, cx);
                 // 停在空白处 → 把这一列往下的展开收掉，别挡着右边一列

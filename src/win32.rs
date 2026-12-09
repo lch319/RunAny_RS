@@ -772,6 +772,15 @@ mod imp {
     /// `SetWindowPos` 抢着摆位置等原因把它吞掉。只看自己记的「上次请求的高度」
     /// 就会以为已经改好了，于是菜单卡在旧高度上：内容超出 → 多出一条滚动条和
     /// 底部的「还有更多」箭头。所以要能读回真实值来对账。
+    /// 调试/测试用：把系统光标挪到某个窗口的正中间。
+    pub fn move_cursor_to_window(hwnd: isize) -> bool {
+        let Some((x, y, w, h)) = window_rect(hwnd) else {
+            return false;
+        };
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(cx, cy) != 0 }
+    }
+
     /// 光标是不是落在这扇窗口上（快捷菜单判断「点外面」用）。
     pub fn cursor_over_hwnd(hwnd: isize) -> bool {
         use windows_sys::Win32::Foundation::POINT;
@@ -5458,7 +5467,7 @@ pub use imp::{
     watch_foreground, window_process_id,
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
-    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,

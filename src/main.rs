@@ -545,8 +545,16 @@ fn main() {
                         crate::popup::debug_menu_stats(app),
                         crate::win32::foreground_window()
                     );
-                    // 模拟「点菜单外面」：只该关掉没置顶的菜单2
-                    crate::popup::request_close();
+                    // 悬停到菜单2 → 置顶菜单2 → 检查有没有把菜单1 的置顶弄掉
+                    let pointed = crate::popup::debug_point_at_menu(app, 1);
+                    eprintln!("[live] 指针移到菜单2 = {pointed}");
+                    crate::popup::sync_active_to_cursor(app);
+                    eprintln!("[live] 悬停后：{}", crate::popup::debug_menu_stats(app));
+                    crate::popup::set_pinned(true, app);
+                    eprintln!(
+                        "[live] 3.5) 置顶菜单2 之后：{}",
+                        crate::popup::debug_menu_stats(app)
+                    );
                     // 搜索隔离：给菜单1 打字，看两张菜单各自的 query
                     let queries = crate::popup::debug_search(app, 0, "测");
                     eprintln!("[live] 4) 菜单1 搜索\"测\"后两边的 query = {queries:?}");

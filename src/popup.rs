@@ -277,6 +277,9 @@ pub fn apply_opacity(cx: &mut App) {
 
 /// 切换「保持显示」。开着菜单时切到「保持」会立刻重新盯一次焦点。
 pub fn set_pinned(pinned: bool, cx: &mut App) {
+    // 快捷栏的按钮是按窗口点的：先按光标把「当前菜单」对准，
+    // 否则点菜单2 的置顶按钮会去改菜单1（用户的实测就是菜单1 的置顶被取消了）
+    sync_active_to_cursor(cx);
     cx.update_global(|host: &mut MenuHost, _app: &mut App| {
         host.pinned = pinned;
     });
@@ -426,7 +429,21 @@ fn root_width(cx: &App, entries: &[crate::menu::MenuEntry]) -> f32 {
 }
 
 pub fn toggle(cx: &mut App) {
-    if cx.global::<MenuHost>().a().live.is_some() {
+    // 光标在哪张上就操作哪张
+    sync_active_to_cursor(cx);
+    let (is_open_now, pinned) = {
+        let host = cx.global::<MenuHost>();
+        (host.a().live.is_some(), host.a().pinned)
+    };
+    if is_open_now {
+        if pinned {
+            // 已经有一张置顶的菜单挂着：这一下**不是**要关它，而是要再叫一张出来
+            // （用户：先呼出菜单2 并置顶，再按当前配置的呼出键，结果菜单2 被关掉了）
+            if !crate::settings::foreground_blocked() {
+                open(cx);
+            }
+            return;
+        }
         close_all(cx);
         return;
     }
@@ -532,6 +549,23 @@ fn note_ctx_source(id: &str, cx: &mut App) {
     let profile = settings::read(|settings| settings.shown_profile());
     CTX_PROFILE.with(|slot| *slot.borrow_mut() = Some(profile));
     let _ = cx;
+}
+
+/// 调试：把光标挪到第 index 张菜单上（验证「悬停切当前菜单」）。
+pub fn debug_point_at_menu(cx: &App, index: usize) -> bool {
+    let host = cx.global::<MenuHost>();
+    let Some(menu) = host.menus.get(index) else {
+        return false;
+    };
+    let hwnd = menu
+        .slots
+        .iter()
+        .find(|slot| slot.on_screen)
+        .and_then(|slot| slot.hwnd);
+    match hwnd {
+        Some(hwnd) => win32::move_cursor_to_window(hwnd),
+        None => false,
+    }
 }
 
 /// 调试：给第 index 张菜单的搜索框写字，返回各菜单的 query（验证各搜各的）。
@@ -715,6 +749,72 @@ pub fn open_tray(cx: &mut App) {
         return;
     }
     open_with(cx, Source::Tray);
+}
+
+/// 把某张菜单设成「当前」。
+///
+/// 列视图在自己的鼠标事件里调它 —— 事件是从**具体那扇窗口**里冒出来的，
+/// 归属是确定的，比"轮询猜光标/前台"可靠得多。
+pub fn set_active_menu(index: usize, cx: &mut App) {
+    let host = cx.global::<MenuHost>();
+    if index < host.menus.len() && index != host.active {
+        cx.update_global(|host: &mut MenuHost, _app: &mut App| host.active = index);
+    }
+}
+
+/// 光标停在哪张菜单上，就把「当前菜单」切到哪张。
+///
+/// 两个作用：
+/// 1) 多张菜单并存时，把鼠标移到菜单2 上就该操作菜单2（不点也能展开子菜单）；
+/// 2) 快捷栏按钮（置顶 / 显示全部 …）是**按窗口**触发的，但设置它是改「当前菜单」的
+///    状态 —— 不先对齐，点菜单2 的置顶按钮会把菜单1 的置顶取消掉（用户报的就是这个）。
+pub fn sync_active_to_cursor(cx: &mut App) -> bool {
+    let mut target = None;
+    {
+        let Some(host) = cx.try_global::<MenuHost>() else {
+            return false;
+        };
+        for (index, menu) in host.menus.iter().enumerate() {
+            if menu.live.is_none() {
+                continue;
+            }
+            // 用**列内容矩形**判断：菜单窗口本身是整块屏幕大的（GPUI 的窗口
+            // 只用来装一列卡片），拿窗口矩形判断光标永远是"在里面"。
+            let Some((mx, my)) = win32::cursor_position_physical() else {
+                return false;
+            };
+            let scale = menu.live.as_ref().map(|live| live.scale).unwrap_or(1.0);
+            let hit = menu.slots.iter().filter(|slot| slot.on_screen).any(|slot| {
+                let x = slot.x * scale;
+                let y = slot.y * scale;
+                let w = slot.width * scale;
+                let h = slot.height * scale;
+                (mx as f32) >= x && (mx as f32) <= x + w && (my as f32) >= y && (my as f32) <= y + h
+            });
+            if std::env::var_os("GPUI_MENU_DEBUG_CURSOR").is_some() {
+                let rects: Vec<_> = menu
+                    .slots
+                    .iter()
+                    .filter(|slot| slot.on_screen)
+                    .map(|slot| (slot.x, slot.y, slot.width, slot.height))
+                    .collect();
+                eprintln!(
+                    "[cursor] 菜单#{index} 光标=({mx},{my}) scale={scale} 内容矩形={rects:?} 命中={hit}"
+                );
+            }
+            if hit {
+                target = Some(index);
+                break;
+            }
+        }
+    }
+    if let Some(index) = target {
+        if index != cx.global::<MenuHost>().active {
+            cx.update_global(|host: &mut MenuHost, _app: &mut App| host.active = index);
+        }
+        return true;
+    }
+    false
 }
 
 /// 点的是哪张菜单就把哪张设成「当前」。
@@ -1051,7 +1151,8 @@ fn open_with(cx: &mut App, source: Source) {
     // 4) 兜底：预热还没跑完就先补建
     let needed = layout::max_columns(&state.read(cx).menu);
     for level in cx.global::<MenuHost>().a().slots.len()..needed {
-        create_slot(cx, state.clone(), search.clone(), level, scale, None);
+        let menu_index = cx.global::<MenuHost>().active;
+        create_slot(cx, state.clone(), search.clone(), menu_index, level, scale, None);
     }
     timing!(t0, "窗口池就绪（需要 {needed} 列）");
 
@@ -2838,7 +2939,8 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
             let level = cx.global::<MenuHost>().a().slots.len();
             let before = level;
             let at = targets.get(level).copied();
-            create_slot(cx, state.clone(), search.clone(), level, scale, at);
+            let menu_index = cx.global::<MenuHost>().active;
+            create_slot(cx, state.clone(), search.clone(), menu_index, level, scale, at);
             if cx.global::<MenuHost>().a().slots.len() == before {
                 break; // 建失败，别死循环
             }
@@ -2994,7 +3096,8 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         let search = cx.global::<MenuHost>().a().search.clone();
         let mut slots = Vec::new();
         for (level, &(x, y, height, width)) in targets.iter().enumerate() {
-            if create_slot(cx, state.clone(), search.clone(), level, scale, Some((x, y, width, height))).is_some() {
+            let menu_index = cx.global::<MenuHost>().active;
+            if create_slot(cx, state.clone(), search.clone(), menu_index, level, scale, Some((x, y, width, height))).is_some() {
                 if let Some(slot) = cx.global_mut::<MenuHost>().a_mut().slots.pop() {
                     slots.push(slot);
                 }
@@ -3282,6 +3385,7 @@ fn create_slot(
     cx: &mut App,
     state: Entity<MenuState>,
     search: Entity<crate::text_input::TextInput>,
+    menu_index: usize,
     level: usize,
     scale: f32,
     at: Option<(f32, f32, f32, f32)>,
@@ -3321,7 +3425,7 @@ fn create_slot(
     let before = win32::zed_window_handles();
     let handle = cx
         .open_window(options, |_window, cx| {
-            cx.new(|cx| ColumnView::new(state, search, level, scale, cx))
+            cx.new(|cx| ColumnView::new(state, search, menu_index, level, scale, cx))
         })
         .ok()?;
     let hwnd = win32::zed_window_handles()
@@ -3816,7 +3920,15 @@ fn spawn_watchdog(cx: &mut App) {
             // 「当前菜单」就要跟着换成菜单1（键盘 / 搜索 / 右键都对着它）。
             // 以前这里只判断"是不是在外面"，点了菜单1 也不会切过去，
             // 表现就是菜单1 看着在、却点不动。
-            let _ = cx.update(|app| focus_menu_of_foreground(app));
+            let _ = cx.update(|app| {
+                // **光标优先**：鼠标停在哪张菜单上，那就是"当前菜单"。
+                // 只有光标不在任何菜单上（移到了别处/别的程序）才退回去看前台。
+                // 反过来会让两张菜单抢着改 active（前台停在置顶那张、光标在另一张），
+                // 表现就是"移过去也不切换"。
+                if !sync_active_to_cursor(app) {
+                    focus_menu_of_foreground(app);
+                }
+            });
             let Some((foreground, ours, grace, pinned)) = focus_snapshot(cx) else {
                 return;
             };
