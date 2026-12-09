@@ -2424,6 +2424,45 @@ pub fn show_all_now(cx: &mut App) {
     );
 }
 
+/// 只收**没有置顶**的菜单（置顶的那几张留着）。
+///
+/// 点菜单外面时用这个：置顶的菜单1 不该被菜单2 陪着一起关掉。
+pub fn close_unpinned(cx: &mut App) {
+    for _ in 0..16 {
+        let idx = cx
+            .global::<MenuHost>()
+            .menus
+            .iter()
+            .rposition(|menu| menu.live.is_some() && !menu.pinned);
+        let Some(idx) = idx else {
+            break;
+        };
+        cx.update_global(|host: &mut MenuHost, _app: &mut App| host.active = idx);
+        close_active_menu(cx);
+    }
+    // 还有开着的（置顶的）就继续保持"菜单开着"的旗子，
+    // 并把「当前」挪到还活着的那张上（否则 active 指着一个已经关掉的空实例）
+    let alive = cx
+        .global::<MenuHost>()
+        .menus
+        .iter()
+        .rposition(|menu| menu.live.is_some());
+    let still_open = alive.is_some();
+    if let Some(index) = alive {
+        cx.update_global(|host: &mut MenuHost, _app: &mut App| host.active = index);
+    }
+    set_open_flag(still_open);
+    if !still_open {
+        cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+            host.active = 0;
+            let instance = host.a_mut();
+            instance.profile.clear();
+            instance.items.clear();
+            instance.restore = None;
+        });
+    }
+}
+
 pub fn close_all(cx: &mut App) {
     // 一次收掉**所有**还开着的菜单（置顶的那几张也一起收）：
     // 从最后一张往前关，关一张就是「当前这张」
@@ -3689,6 +3728,26 @@ fn keep_focus_inside(cx: &mut App) {
     win32::set_foreground(top);
 }
 
+/// 还有开着的菜单吗（异步上下文里用）。
+fn still_any_open(cx: &mut gpui::AsyncApp) -> bool {
+    cx.update(|app| {
+        app.try_global::<MenuHost>()
+            .map(|host| host.menus.iter().any(|menu| menu.live.is_some()))
+            .unwrap_or(false)
+    })
+}
+
+/// 还有没置顶的菜单开着吗。
+fn any_unpinned_open(cx: &mut App) -> bool {
+    cx.try_global::<MenuHost>()
+        .map(|host| {
+            host.menus
+                .iter()
+                .any(|menu| menu.live.is_some() && !menu.pinned)
+        })
+        .unwrap_or(false)
+}
+
 /// 当前前台窗口 + 开着的菜单窗口列表 + 上一次窗口扰动的时间 + 是否「保持显示」
 /// （异步上下文里用）。
 fn focus_snapshot(
@@ -3764,13 +3823,18 @@ fn spawn_watchdog(cx: &mut App) {
             // 刚显示/藏过窗口：这几百毫秒里的失焦不算「用户点走了」
             let settled = grace.map_or(true, |at| at.elapsed() >= FOCUS_GRACE);
             // 右键小窗那边判定「用户点到外面了」时会置这个旗子
-            if CLOSE_REQUEST.swap(false, std::sync::atomic::Ordering::SeqCst) && !pinned {
-                let _ = cx.update(|app| close_all(app));
-                return;
+            if CLOSE_REQUEST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                // 只收没置顶的那几张（置顶的留着）
+                let _ = cx.update(|app| close_unpinned(app));
+                if !still_any_open(cx) {
+                    return;
+                }
+                continue;
             }
-            // 「保持显示」开着：焦点跑哪儿都不收菜单（调外观时就是要点别处）。
-            // 但循环必须继续 —— 否则取消置顶后这条监视已经没了，点外面不关。
-            if pinned {
+            // 置顶的菜单自己不用管"点外面"；但**别的**（没置顶的）菜单照样要收，
+            // 所以这里不再整个跳过，只是把「关谁」交给 `close_unpinned`。
+            let has_unpinned = cx.update(|app| any_unpinned_open(app));
+            if pinned && !has_unpinned {
                 clicks = crate::win32::click_tick();
                 misses = 0;
                 cx.background_executor()
@@ -3799,12 +3863,7 @@ fn spawn_watchdog(cx: &mut App) {
             let over_menu = if now_clicks != clicks {
                 let slots: Vec<isize> = cx
                     .update(|app| {
-                        app.global::<MenuHost>()
-                            .slots
-                            .iter()
-                            .filter(|slot| slot.on_screen)
-                            .filter_map(|slot| slot.hwnd)
-                            .collect::<Vec<isize>>()
+                        all_menu_windows(app)
                     });
                 slots.into_iter().any(crate::win32::cursor_over_hwnd)
             } else {
@@ -3827,8 +3886,13 @@ fn spawn_watchdog(cx: &mut App) {
                     // 冻结状态（右键小窗开着）下也照样收 —— 以前这里被 `settled`
                     // 和冻结挡着，表现成「点外面怎么点都不消失」
                     if settled || crate::popup::is_frozen() {
-                        let _ = cx.update(|app| close_all(app));
-                        return;
+                        let _ = cx.update(|app| close_unpinned(app));
+                        if !still_any_open(cx) {
+                            return;
+                        }
+                        clicks = crate::win32::click_tick();
+                        misses = 0;
+                        continue;
                     }
                 }
             }

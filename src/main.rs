@@ -545,9 +545,20 @@ fn main() {
                         crate::popup::debug_menu_stats(app),
                         crate::win32::foreground_window()
                     );
+                    // 模拟「点菜单外面」：只该关掉没置顶的菜单2
+                    crate::popup::request_close();
                     // 搜索隔离：给菜单1 打字，看两张菜单各自的 query
                     let queries = crate::popup::debug_search(app, 0, "测");
                     eprintln!("[live] 4) 菜单1 搜索\"测\"后两边的 query = {queries:?}");
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(600))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    eprintln!(
+                        "[live] 5) 点外面之后（应只剩置顶那张）：{}",
+                        crate::popup::debug_menu_stats(app)
+                    );
                 });
             })
             .detach();
