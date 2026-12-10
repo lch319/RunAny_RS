@@ -663,6 +663,12 @@ fn close_window_only(item_id: &str, cx: &mut App) {
     });
     crate::runlog::note(&format!("[float] close_window_only 匹配 {} 个窗口", targets.len()));
     for open in targets {
+        // 先立刻从屏幕上藏起来，再走 GPUI 的销毁：
+        // `remove_window` 是异步排队的，中间可能有一两帧残留
+        // （用户看到的就是「点了关闭，按钮还在」）
+        if open.hwnd != 0 {
+            crate::win32::hide_window(open.hwnd);
+        }
         let _ = open
             .handle
             .update(cx, |_view, window, _cx| window.remove_window());
