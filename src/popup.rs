@@ -2726,9 +2726,14 @@ pub(crate) fn close_active_menu(cx: &mut App) {
     // 按「配置专用键」弹出的菜单：收起来时把配置切回原来那份
     // （切回去只是预览态还原，不落盘）。
     let restore = cx.update_global(|host: &mut MenuHost, _app: &mut App| host.a_mut().restore.take());
-    if let Some(original) = restore {
-        let _ = crate::settings::switch_profile(cx, &original);
-        crate::settings::cancel_pending_profile(cx);
+    // 收菜单要把「临时切过去的配置」还原 —— 但**正在编辑别的配置的项**时不能还原：
+    // 编辑器读的是全局那棵树，一还原它就变成当前配置里的同 id 项了
+    // （用户报的「编辑窗口显示的不是这个菜单项」，日志里就是关菜单紧跟在打开编辑器之后）
+    if crate::settings::foreign_edit_target().is_none() {
+        if let Some(original) = restore {
+            let _ = crate::settings::switch_profile(cx, &original);
+            crate::settings::cancel_pending_profile(cx);
+        }
     }
 
     if CAN_MOVE_WINDOWS {

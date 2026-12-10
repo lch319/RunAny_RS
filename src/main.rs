@@ -531,6 +531,17 @@ fn main() {
                         settings::read(|s| s.effective_profile())
                     );
                 });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(900))
+                    .await;
+                let _ = cx.update(move |app: &mut gpui::App| {
+                    let _ = app;
+                    eprintln!(
+                        "[fe] 900ms 后（菜单已关）label={:?} 外来={:?}",
+                        settings::read(|s| s.find_path("custom-3").and_then(|p| s.node(&p).map(|n| n.label.clone()))),
+                        settings::foreign_edit_target()
+                    );
+                });
             })
             .detach();
         }
