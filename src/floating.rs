@@ -421,18 +421,39 @@ pub fn add(item_id: &str, cx: &mut App) {
     spawn(item_id.to_string(), label, badge, x, y, size, cx);
 }
 
+/// 悬浮按钮的 id 可能是「别的配置」里的项，编码成 `配置名::项id`。
+///
+/// 这样不用给每个按钮加字段、也不用改一圈"按 id 找按钮"的地方 ——
+/// 只是解析一下前缀就知道该去哪套配置里找项。
+fn split_profile(item_id: &str) -> (Option<String>, &str) {
+    if let Some((profile, rest)) = item_id.split_once("::") {
+        if !profile.trim().is_empty() && !rest.is_empty() {
+            return (Some(profile.to_string()), rest);
+        }
+    }
+    (None, item_id)
+}
+
+/// 打一个「别的配置里的项」的悬浮按钮 id。
+pub fn qualified_id(profile: &str, item_id: &str) -> String {
+    format!("{profile}::{item_id}")
+}
+
 fn lookup(item_id: &str) -> Option<(String, Option<String>)> {
-    settings::read(|settings| {
-        settings.find_path(item_id).and_then(|path| {
-            settings.node(&path).map(|node| {
-                let badge = node.badge.trim().to_string();
-                (
-                    node.label.clone(),
-                    if badge.is_empty() { None } else { Some(badge) },
-                )
-            })
-        })
-    })
+    let (profile, raw) = split_profile(item_id);
+    let node = match profile {
+        Some(profile) => crate::settings::foreign_item(&profile, raw),
+        None => settings::read(|settings| {
+            settings
+                .find_path(raw)
+                .and_then(|path| settings.node(&path).cloned())
+        }),
+    }?;
+    let badge = node.badge.trim().to_string();
+    Some((
+        node.label.clone(),
+        if badge.is_empty() { None } else { Some(badge) },
+    ))
 }
 
 fn spawn(
@@ -606,23 +627,42 @@ pub fn close(item_id: &str, cx: &mut App) {
 
 /// 这一项是「有子项的菜单」（不是可执行动作）吗。
 pub fn is_branch(item_id: &str) -> bool {
-    settings::read(|settings| {
-        settings
-            .find_path(item_id)
-            .and_then(|path| settings.node(&path).map(|node| !node.children.is_empty()))
-            .unwrap_or(false)
-    })
+    let (profile, raw) = split_profile(item_id);
+    match profile {
+        Some(profile) => crate::settings::foreign_item(&profile, raw)
+            .map(|node| !node.children.is_empty())
+            .unwrap_or(false),
+        None => settings::read(|settings| {
+            settings
+                .find_path(raw)
+                .and_then(|path| settings.node(&path).map(|node| !node.children.is_empty()))
+                .unwrap_or(false)
+        }),
+    }
 }
 
 /// 执行某一项（子菜单则展开那一支）。
 pub fn run(item_id: &str, cx: &mut App) {
-    if is_branch(item_id) {
-        crate::popup::open_submenu(cx, item_id);
+    // 别的配置里的项：这一支不能"展开"（它的树不在当前配置里），
+    // 直接按它自己的动作执行
+    let (profile, raw) = split_profile(item_id);
+    if let Some(profile) = profile {
+        let Some(node) = crate::settings::foreign_item(&profile, raw) else {
+            return;
+        };
+        if node.actions.is_empty() {
+            return;
+        }
+        crate::popup::run_actions_now(cx, node.actions);
         return;
     }
-    if let Some((label, _badge)) = lookup(item_id) {
+    if is_branch(raw) {
+        crate::popup::open_submenu(cx, raw);
+        return;
+    }
+    if let Some((label, _badge)) = lookup(raw) {
         crate::popup::run_entry(
-            SharedString::from(item_id.to_string()),
+            SharedString::from(raw.to_string()),
             SharedString::from(label),
             cx,
         );

@@ -497,6 +497,29 @@ fn main() {
             .detach();
         }
 
+        // 调试：`GPUI_MENU_TEST_FLOAT=久华|custom-3` —— 跨配置悬浮按钮
+        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_FLOAT") {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
+                let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
+                let qualified = crate::floating::qualified_id(&profile, &id);
+                let _ = cx.update(move |app: &mut gpui::App| {
+                    crate::floating::add(&qualified, app);
+                    let list = settings::read(|s| {
+                        s.floating
+                            .iter()
+                            .map(|b| (b.id.clone(), b.x, b.y))
+                            .collect::<Vec<_>>()
+                    });
+                    eprintln!("[float-test] 按钮 = {list:?} 开着={}", crate::floating::count());
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_TEST_FAV=1` —— 收藏是否按配置各存一份
         if std::env::var_os("GPUI_MENU_TEST_FAV").is_some() {
             cx.spawn(async move |cx| {

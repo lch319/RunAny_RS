@@ -1639,8 +1639,32 @@ pub fn run_ctx_command(command: &str, id: &str, cx: &mut App) {
 /// 每个命令都在那份文件上做（脱离的 `MenuSettings`），做完写回同一个文件；
 /// 当前配置的内存树和文件都不参与。
 fn foreign_context_action(profile: &str, command: &str, id: &str, cx: &mut App) {
+    // 「悬浮为桌面按钮」可以：按钮 id 编码成 `配置名::项id`，按钮自己知道去那套里找项
+    if command == "float" {
+        let qualified = crate::floating::qualified_id(profile, id);
+        crate::floating::add(&qualified, cx);
+        return;
+    }
+    // 「加到这一项后面」可以：直接在它那套配置的文件上插入
+    if command == "addselfull" {
+        add_selection_items_foreign(profile, id, true, cx);
+        return;
+    }
+    if command == "addselbare" {
+        add_selection_items_foreign(profile, id, false, cx);
+        return;
+    }
+    if command == "addsel" {
+        // 要问「完整路径 / 裸文件名」的那一问属于主菜单流程；跨配置时按设置里定好的来
+        let full = !matches!(
+            crate::settings::read(|settings| settings.add_selection_path),
+            crate::selection::AddSelectionPath::Bare
+        );
+        add_selection_items_foreign(profile, id, full, cx);
+        return;
+    }
     // 收藏表记的是 id，跨配置会撞号：不做
-    if matches!(command, "fav" | "float" | "addselfull" | "addselbare") {
+    if matches!(command, "fav") {
         crate::hint::show_tip(
             cx,
             crate::i18n::t("这个菜单来自别的配置：这条操作只能在它自己的配置里用"),
@@ -1744,6 +1768,11 @@ fn run_context_action(rest: &str, cx: &mut App) {
         "floatsizeup" => crate::floating::resize(id, 8.0, cx),
         "floatsizedown" => crate::floating::resize(id, -8.0, cx),
         "edit" => {
+            // 悬浮按钮的 id 可能是 `配置名::项id`（跨配置悬浮）：解析出来直接编辑那一套
+            if let Some((wanted, raw)) = id.split_once("::") {
+                crate::item_editor::open_for(Some(wanted.to_string()), raw, cx);
+                return;
+            }
             let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
             crate::runlog::note(&format!(
                 "[ctx] edit id={id:?} 来源={profile:?} 当前配置={:?} 菜单快照={:?}",
@@ -1935,10 +1964,9 @@ fn open_add_selection_question(cx: &mut App, id: &str) {
     open_with(cx, Source::AddSelection(id.to_string()));
 }
 
-fn add_selection_items(target: &str, full_path: bool, cx: &mut App) {
-    let Some(selection) = context_selection() else {
-        return;
-    };
+/// 「选中内容 → 若干菜单项（文案 + 程序值）」。
+fn selection_specs(full_path: bool) -> Option<Vec<(String, String)>> {
+    let selection = context_selection()?;
     let mut specs: Vec<(String, String)> = Vec::new();
     for path in &selection.files {
         let path = std::path::Path::new(path);
@@ -1959,7 +1987,7 @@ fn add_selection_items(target: &str, full_path: bool, cx: &mut App) {
         // 文字：整段当「运行程序」，名字取第一行头几十个字
         let text = selection.text.trim().to_string();
         if text.is_empty() {
-            return;
+            return None;
         }
         let label: String = text
             .lines()
@@ -1975,6 +2003,13 @@ fn add_selection_items(target: &str, full_path: bool, cx: &mut App) {
         };
         specs.push((label, text));
     }
+    Some(specs)
+}
+
+fn add_selection_items(target: &str, full_path: bool, cx: &mut App) {
+    let Some(specs) = selection_specs(full_path) else {
+        return;
+    };
     let target = target.to_string();
     let shown = target.clone();
     let ids = settings::update(cx, move |settings| {
@@ -1985,6 +2020,27 @@ fn add_selection_items(target: &str, full_path: bool, cx: &mut App) {
         settings.add_program_items(&container, Some(&path), &specs)
     });
     println!("[popup-menu] 把选中内容加到 {shown} 后面：{} 项", ids.len());
+}
+
+/// 把选中内容加到**别的配置**的某一项后面：在它自己的 `.runa` 上改完写回。
+fn add_selection_items_foreign(profile: &str, target: &str, full_path: bool, cx: &mut App) {
+    let Some(specs) = selection_specs(full_path) else {
+        return;
+    };
+    let target = target.to_string();
+    let added = crate::settings::with_foreign_profile(profile, |detached| {
+        let Some(path) = detached.find_path(&target) else {
+            return 0;
+        };
+        let container: Vec<usize> = path[..path.len().saturating_sub(1)].to_vec();
+        detached
+            .add_program_items(&container, Some(&path), &specs)
+            .len()
+    });
+    crate::runlog::note(&format!(
+        "[ctx] 外来 addsel {profile} / {target} 加了 {:?} 项",
+        added.unwrap_or(0)
+    ));
 }
 
 /// 调试用：不等点菜单，直接跑某一项的动作（`GPUI_MENU_DEBUG_RUN=<条目 id>`）。
