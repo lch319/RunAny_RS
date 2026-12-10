@@ -1406,6 +1406,47 @@ mod imp {
         }
     }
 
+    /// 让某个窗口「鼠标点它时**不改变**前台」（连底下那个窗口也不激活）。
+    ///
+    /// `WS_EX_NOACTIVATE` 只保证"自己不抢前台"，但点它时系统会把激活顺手
+    /// 交给它**下面**那个可激活窗口（用户看到的「右键悬浮按钮，底下窗口被激活」）。
+    /// 正统做法是处理 `WM_MOUSEACTIVATE` 并回 `MA_NOACTIVATE`：
+    /// 既不激活自己，也不影响别人。这里用子类化挂一个只拦这一条消息的 wndproc。
+    pub fn suppress_mouse_activate(hwnd: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CallWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC,
+        };
+        if hwnd == 0 {
+            return;
+        }
+        static ORIG: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+        unsafe extern "system" fn proc(
+            hwnd: *mut std::ffi::c_void,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize {
+            const WM_MOUSEACTIVATE: u32 = 0x0021;
+            const MA_NOACTIVATE: isize = 3;
+            if msg == WM_MOUSEACTIVATE {
+                return MA_NOACTIVATE;
+            }
+            let orig = ORIG.load(std::sync::atomic::Ordering::Relaxed);
+            if orig == 0 {
+                return 0;
+            }
+            let f: unsafe extern "system" fn(*mut std::ffi::c_void, u32, usize, isize) -> isize =
+                std::mem::transmute(orig);
+            CallWindowProcW(Some(f), hwnd, msg, wparam, lparam)
+        }
+        unsafe {
+            if ORIG.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                let old = SetWindowLongPtrW(hwnd as _, GWLP_WNDPROC, proc as isize);
+                ORIG.store(old, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
     /// 调试/测试用：给某个窗口发一次右键点击（模拟用户点它）。
     pub fn send_right_click(hwnd: isize) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -5489,7 +5530,7 @@ pub use imp::{
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, suppress_mouse_activate, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,

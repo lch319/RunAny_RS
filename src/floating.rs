@@ -289,14 +289,11 @@ impl Render for FloatingView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    // 右键这一刻把按钮临时改成**可激活**：
-                    // 它平时是 WS_EX_NOACTIVATE，右键时 Windows 会把激活交给它下面的
-                    // 窗口（用户报的「右键悬浮按钮，底下窗口被激活」）。
-                    // 菜单关掉后再恢复成不抢焦点（见 `end_right_click`）。
+                    // 不要再改窗口样式：改成"可激活"的瞬间就会把前台抢走
+                    // （用户：「右键都没松开就被激活了」）。改用 WM_MOUSEACTIVATE
+                    // 拦截 —— 点它时既不激活自己，也不把激活交给底下那个窗口。
                     if this.hwnd != 0 {
-                        crate::win32::set_no_activate(this.hwnd, false);
-                        RIGHT_CLICK_HWND.store(this.hwnd, std::sync::atomic::Ordering::Relaxed);
-                        crate::win32::set_foreground(this.hwnd);
+                        crate::win32::suppress_mouse_activate(this.hwnd);
                     }
                     let id = this.item_id.clone();
                     open_menu(&id, cx);
@@ -752,6 +749,8 @@ pub fn raise_all() {
             // 把前台抢到悬浮按钮上（按钮本该是「完全不抢焦点」的），
             // 前台一变成我们自己，下面抓选中内容就发错窗口。
             let _ = crate::win32::set_topmost(hwnd, "on");
+            // 建窗即拦截 WM_MOUSEACTIVATE：点按钮不激活自己、也不激活底下窗口
+            crate::win32::suppress_mouse_activate(hwnd);
         }
     }
 }
