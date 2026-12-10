@@ -980,7 +980,10 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
     // 只要主菜单还开着，右键菜单就**另开一扇小窗**，不管置不置顶。
     // 以前是「把主菜单内容换掉」：置顶时等于把主菜单顶掉，没置顶也会让用户
     // 丢掉刚刚的菜单。现在两扇窗各活各的。
-    if cx.global::<MenuHost>().a().live.is_some() {
+    // 设置页（with_add）必须**直接把拼好的这份**弹出来：
+    // 走 `open_with(Source::ItemContext)` 会让它按 id 自己再建一遍菜单，
+    // 我们加进去的那 5 条就被丢掉了（用户三版都看不到，就是这个原因）。
+    if with_add || cx.global::<MenuHost>().a().live.is_some() {
         crate::quick_menu::open(entries, cx);
         return;
     }

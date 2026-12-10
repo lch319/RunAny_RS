@@ -537,6 +537,17 @@ fn main() {
                 let _ = cx.update(move |app: &mut gpui::App| {
                     crate::popup::open_item_context_ex(app, &id, true);
                 });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(900))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    let _ = app;
+                    let path = std::env::var("RUNANY_TEST_SHOT")
+                        .unwrap_or_else(|_| "D:////v////shot_menu.png".to_string());
+                    let ok = crate::win32::capture_screen(&path);
+                    crate::runlog::note(&format!("[shot] 截图 {path} ok={ok}"));
+                    eprintln!("[shot] {path} ok={ok}");
+                });
             })
             .detach();
         }

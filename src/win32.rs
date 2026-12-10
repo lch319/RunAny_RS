@@ -1459,6 +1459,70 @@ mod imp {
         }
     }
 
+    /// 调试/测试用：把**整个虚拟屏幕**截一张 PNG（我自己核对界面用）。
+    pub fn capture_screen(path: &str) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::{
+            BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+            GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
+            SRCCOPY,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+        };
+        unsafe {
+            let (x, y) = (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+            );
+            let (w, h) = (
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            );
+            if w <= 0 || h <= 0 {
+                return false;
+            }
+            let screen = GetDC(std::ptr::null_mut());
+            let mem = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(mem, bmp as _);
+            BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = w;
+            info.bmiHeader.biHeight = -h; // 负数 = 自顶向下
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = 0; // BI_RGB
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            let got = GetDIBits(
+                mem,
+                bmp,
+                0,
+                h as u32,
+                buf.as_mut_ptr() as *mut _,
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(mem, old);
+            DeleteObject(bmp as _);
+            DeleteDC(mem);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            if got == 0 {
+                return false;
+            }
+            // GDI 给的是 BGRA
+            for px in buf.chunks_exact_mut(4) {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+            let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, buf) else {
+                return false;
+            };
+            img.save(path).is_ok()
+        }
+    }
+
     /// 调试/测试用：给某个窗口发一次右键点击（模拟用户点它）。
     pub fn send_right_click(hwnd: isize) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -5562,7 +5626,7 @@ pub use imp::{
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, suppress_mouse_activate, unlock_foreground, window_title, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, capture_screen, suppress_mouse_activate, unlock_foreground, window_title, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
