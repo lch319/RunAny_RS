@@ -1135,7 +1135,9 @@ fn open_with(cx: &mut App, source: Source) {
     let filter = matches!(source, Source::All { filter: true, .. });
     let state = cx.global::<MenuHost>().a().state.clone();
     let search = cx.global::<MenuHost>().a().search.clone();
+    let menu_profile = cx.global::<MenuHost>().a().profile.clone();
     let empty = state.update(cx, |state, cx| {
+        state.set_profile(&menu_profile);
         match scoped {
             Some(entries) => {
                 if entries.is_empty() {
@@ -1789,20 +1791,30 @@ fn run_context_action(rest: &str, cx: &mut App) {
         })
     };
     if let Some(profile) = source {
-        if command == "edit" {
+        // 这三条是「按钮自己」的事，要落到下面的本地 match（那里会用编码 id）
+        if matches!(command, "float" | "floatrun" | "floatclose") {
+            // 继续往下走
+        } else if command == "edit" {
             crate::runlog::note(&format!(
                 "[ctx] 外来 edit id={id:?} 来源={profile:?} 当前={:?}",
                 settings::read(|s| s.effective_profile())
             ));
             crate::item_editor::open_for(Some(profile), id, cx);
             return;
+        } else {
+            foreign_context_action(&profile, command, id, cx);
+            return;
         }
-        foreign_context_action(&profile, command, id, cx);
-        return;
     }
     match command {
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
-        "float" => crate::floating::add(id, cx),
+        "float" => {
+            let target = match &id_prefix {
+                Some(profile) => crate::floating::qualified_id(profile, id),
+                None => id.to_string(),
+            };
+            crate::floating::add(&target, cx);
+        }
         "floatrun" => {
             let target = match &id_prefix {
                 Some(profile) => crate::floating::qualified_id(profile, id),

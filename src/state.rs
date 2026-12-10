@@ -22,6 +22,9 @@ pub struct MenuState {
     pub scroll: Vec<f32>,
     /// 构建这棵树时的设置版本（设置一变就重建）
     pub revision: u64,
+    /// 这棵树属于**哪套菜单配置**（「只看收藏」筛的时候要按它区分，
+    /// 否则两套配置里同 id 的项会互相串）
+    pub profile: String,
 }
 
 impl MenuState {
@@ -34,9 +37,15 @@ impl MenuState {
             path: vec![0],
             scroll: vec![0.0],
             revision: settings::revision(),
+            profile: String::new(),
         };
         state.normalize();
         state
+    }
+
+    /// 记下这棵树属于哪套配置。
+    pub fn set_profile(&mut self, profile: &str) {
+        self.profile = profile.to_string();
     }
 
     /// 搜索框里的词。
@@ -77,7 +86,7 @@ impl MenuState {
         let needle = self.query.trim().to_lowercase();
         if self.favorites_only {
             let favorites = settings::read(|settings| settings.favorites.clone());
-            self.menu = filter_favorites(&self.base, &favorites);
+            self.menu = filter_favorites(&self.base, &favorites, &self.profile);
         } else if needle.is_empty() {
             self.menu = self.base.clone();
         } else {
@@ -528,32 +537,46 @@ pub fn sample_menu_ex(filter: bool, show_all: bool) -> Vec<MenuEntry> {
 /// 只留收藏的项：整支子菜单被收藏时连子孙一起留；某个子孙被收藏时留着这层壳。
 /// 调试：按当前收藏筛一遍整棵树，返回剩下多少条（第一层）。
 pub fn debug_favorites_only_rows() -> usize {
-    let favorites = settings::read(|settings| settings.favorites.clone());
-    filter_favorites(&sample_menu_ex(false, true), &favorites).len()
+    let (favorites, profile) = settings::read(|settings| {
+        (settings.favorites.clone(), settings.shown_profile())
+    });
+    filter_favorites(&sample_menu_ex(false, true), &favorites, &profile).len()
 }
 
-fn filter_favorites(entries: &[MenuEntry], favorites: &[String]) -> Vec<MenuEntry> {
-    // 收藏里存的是 `配置名::项id`（也可能带 `#fav`），菜单项 id 是裸的，
-    // 比之前先把前缀/后缀去掉 —— 否则「只看收藏」永远是空页
-    let bare = |fav: &str| -> String {
-        fav.rsplit("::")
-            .next()
-            .unwrap_or(fav)
-            .trim_end_matches("#fav")
-            .to_string()
-    };
+#[allow(clippy::needless_range_loop)]
+fn filter_favorites(entries: &[MenuEntry], favorites: &[String], profile: &str) -> Vec<MenuEntry> {
+    // 收藏里存的是 `配置名::项id`（也可能带 `#fav`），菜单项 id 是裸的，比之前先归一。
+    // **前缀必须和这棵树所属的配置对得上**：不然两套配置里同 id 的项会互相串
+    // （用户看到「点收藏显示的是另一个配置里的第一项」就是这个）。
+    let normalized: Vec<String> = favorites
+        .iter()
+        .filter_map(|fav| {
+            let (owner, rest) = match fav.split_once("::") {
+                Some((owner, rest)) => (Some(owner), rest),
+                None => (None, fav.as_str()),
+            };
+            match owner {
+                // 裸 id 是旧格式，没法判断属于哪套配置 —— **一律忽略**。
+                // 当成"当前配置"会串号（用户看到「点收藏显示的是另一项/第一项」就是这样），
+                // 宁可让那条旧收藏暂时不显示，重新收藏一次就变成带配置名的新格式了。
+                None => None,
+                Some(owner) if owner == profile => Some(rest.trim_end_matches("#fav").to_string()),
+                Some(_) => None,
+            }
+        })
+        .collect();
     entries
         .iter()
         .filter_map(|entry| {
             let item = entry.item()?;
             let id = item.id.to_string();
-            if favorites.iter().any(|fav| bare(fav) == id) {
+            if normalized.iter().any(|fav| *fav == id) {
                 return Some(entry.clone());
             }
             if item.children.is_empty() {
                 return None;
             }
-            let kept = filter_favorites(&item.children, favorites);
+            let kept = filter_favorites(&item.children, favorites, profile);
             if kept.is_empty() {
                 return None;
             }

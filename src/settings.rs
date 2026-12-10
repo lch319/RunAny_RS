@@ -5779,11 +5779,13 @@ pub fn split_qualified(id: &str) -> (Option<String>, String) {
 pub(crate) fn favorite_item_in(settings: &MenuSettings, fav: &str) -> Option<ItemSetting> {
     let (profile, raw) = split_qualified(fav);
     let raw = raw.trim_end_matches("#fav").to_string();
-    match profile {
-        Some(profile) if profile != settings.shown_profile() => foreign_item(&profile, &raw),
-        _ => settings
+    let profile = profile?; // 裸 id（旧格式）无法判断属于哪套：忽略
+    if profile == settings.shown_profile() {
+        settings
             .find_path(&raw)
-            .and_then(|path| settings.node(&path).cloned()),
+            .and_then(|path| settings.node(&path).cloned())
+    } else {
+        foreign_item(&profile, &raw)
     }
 }
 
