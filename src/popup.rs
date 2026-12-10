@@ -1790,8 +1790,10 @@ fn run_context_action(rest: &str, cx: &mut App) {
             !profile.trim().is_empty() && profile != &current
         })
     };
-    if let Some(profile) = source {
-        // 这三条是「按钮自己」的事，要落到下面的本地 match（那里会用编码 id）
+    // 这次操作属于哪套配置：id 里写的（悬浮按钮）优先，其次是菜单来源
+    let ctx_owner = id_prefix.clone().or_else(|| source.clone());
+    if let Some(profile) = ctx_owner.clone() {
+        // 这三条是「按钮自己」的事，要落到下面的本地 match（那里用编码 id 找按钮）
         if matches!(command, "float" | "floatrun" | "floatclose") {
             // 继续往下走
         } else if command == "edit" {
@@ -1809,21 +1811,21 @@ fn run_context_action(rest: &str, cx: &mut App) {
     match command {
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
         "float" => {
-            let target = match &id_prefix {
+            let target = match &ctx_owner {
                 Some(profile) => crate::floating::qualified_id(profile, id),
                 None => id.to_string(),
             };
             crate::floating::add(&target, cx);
         }
         "floatrun" => {
-            let target = match &id_prefix {
+            let target = match &ctx_owner {
                 Some(profile) => crate::floating::qualified_id(profile, id),
                 None => id.to_string(),
             };
             crate::floating::run(&target, cx);
         }
         "floatclose" => {
-            let target = match &id_prefix {
+            let target = match &ctx_owner {
                 Some(profile) => crate::floating::qualified_id(profile, id),
                 None => id.to_string(),
             };

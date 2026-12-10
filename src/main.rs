@@ -520,6 +520,37 @@ fn main() {
             .detach();
         }
 
+        // 调试：`GPUI_MENU_TEST_FLOAT_CTX=久华|custom-3` —— 走真实右键命令路径生成悬浮按钮
+        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_FLOAT_CTX") {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
+                let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
+                let _ = cx.update(move |app: &mut gpui::App| {
+                    // 模拟：别的配置的菜单开着，右键这一项 → 悬浮为桌面按钮
+                    let original = settings::read(|s| s.effective_profile());
+                    if settings::switch_profile(app, &profile).is_ok() {
+                        crate::popup::note_restore(app, original);
+                    }
+                    crate::popup::open(app);
+                    crate::popup::open_item_context(app, &id);
+                    crate::popup::finish(
+                        format!("__ctx:float:{id}").into(),
+                        "".into(),
+                        Vec::new(),
+                        app,
+                    );
+                    let list = settings::read(|s| {
+                        s.floating.iter().map(|b| b.id.clone()).collect::<Vec<_>>()
+                    });
+                    eprintln!("[float-ctx] 按钮 = {list:?}");
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_TEST_FAV=1` —— 收藏是否按配置各存一份
         if std::env::var_os("GPUI_MENU_TEST_FAV").is_some() {
             cx.spawn(async move |cx| {
