@@ -497,7 +497,7 @@ fn main() {
             .detach();
         }
 
-        // 调试：`GPUI_MENU_TEST_PINNED_POPUP=1` —— 置顶一张 → 再按弹出菜单键
+        // 调试：`GPUI_MENU_TEST_PINNED_POPUP=1` —— 置顶一张 + 用别的配置呼一张 → 再按弹出键
         if std::env::var_os("GPUI_MENU_TEST_PINNED_POPUP").is_some() {
             cx.spawn(async move |cx| {
                 cx.background_executor()
@@ -506,98 +506,32 @@ fn main() {
                 let _ = cx.update(|app: &mut gpui::App| {
                     crate::popup::open(app);
                     crate::popup::set_pinned(true, app);
-                    eprintln!("[pp] 置顶后：{}", crate::popup::debug_menu_stats(app));
-                });
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(700))
-                    .await;
-                let _ = cx.update(|app: &mut gpui::App| {
-                    crate::hotkey::debug_popup_hotkey(app);
-                    eprintln!("[pp] 按弹出菜单键后：{}", crate::popup::debug_menu_stats(app));
-                });
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(900))
-                    .await;
-                let _ = cx.update(|app: &mut gpui::App| {
-                    eprintln!("[pp] 稳定后：{}", crate::popup::debug_menu_stats(app));
-                });
-            })
-            .detach();
-        }
-
-        // 调试：`GPUI_MENU_TEST_LIVE=1` —— 逐步模拟「呼出1 → 置顶 → 呼出2 → 点菜单1」
-        if std::env::var_os("GPUI_MENU_TEST_LIVE").is_some() {
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(3))
-                    .await;
-                let _ = cx.update(|app: &mut gpui::App| {
-                    crate::popup::open(app);
-                    crate::popup::set_pinned(true, app);
-                    eprintln!("[live] 1) 呼出+置顶：{}", crate::popup::debug_menu_stats(app));
-                });
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(1))
-                    .await;
-                let _ = cx.update(|app: &mut gpui::App| {
-                    let profiles = crate::menu_files::list();
-                    if let Some(second) = profiles
-                        .iter()
-                        .find(|p| **p != settings::read(|s| s.shown_profile()))
-                    {
-                        let original = settings::read(|s| s.effective_profile());
-                        if settings::switch_profile(app, second).is_ok() {
-                            crate::popup::note_restore(app, original);
-                        }
-                        crate::popup::open(app);
-                    }
-                    eprintln!("[live] 2) 呼出菜单2：{}", crate::popup::debug_menu_stats(app));
-                });
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(1))
-                    .await;
-                let _ = cx.update(|app: &mut gpui::App| {
-                    // 模拟「用户用鼠标点了菜单1 的窗口」：把前台给菜单1
-                    let first = crate::popup::debug_first_menu_hwnd(app);
-                    eprintln!("[live] 菜单1 的窗口 = {first:?}");
-                    if let Some(hwnd) = first {
-                        crate::win32::set_foreground(hwnd);
-                    }
-                });
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(700))
-                    .await;
-                let _ = cx.update(|app: &mut gpui::App| {
-                    eprintln!(
-                        "[live] 3) 点完菜单1 之后：{} 前台={:#x}",
-                        crate::popup::debug_menu_stats(app),
-                        crate::win32::foreground_window()
-                    );
-                    // 点菜单2 的第一项：菜单1 必须留着
-                    let clicked = crate::popup::debug_click_first(app, 1);
-                    eprintln!(
-                        "[live] 8) 点菜单2 第一项 = {clicked} 之后：{}",
-                        crate::popup::debug_menu_stats(app)
-                    );
-                });
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(300))
-                    .await;
-                let _ = cx.update(|app: &mut gpui::App| {
-                    eprintln!(
-                        "[live] 7) 300ms 后（看门狗跑过）：{}",
-                        crate::popup::debug_menu_stats(app)
-                    );
-                    crate::popup::request_close();
+                    eprintln!("[pp] 当前配置菜单已置顶：{}", crate::popup::debug_menu_stats(app));
                 });
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(600))
                     .await;
                 let _ = cx.update(|app: &mut gpui::App| {
-                    eprintln!(
-                        "[live] 5) 点外面之后（应只剩置顶那张）：{}",
-                        crate::popup::debug_menu_stats(app)
-                    );
+                    // 用「别的配置」的键呼一张（模拟菜单2）：临时切过去
+                    let original = settings::read(|s| s.effective_profile());
+                    let other = crate::menu_files::list()
+                        .into_iter()
+                        .find(|p| *p != original);
+                    if let Some(other) = other {
+                        if settings::switch_profile(app, &other).is_ok() {
+                            crate::popup::note_restore(app, original.clone());
+                        }
+                    }
+                    // 模拟「按配置专用键」：换树后直接弹（不走 Target::Popup）
+                    crate::popup::open(app);
+                    eprintln!("[pp] 菜单2 呼出后：{}", crate::popup::debug_menu_stats(app));
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(900))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    crate::hotkey::debug_popup_hotkey(app);
+                    eprintln!("[pp] 再按弹出键后：{}", crate::popup::debug_menu_stats(app));
                 });
             })
             .detach();

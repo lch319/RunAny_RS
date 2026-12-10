@@ -1659,6 +1659,12 @@ pub fn debug_popup_hotkey(cx: &mut App) {
 fn dispatch(target: Target, cx: &mut App) {
     match target {
         Target::Popup => {
+            // 这颗键弹的应该是**当前配置**的菜单。
+            // 之前用「配置专用键」呼出过别的配置时，树只是临时换过去（pending），
+            // 不还原就会把那份当成"当前配置"再弹一张（用户：冒出来的还是菜单2）。
+            if crate::settings::read(|settings| settings.pending_profile.is_some()) {
+                crate::settings::cancel_pending_profile(cx);
+            }
             if crate::magic::shares_popup_hotkey() {
                 // 一键直达没单独配键：和弹菜单共用这一颗 —— 先问规则，
                 // 一条都不中再照常弹菜单（用户按的本来就是这个键）。
