@@ -1794,7 +1794,10 @@ fn run_context_action(rest: &str, cx: &mut App) {
     let ctx_owner = id_prefix.clone().or_else(|| source.clone());
     if let Some(profile) = ctx_owner.clone() {
         // 这三条是「按钮自己」的事，要落到下面的本地 match（那里用编码 id 找按钮）
-        if matches!(command, "float" | "floatrun" | "floatclose") {
+        if matches!(
+            command,
+            "float" | "floatrun" | "floatclose" | "floatsizeup" | "floatsizedown"
+        ) {
             // 继续往下走
         } else if command == "edit" {
             crate::runlog::note(&format!(

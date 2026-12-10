@@ -585,6 +585,7 @@ fn open_menu(item_id: &str, cx: &mut App) {
 
 /// 改尺寸：**重建**那扇窗（窗口尺寸是手工摆的，重建最省事）。
 pub fn resize(item_id: &str, delta: f32, cx: &mut App) {
+    crate::runlog::note(&format!("[float] resize {item_id} {delta:+}"));
     let (current, pos) = settings::read(|settings| {
         settings
             .floating
