@@ -520,6 +520,27 @@ fn main() {
             .detach();
         }
 
+        // 调试：`RUNANY_TEST_MENUCTX=<id>` —— 打开设置页 → 模拟右键那一项（截图用）
+        if let Ok(id) = std::env::var("RUNANY_TEST_MENUCTX") {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let id2 = id.clone();
+                let _ = cx.update(move |app: &mut gpui::App| {
+                    crate::settings_ui::open_page(app, Some("menu"));
+                    let _ = id2;
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                let _ = cx.update(move |app: &mut gpui::App| {
+                    crate::popup::open_item_context_ex(app, &id, true);
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_TEST_RCLICK=1` —— 模拟右键点悬浮按钮，看前台有没有被抢走
         if std::env::var_os("GPUI_MENU_TEST_RCLICK").is_some() {
             cx.spawn(async move |cx| {
