@@ -52,6 +52,22 @@ thread_local! {
 /// 关掉菜单时焦点就会落到**底下那个窗口**上（用户看到的「右键悬浮按钮，底下窗口被激活」）。
 static PASSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 「不抢焦点」打开的那扇窗的 HWND（0 = 没有）。
+/// 这张菜单**一律不许**调 `bring_to_front` —— 那个 API 内部是
+/// `SetForegroundWindow`，对 NOACTIVATE 窗口必然失败，系统会把激活顺手
+/// 交给它底下的窗口（用户看到的「右键悬浮按钮，底下窗口被激活」）。
+static PASSIVE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+fn raise_menu(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let _ = crate::win32::set_topmost(hwnd, "on");
+    if PASSIVE_HWND.load(std::sync::atomic::Ordering::Relaxed) != hwnd {
+        crate::win32::bring_to_front(hwnd);
+    }
+}
+
 pub fn open_passive(entries: Vec<MenuEntry>, cx: &mut App) {
     PASSIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     open(entries, cx);
@@ -197,8 +213,7 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
                 }
                 // 主菜单每次 sync 都会把自己 SetWindowPos 到 TOPMOST 最前，
                 // 会把右键小窗压下去。这里定期把它抬回来（很便宜）。
-                let _ = crate::win32::set_topmost(hwnd, "on");
-                crate::win32::bring_to_front(hwnd);
+                raise_menu(hwnd);
                 let now = crate::win32::click_tick();
                 if now != clicks {
                     if !crate::win32::cursor_over_hwnd(hwnd) {
@@ -225,6 +240,7 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
 /// 关掉（不碰 App：任何线程都能调）。
 pub fn close_raw() {
     crate::popup::set_frozen(false);
+    PASSIVE_HWND.store(0, std::sync::atomic::Ordering::Relaxed);
     let hwnd = hwnd_get();
     hwnd_set(0);
     WINDOW.with(|slot| slot.replace(None));
@@ -286,11 +302,13 @@ impl Render for QuickMenu {
                 let scale = window.scale_factor();
                 crate::win32::set_rounded_corners(hwnd, scale);
                 let passive = PASSIVE.swap(false, std::sync::atomic::Ordering::Relaxed);
+                if passive {
+                    PASSIVE_HWND.store(hwnd, std::sync::atomic::Ordering::Relaxed);
+                }
                 if passive || crate::settings::read(|settings| settings.menu_no_focus) {
                     crate::win32::set_no_activate(hwnd, true);
                 }
-                let _ = crate::win32::set_topmost(hwnd, "on");
-                crate::win32::bring_to_front(hwnd);
+                raise_menu(hwnd);
             }
         }
         let items = ENTRIES.with(|slot| slot.borrow().clone());
