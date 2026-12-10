@@ -289,10 +289,15 @@ impl Render for FloatingView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    // **不要**在这里 `SetForegroundWindow`：
-                    // 按钮是 WS_EX_NOACTIVATE，这个调用必然失败，
-                    // 系统会把激活顺手交给它底下那个可激活窗口 ——
-                    // 用户看到的「右键悬浮按钮，底下窗口被激活」就是这么来的。
+                    // 右键这一刻把按钮临时改成**可激活**：
+                    // 它平时是 WS_EX_NOACTIVATE，右键时 Windows 会把激活交给它下面的
+                    // 窗口（用户报的「右键悬浮按钮，底下窗口被激活」）。
+                    // 菜单关掉后再恢复成不抢焦点（见 `end_right_click`）。
+                    if this.hwnd != 0 {
+                        crate::win32::set_no_activate(this.hwnd, false);
+                        RIGHT_CLICK_HWND.store(this.hwnd, std::sync::atomic::Ordering::Relaxed);
+                        crate::win32::set_foreground(this.hwnd);
+                    }
                     let id = this.item_id.clone();
                     open_menu(&id, cx);
                 }),
@@ -748,6 +753,17 @@ pub fn raise_all() {
             // 前台一变成我们自己，下面抓选中内容就发错窗口。
             let _ = crate::win32::set_topmost(hwnd, "on");
         }
+    }
+}
+
+/// 右键菜单开着时，临时被改成「可激活」的那个按钮 HWND（菜单关掉要恢复成不抢焦点）。
+static RIGHT_CLICK_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 右键菜单关掉后调用：把按钮恢复成「不抢焦点」。
+pub fn end_right_click() {
+    let hwnd = RIGHT_CLICK_HWND.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if hwnd != 0 && crate::win32::window_alive(hwnd) {
+        crate::win32::set_no_activate(hwnd, true);
     }
 }
 

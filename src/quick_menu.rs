@@ -249,6 +249,8 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
 /// 关掉（不碰 App：任何线程都能调）。
 pub fn close_raw() {
     crate::popup::set_frozen(false);
+    // 如果这张菜单是「右键悬浮按钮」弹出来的：把按钮恢复成不抢焦点
+    crate::floating::end_right_click();
     let before = FORE_BEFORE.swap(0, std::sync::atomic::Ordering::Relaxed);
     if before != 0 {
         let after = crate::win32::foreground_window();
