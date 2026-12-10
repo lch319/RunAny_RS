@@ -279,7 +279,12 @@ impl Render for FloatingView {
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    let Some(command) = this.gesture_command(false) else {
+                    let command = this.gesture_command(false);
+                    crate::runlog::note(&format!(
+                        "[float] 中键命令={command:?} 按钮={}",
+                        this.item_id
+                    ));
+                    let Some(command) = command else {
                         return;
                     };
                     let id = this.item_id.clone();
@@ -666,6 +671,7 @@ fn close_window_only(item_id: &str, cx: &mut App) {
 
 /// 收掉（也从设置里删）。
 pub fn close(item_id: &str, cx: &mut App) {
+    crate::runlog::note(&format!("[float] close {item_id}"));
     let id = item_id.to_string();
     settings::update(cx, |settings| {
         settings.floating.retain(|button| button.id != id);

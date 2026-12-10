@@ -785,7 +785,7 @@ fn collect_hotkeys(
         if item.enabled && item.kind != ItemKind::Separator {
             let target = || match profile {
                 // 别的配置里的项：记下「哪套配置 + 哪个 id」，执行时读文件
-                Some(name) if !item.is_submenu() => Target::ForeignItem {
+                Some(name) => Target::ForeignItem {
                     profile: name.to_string(),
                     id: item.id.clone(),
                 },
@@ -1747,11 +1747,25 @@ fn dispatch(target: Target, cx: &mut App) {
                 crate::selection::clear();
             }
             let found = crate::menu_files::load(&profile).and_then(|file| {
-                find_item(&file.items, &id)
-                    .map(|item| (item.label.clone(), item.actions.clone()))
+                find_item(&file.items, &id).map(|item| {
+                    (
+                        item.label.clone(),
+                        item.actions.clone(),
+                        !item.children.is_empty(),
+                    )
+                })
             });
-            if let Some((label, actions)) = found {
-                crate::popup::finish(id.into(), label.into(), actions, cx);
+            match found {
+                // 别的配置里的**子菜单**：以前这里也当成普通项，于是
+                // `Target::Submenu` 拿 id 去当前树找 → 找不到 → 弹成当前配置的第一支
+                // （用户报的「别的配置的子菜单快捷键呼出的是当前配置的」）。
+                Some((_label, _actions, true)) => {
+                    crate::popup::open_foreign_submenu(cx, &profile, &id);
+                }
+                Some((label, actions, false)) => {
+                    crate::popup::finish(id.into(), label.into(), actions, cx);
+                }
+                None => {}
             }
         }
         // 子菜单：抓完内容只弹这一支（open_submenu 内部会抓）

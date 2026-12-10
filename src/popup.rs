@@ -687,6 +687,20 @@ pub fn open_submenu(cx: &mut App, id: &str) {
     open_with(cx, Source::Submenu(id.to_string()));
 }
 
+/// 弹**别的配置**里的某个子菜单：临时切到那套配置再展开，关闭时还原。
+///
+/// 不切配置直接用 `open_submenu(id)` 是不行的：id 在当前树里找不到，
+/// 结果会弹成当前配置的第一支（用户报的就是这个）。
+pub fn open_foreign_submenu(cx: &mut App, profile: &str, id: &str) {
+    let original = crate::settings::read(|settings| settings.effective_profile());
+    if profile.trim() != original.trim() {
+        if crate::settings::switch_profile(cx, profile).is_ok() {
+            note_restore(cx, original);
+        }
+    }
+    crate::popup::open_submenu(cx, id);
+}
+
 /// 调试用：菜单已经弹出来之后，按「名称路径」展开到某一层。
 ///
 /// `GPUI_MENU_DEBUG_OPEN=工具,截图` → 第一列选中「工具」、第二列选中「截图」，
