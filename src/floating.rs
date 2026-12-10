@@ -248,6 +248,14 @@ impl Render for FloatingView {
                         return;
                     }
                     let label = this.label.clone();
+                    // 跨配置的按钮 id 是 `配置名::项id`：`run_entry` 只在当前树里按 id 找，
+                    // 找不到就"什么也不做"（用户报的左键没反应）。
+                    // 这种交给 `run`，它知道去对应配置的文件里取动作。
+                    if id.contains("::") {
+                        crate::runlog::note(&format!("[float] 左键执行 {id}"));
+                        crate::floating::run(&id, cx);
+                        return;
+                    }
                     crate::popup::run_entry(SharedString::from(id), SharedString::from(label), cx);
                 }),
             )
@@ -281,6 +289,12 @@ impl Render for FloatingView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    // 先把前台拉到按钮自己身上再弹菜单：否则右键菜单会记下
+                    // "上层那个别人的窗口"是 previous_foreground，关菜单时把它捞到
+                    // 最前面 —— 用户看到的就是「右键悬浮按钮，底下的窗口被激活」
+                    if this.hwnd != 0 {
+                        crate::win32::set_foreground(this.hwnd);
+                    }
                     let id = this.item_id.clone();
                     open_menu(&id, cx);
                 }),
