@@ -778,6 +778,13 @@ pub fn debug_active_index(cx: &App) -> usize {
         .unwrap_or(0)
 }
 
+/// 有置顶的菜单开着吗（快捷键要据此决定「再叫一张」而不是「收起」）。
+pub fn has_pinned_open(cx: &App) -> bool {
+    cx.try_global::<MenuHost>()
+        .map(|host| host.has_pinned_open())
+        .unwrap_or(false)
+}
+
 /// 第 index 张菜单是不是置顶的（快捷栏的按钮要按**自己那张**显示，
 /// 不然两张并存时点菜单2 的置顶按钮，菜单1 的按钮也会跟着变色）。
 pub fn pinned_of(index: usize, cx: &App) -> bool {

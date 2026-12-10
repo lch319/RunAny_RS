@@ -1651,15 +1651,25 @@ pub fn conflicts() -> Vec<(String, Vec<String>)> {
 }
 
 /// 真的做事：主菜单 / 执行一个条目 / 只弹一支 / 一键直达。
+/// 调试用：模拟按一下「弹出菜单」这颗键。
+pub fn debug_popup_hotkey(cx: &mut App) {
+    dispatch(Target::Popup, cx);
+}
+
 fn dispatch(target: Target, cx: &mut App) {
     match target {
         Target::Popup => {
             if crate::magic::shares_popup_hotkey() {
                 // 一键直达没单独配键：和弹菜单共用这一颗 —— 先问规则，
                 // 一条都不中再照常弹菜单（用户按的本来就是这个键）。
-                // 菜单开着时仍然是「收起」，别让它去跑规则。
+                // 菜单开着时：有置顶那张就**再叫一张**（不关它）；
+                // 否则按老规矩收起，别让它去跑规则。
                 if crate::popup::is_open(cx) {
-                    crate::popup::close_unpinned(cx);
+                    if crate::popup::has_pinned_open(cx) {
+                        crate::popup::open(cx);
+                    } else {
+                        crate::popup::close_unpinned(cx);
+                    }
                 } else if !crate::settings::foreground_blocked() {
                     run_magic(cx, true);
                 }
@@ -1668,7 +1678,12 @@ fn dispatch(target: Target, cx: &mut App) {
                 // 会等焦点 / 等剪贴板，菜单要几百毫秒才出来（用户体感：按住不弹、
                 // 松手才蹦出来）。这时直接弹，不抓。
                 if crate::popup::is_open(cx) {
-                    crate::popup::close_unpinned(cx);
+                    if crate::popup::has_pinned_open(cx) {
+                        // 置顶那张留着，另起一张（同「弹出菜单」键）
+                        crate::popup::open_without_capture(cx);
+                    } else {
+                        crate::popup::close_unpinned(cx);
+                    }
                 } else {
                     crate::popup::open_without_capture(cx);
                 }

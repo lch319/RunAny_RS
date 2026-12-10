@@ -497,6 +497,34 @@ fn main() {
             .detach();
         }
 
+        // 调试：`GPUI_MENU_TEST_PINNED_POPUP=1` —— 置顶一张 → 再按弹出菜单键
+        if std::env::var_os("GPUI_MENU_TEST_PINNED_POPUP").is_some() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    crate::popup::open(app);
+                    crate::popup::set_pinned(true, app);
+                    eprintln!("[pp] 置顶后：{}", crate::popup::debug_menu_stats(app));
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(700))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    crate::hotkey::debug_popup_hotkey(app);
+                    eprintln!("[pp] 按弹出菜单键后：{}", crate::popup::debug_menu_stats(app));
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(900))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    eprintln!("[pp] 稳定后：{}", crate::popup::debug_menu_stats(app));
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_TEST_LIVE=1` —— 逐步模拟「呼出1 → 置顶 → 呼出2 → 点菜单1」
         if std::env::var_os("GPUI_MENU_TEST_LIVE").is_some() {
             cx.spawn(async move |cx| {
