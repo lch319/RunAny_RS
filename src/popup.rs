@@ -948,9 +948,10 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
                     .badge(badge),
             ));
         }
-        head.push(crate::menu::MenuEntry::Separator);
-        head.extend(entries);
-        entries = head;
+        // 放到**最后**：一是用户要的「添加在底部」，二是 5 条一起塞最前面
+        // 会把原有条目挤到屏幕外（右键菜单高度有限）
+        entries.push(crate::menu::MenuEntry::Separator);
+        entries.extend(head);
     }
     if entries.is_empty() {
         return;

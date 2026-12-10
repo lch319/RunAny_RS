@@ -771,6 +771,9 @@ static FORE_BEFORE_RCLICK: std::sync::atomic::AtomicIsize = std::sync::atomic::A
 pub fn restore_foreground_after_rclick() {
     let before = FORE_BEFORE_RCLICK.swap(0, std::sync::atomic::Ordering::Relaxed);
     if before != 0 && crate::win32::window_alive(before) {
+        // `SetForegroundWindow` 在"我们不是前台进程"时会被系统拒绝；
+        // 先模拟一次 Alt 抬起，解开前台锁，再设通常就能成功
+        crate::win32::unlock_foreground();
         crate::win32::set_foreground(before);
     }
 }

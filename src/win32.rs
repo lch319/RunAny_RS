@@ -1406,6 +1406,18 @@ mod imp {
         }
     }
 
+    /// 解前台锁：模拟一次 Alt 键（按下+抬起）。`SetForegroundWindow` 被拒绝时，
+    /// 先来这一下通常就能成功。
+    pub fn unlock_foreground() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            keybd_event, KEYEVENTF_KEYUP, VK_MENU,
+        };
+        unsafe {
+            keybd_event(VK_MENU as u8, 0, 0, 0);
+            keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+        }
+    }
+
     /// 让某个窗口「鼠标点它时**不改变**前台」（连底下那个窗口也不激活）。
     ///
     /// `WS_EX_NOACTIVATE` 只保证"自己不抢前台"，但点它时系统会把激活顺手
@@ -5550,7 +5562,7 @@ pub use imp::{
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, suppress_mouse_activate, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, suppress_mouse_activate, unlock_foreground, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
