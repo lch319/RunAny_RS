@@ -901,10 +901,11 @@ pub fn open_item_context(cx: &mut App, id: &str) {
     stash_selection_for_context();
     // 用**这张菜单自己的**树快照建右键菜单（多张菜单并存时不会串）
     let items = cx.global::<MenuHost>().a().items.clone();
+    let menu_profile = cx.global::<MenuHost>().a().profile.clone();
     let entries = if items.is_empty() {
         crate::settings::item_context_menu(id)
     } else {
-        crate::settings::item_context_menu_in(&items, id)
+        crate::settings::item_context_menu_in(Some(&menu_profile), &items, id)
     };
     if entries.is_empty() {
         return;
@@ -1663,8 +1664,13 @@ fn foreign_context_action(profile: &str, command: &str, id: &str, cx: &mut App) 
         add_selection_items_foreign(profile, id, full, cx);
         return;
     }
-    // 收藏表记的是 id，跨配置会撞号：不做
-    if matches!(command, "fav") {
+    if command == "fav" {
+        // 收藏是**全局一份**（存 `配置名::项id`），跨配置也能收藏，删配置也不会丢
+        let qualified = format!("{profile}::{id}");
+        crate::settings::toggle_favorite_qualified(cx, &qualified);
+        return;
+    }
+    if false {
         crate::hint::show_tip(
             cx,
             crate::i18n::t("这个菜单来自别的配置：这条操作只能在它自己的配置里用"),

@@ -548,6 +548,30 @@ fn main() {
                             settings::read(|s| s.favorites.clone())
                         );
                     }
+                    // 收藏子菜单里：别的配置的项也应该在
+                    let in_fav = settings::read(|s| {
+                        s.items
+                            .iter()
+                            .find(|i| i.id == settings::FAV_ID)
+                            .map(|i| i.children.iter().map(|c| c.label.clone()).collect::<Vec<_>>())
+                            .unwrap_or_default()
+                    });
+                    let other_item = crate::settings::foreign_item(&other, "custom-1");
+                    if let Some(node) = other_item {
+                        let qualified = format!("{other}::{}", node.id);
+                        crate::settings::toggle_favorite_qualified(app, &qualified);
+                    }
+                    let favs = settings::read(|s| s.favorites.clone());
+                    let in_fav = settings::read(|s| {
+                        s.items
+                            .iter()
+                            .find(|i| i.id == settings::FAV_ID)
+                            .map(|i| i.children.iter().map(|c| c.label.clone()).collect::<Vec<_>>())
+                            .unwrap_or_default()
+                    });
+                    let _ = in_fav;
+                    eprintln!("[fav] 收藏两项后 favorites = {favs:?}");
+                    eprintln!("[fav] 收藏子菜单 = {in_fav:?}");
                     if settings::switch_profile(app, &current).is_ok() {
                         eprintln!(
                             "[fav] 切回 {current} 后收藏 = {:?}（应恢复）",
