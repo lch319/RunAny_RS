@@ -184,6 +184,13 @@ impl Render for FloatingView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                // 指针在按钮上的这段时间里，记住"最后一个别人的前台窗口"。
+                // 右键按下那一刻前台可能**已经被系统换掉了**（按钮是 NOACTIVATE，
+                // 系统会把激活交给它下面的窗口），只有移动时记的这份才是准的。
+                let fg = crate::win32::foreground_window();
+                if fg != 0 && fg != this.hwnd {
+                    crate::floating::remember_foreign_foreground(fg);
+                }
                 let Some(start) = this.pressed_at else {
                     return;
                 };
@@ -293,10 +300,11 @@ impl Render for FloatingView {
                     // 按钮是 NOACTIVATE，点它时系统会把激活交给下面的窗口，
                     // 我们拦不住那条（WM_MOUSEACTIVATE 在 GPUI 的 proc 里被吃掉），
                     // 那就等菜单出来时把前台恢复成原来的那个人。
-                    FORE_BEFORE_RCLICK.store(
-                        crate::win32::foreground_window(),
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    // 优先用"指针在按钮上时记的那个前台"（按下这一刻可能已经被系统换了）
+                    let now = crate::win32::foreground_window();
+                    let remembered = LAST_FOREIGN.load(std::sync::atomic::Ordering::Relaxed);
+                    let restore_to = if now != 0 && now != this.hwnd { now } else { remembered };
+                    FORE_BEFORE_RCLICK.store(restore_to, std::sync::atomic::Ordering::Relaxed);
                     if this.hwnd != 0 {
                         crate::win32::suppress_mouse_activate(this.hwnd);
                     }
@@ -766,6 +774,13 @@ static RIGHT_CLICK_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::Ato
 /// 右键之前的前台窗口：菜单出来后把它还回去 —— 这样"点悬浮按钮"不会把前台
 /// 从用户原来的窗口挪到底下那个窗口上（用户报的「右键瞬间底下窗口被激活」）。
 static FORE_BEFORE_RCLICK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 指针停在按钮上时看到的「最后一个别人的前台」：右键恢复前台就用它。
+static LAST_FOREIGN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn remember_foreign_foreground(hwnd: isize) {
+    LAST_FOREIGN.store(hwnd, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// 右键菜单出来后把前台还回原处（由 quick_menu 第一帧调用）。
 pub fn restore_foreground_after_rclick() {

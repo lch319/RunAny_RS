@@ -949,10 +949,21 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
                     .badge(badge),
             ));
         }
-        // 放到**最后**：一是用户要的「添加在底部」，二是 5 条一起塞最前面
-        // 会把原有条目挤到屏幕外（右键菜单高度有限）
-        entries.push(crate::menu::MenuEntry::Separator);
-        entries.extend(head);
+        // 放在「删除这一项」**之前**：
+        // - 满足「在底部」；
+        // - 又不会因为菜单贴着屏幕下沿被裁掉（第一次放末尾就是这么丢的，
+        //   用户截图里一条都看不到）
+        let at = entries
+            .iter()
+            .rposition(|entry| match entry {
+                crate::menu::MenuEntry::Item(item) => item.id.starts_with("__ctx:delete:"),
+                _ => false,
+            })
+            .unwrap_or(entries.len());
+        head.push(crate::menu::MenuEntry::Separator);
+        for (offset, entry) in head.into_iter().enumerate() {
+            entries.insert(at + offset, entry);
+        }
     }
     if entries.is_empty() {
         return;
