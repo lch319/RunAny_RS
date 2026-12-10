@@ -115,6 +115,11 @@ pub fn open(id: &str, cx: &mut App) {
 /// 打开编辑器。`profile` 有值且不是当前配置时，走「外来编辑」：
 /// **不切当前配置**，改动直接写回那套的 `.runa`。
 pub fn open_for(profile: Option<String>, id: &str, cx: &mut App) {
+    crate::runlog::note(&format!(
+        "[editor] open_for id={id:?} 请求配置={profile:?} 当前={:?} 已有外来编辑={:?}",
+        crate::settings::read(|s| s.effective_profile()),
+        crate::settings::foreign_edit_target()
+    ));
     // 上一次可能停在「切到实时生成，等你确认」的半路上（窗口被关掉了）：
     // 下次打开不应该还悬着，一切从头来
     AUTOFILL_ARM.with(|slot| slot.set(None));
@@ -135,8 +140,15 @@ pub fn open_for(profile: Option<String>, id: &str, cx: &mut App) {
             return;
         }
         if !crate::settings::begin_foreign_edit(cx, name) {
+            crate::runlog::note(&format!("[editor] begin_foreign_edit({name}) 失败"));
             return;
         }
+        crate::runlog::note(&format!(
+            "[editor] 已切到 {name} 的树；这一项 label={:?}",
+            crate::settings::read(|s| {
+                s.find_path(id).and_then(|p| s.node(&p).map(|n| n.label.clone()))
+            })
+        ));
     }
 
     // 已经开着的窗口：同一项、同一配置就直接切过去，不重复开
@@ -2660,7 +2672,16 @@ impl Render for ItemEditor {
                 chrome::drag_area("editor-titlebar", &chrome)
                     .flex_1()
                     .min_w_0()
-                    .child(chrome::title_row(true, crate::i18n::t("编辑菜单项"))),
+                    .child(chrome::title_row(
+                        true,
+                        match &self.profile {
+                            // 自绘标题栏：编辑别的配置的项时把配置名写进来（一眼可见）
+                            Some(name) if !name.trim().is_empty() => {
+                                format!("{} · {}", crate::i18n::t("编辑菜单项"), name)
+                            }
+                            _ => crate::i18n::t("编辑菜单项").to_string(),
+                        },
+                    )),
             )
             .child(
                 div()

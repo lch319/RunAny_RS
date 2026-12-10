@@ -497,6 +497,44 @@ fn main() {
             .detach();
         }
 
+        // 调试：`GPUI_MENU_TEST_FOREIGN_EDIT=默认|custom-1`
+        // 走真实链路：换到某配置呼出菜单 → 右键这一项 → 点「编辑这一项」
+        if let Ok(spec) = std::env::var("GPUI_MENU_TEST_FOREIGN_EDIT") {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let (profile, id) = spec.split_once('|').unwrap_or(("", ""));
+                let (profile, id) = (profile.trim().to_string(), id.trim().to_string());
+                let _ = cx.update(move |app: &mut gpui::App| {
+                    let original = settings::read(|s| s.effective_profile());
+                    if settings::switch_profile(app, &profile).is_ok() {
+                        crate::popup::note_restore(app, original);
+                    }
+                    crate::popup::open(app);
+                    eprintln!("[fe] 呼出 {profile}：{}", crate::popup::debug_menu_stats(app));
+                    // 真实的右键入口
+                    crate::popup::open_item_context(app, &id);
+                    // 模拟点「编辑这一项…」
+                    crate::popup::finish(
+                        format!("__ctx:edit:{id}").into(),
+                        "".into(),
+                        Vec::new(),
+                        app,
+                    );
+                    let label = settings::read(|s| {
+                        s.find_path(&id).and_then(|p| s.node(&p).map(|n| n.label.clone()))
+                    });
+                    eprintln!(
+                        "[fe] 编辑器看到 label={label:?} 外来={:?} 当前={:?}",
+                        settings::foreign_edit_target(),
+                        settings::read(|s| s.effective_profile())
+                    );
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_TEST_PINNED_POPUP=1` —— 置顶一张 + 用别的配置呼一张 → 再按弹出键
         if std::env::var_os("GPUI_MENU_TEST_PINNED_POPUP").is_some() {
             cx.spawn(async move |cx| {

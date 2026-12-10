@@ -1726,6 +1726,10 @@ fn run_context_action(rest: &str, cx: &mut App) {
     };
     if let Some(profile) = source {
         if command == "edit" {
+            crate::runlog::note(&format!(
+                "[ctx] 外来 edit id={id:?} 来源={profile:?} 当前={:?}",
+                settings::read(|s| s.effective_profile())
+            ));
             crate::item_editor::open_for(Some(profile), id, cx);
             return;
         }
@@ -1741,6 +1745,11 @@ fn run_context_action(rest: &str, cx: &mut App) {
         "floatsizedown" => crate::floating::resize(id, -8.0, cx),
         "edit" => {
             let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
+            crate::runlog::note(&format!(
+                "[ctx] edit id={id:?} 来源={profile:?} 当前配置={:?} 菜单快照={:?}",
+                settings::read(|s| s.effective_profile()),
+                cx.try_global::<MenuHost>().map(|h| h.a().profile.clone())
+            ));
             crate::item_editor::open_for(profile, id, cx);
         }
         // 「在这一项后面新建…」：插成它的兄弟（和列表上方那排按钮同一套规则）
