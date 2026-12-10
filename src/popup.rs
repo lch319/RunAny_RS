@@ -921,6 +921,7 @@ pub fn open_item_context(cx: &mut App, id: &str) {
 /// 只有**设置页的菜单项列表**需要它们（那儿是"编辑树的界面"）；
 /// 呼出菜单和搜索栏上的右键是"使用菜单"，加了反而误点。
 pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
+    crate::runlog::note(&format!("[ctx] open_item_context id={id} 带添加={with_add}"));
     focus_menu_of_foreground(cx);
     // 先留一份「这一刻的选中内容」：等会儿点「加到这一项后面」时
     // 全局那份可能已经没了

@@ -775,6 +775,10 @@ pub fn restore_foreground_after_rclick() {
         // 先模拟一次 Alt 抬起，解开前台锁，再设通常就能成功
         crate::win32::unlock_foreground();
         crate::win32::set_foreground(before);
+        crate::runlog::note(&format!(
+            "[float] 右键后恢复前台 before={before:#x} 现在={:#x}",
+            crate::win32::foreground_window()
+        ));
     }
 }
 
