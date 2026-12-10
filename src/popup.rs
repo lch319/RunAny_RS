@@ -778,6 +778,24 @@ pub fn debug_active_index(cx: &App) -> usize {
         .unwrap_or(0)
 }
 
+/// 某套配置的文件被改过之后，把**属于它**的已打开菜单收起来。
+///
+/// 菜单窗口显示的是呼出那一刻的树快照，文件改了不会自己更新 ——
+/// 以前要退出重启才看得到（用户报的「加到选中内容后面要重启才显」）。
+/// 收起来之后，下次按它的键就是重新读文件的最新内容。
+pub fn refresh_profile_menus(profile: &str, cx: &mut App) {
+    for _ in 0..8 {
+        let idx = cx.global::<MenuHost>().menus.iter().rposition(|menu| {
+            menu.live.is_some() && menu.profile.trim() == profile.trim()
+        });
+        let Some(idx) = idx else {
+            break;
+        };
+        cx.update_global(|host: &mut MenuHost, _app: &mut App| host.active = idx);
+        close_active_menu(cx);
+    }
+}
+
 /// 有置顶的菜单开着吗（快捷键要据此决定「再叫一张」而不是「收起」）。
 pub fn has_pinned_open(cx: &App) -> bool {
     cx.try_global::<MenuHost>()
@@ -1736,11 +1754,27 @@ fn run_context_action(rest: &str, cx: &mut App) {
         Some((command, id)) => (command, id),
         None => (rest, ""),
     };
+    // 悬浮按钮的 id 可能是 `配置名::项id`（跨配置）：先拆开，
+    // 否则后面每条命令都拿这个复合 id 去找项 → 全都"没有生效"
+    let (id_prefix, id) = match id.split_once("::") {
+        Some((profile, rest)) if !profile.trim().is_empty() && !rest.is_empty() => {
+            (Some(profile.to_string()), rest.trim_end_matches("#fav"))
+        }
+        _ => (None, id),
+    };
     // 右键来自**别的配置**：所有条目都要作用到那套配置里的那一项上。
     // 做法是拿一份**脱离的**设置对象在它的 `.runa` 上做操作再写回 ——
     // 内存里那棵树（当前配置）全程不碰，也就不会写错文件。
     let source = if id.is_empty() {
         None
+    } else if let Some(profile) = id_prefix.clone() {
+        // 悬浮按钮那种：来源就是 id 里写的那套配置
+        let current = settings::read(|settings| settings.effective_profile());
+        if profile != current {
+            Some(profile)
+        } else {
+            None
+        }
     } else {
         let from_menu = cx.global::<MenuHost>().a().profile.clone();
         let picked = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
@@ -1769,14 +1803,26 @@ fn run_context_action(rest: &str, cx: &mut App) {
     match command {
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
         "float" => crate::floating::add(id, cx),
-        "floatrun" => crate::floating::run(id, cx),
-        "floatclose" => crate::floating::close(id, cx),
+        "floatrun" => {
+            let target = match &id_prefix {
+                Some(profile) => crate::floating::qualified_id(profile, id),
+                None => id.to_string(),
+            };
+            crate::floating::run(&target, cx);
+        }
+        "floatclose" => {
+            let target = match &id_prefix {
+                Some(profile) => crate::floating::qualified_id(profile, id),
+                None => id.to_string(),
+            };
+            crate::floating::close(&target, cx);
+        }
         "floatsizeup" => crate::floating::resize(id, 8.0, cx),
         "floatsizedown" => crate::floating::resize(id, -8.0, cx),
         "edit" => {
-            // 悬浮按钮的 id 可能是 `配置名::项id`（跨配置悬浮）：解析出来直接编辑那一套
-            if let Some((wanted, raw)) = id.split_once("::") {
-                crate::item_editor::open_for(Some(wanted.to_string()), raw, cx);
+            // 悬浮按钮那种（`配置名::项id` 已在上面拆好）：直接编辑那一套
+            if let Some(wanted) = id_prefix.clone() {
+                crate::item_editor::open_for(Some(wanted), id, cx);
                 return;
             }
             let profile = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
@@ -2047,6 +2093,14 @@ fn add_selection_items_foreign(profile: &str, target: &str, full_path: bool, cx:
         "[ctx] 外来 addsel {profile} / {target} 加了 {:?} 项",
         added.unwrap_or(0)
     ));
+    if added.unwrap_or(0) > 0 {
+        // 那张菜单还开着的话内容已经旧了：收起来，下次呼出重新读文件
+        refresh_profile_menus(profile, cx);
+        crate::hint::show_tip(
+            cx,
+            crate::i18n::t("已加到那套菜单；再呼出一次就能看到（菜单已收起）"),
+        );
+    }
 }
 
 /// 调试用：不等点菜单，直接跑某一项的动作（`GPUI_MENU_DEBUG_RUN=<条目 id>`）。

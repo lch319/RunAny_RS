@@ -578,6 +578,10 @@ fn main() {
                     );
                     if settings::switch_profile(app, &current).is_ok() {
                         eprintln!(
+                            "[fav] 菜单「只看收藏」行数 = {}",
+                            crate::state::debug_favorites_only_rows()
+                        );
+                        eprintln!(
                             "[fav] 切回 {current} 后收藏 = {:?}（应恢复）",
                             settings::read(|s| s.favorites.clone())
                         );

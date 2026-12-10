@@ -647,10 +647,17 @@ pub fn run(item_id: &str, cx: &mut App) {
     // 直接按它自己的动作执行
     let (profile, raw) = split_profile(item_id);
     if let Some(profile) = profile {
+        crate::runlog::note(&format!("[float] 执行跨配置按钮 {profile} / {raw}"));
         let Some(node) = crate::settings::foreign_item(&profile, raw) else {
+            crate::runlog::note(&format!("[float] {profile} 里找不到 {raw}"));
+            crate::hint::show_tip(cx, crate::i18n::t("这套配置里已经找不到这一项了"));
             return;
         };
         if node.actions.is_empty() {
+            crate::hint::show_tip(
+                cx,
+                crate::i18n::t("这是子菜单项：跨配置的悬浮按钮只能执行「动作」项"),
+            );
             return;
         }
         crate::popup::run_actions_now(cx, node.actions);

@@ -526,13 +526,28 @@ pub fn sample_menu_ex(filter: bool, show_all: bool) -> Vec<MenuEntry> {
 }
 
 /// 只留收藏的项：整支子菜单被收藏时连子孙一起留；某个子孙被收藏时留着这层壳。
+/// 调试：按当前收藏筛一遍整棵树，返回剩下多少条（第一层）。
+pub fn debug_favorites_only_rows() -> usize {
+    let favorites = settings::read(|settings| settings.favorites.clone());
+    filter_favorites(&sample_menu_ex(false, true), &favorites).len()
+}
+
 fn filter_favorites(entries: &[MenuEntry], favorites: &[String]) -> Vec<MenuEntry> {
+    // 收藏里存的是 `配置名::项id`（也可能带 `#fav`），菜单项 id 是裸的，
+    // 比之前先把前缀/后缀去掉 —— 否则「只看收藏」永远是空页
+    let bare = |fav: &str| -> String {
+        fav.rsplit("::")
+            .next()
+            .unwrap_or(fav)
+            .trim_end_matches("#fav")
+            .to_string()
+    };
     entries
         .iter()
         .filter_map(|entry| {
             let item = entry.item()?;
             let id = item.id.to_string();
-            if favorites.iter().any(|fav| *fav == id) {
+            if favorites.iter().any(|fav| bare(fav) == id) {
                 return Some(entry.clone());
             }
             if item.children.is_empty() {
