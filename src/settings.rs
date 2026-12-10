@@ -1571,9 +1571,14 @@ pub struct MenuSettings {
     /// 极简搜索框（快捷键呼出的独立搜索窗口）
     #[serde(default)]
     pub quick_search: QuickSearchSettings,
-    /// 收藏的菜单项 id（菜单里会像「最近运行」一样浮到顶部）
+    /// 收藏的菜单项 id（菜单里会像「最近运行」一样浮到顶部）。
+    ///
+    /// 这是**当前这份配置**的收藏；每套配置各存一份（见 `favorites_by_profile`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorites: Vec<String>,
+    /// 每套配置各自的收藏列表（切换配置时把它换进 `favorites`）。
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub favorites_by_profile: std::collections::HashMap<String, Vec<String>>,
     /// 打开文件夹用的命令。留空 = 用资源管理器。
     ///
     /// 支持占位符 `{path}` / `{folder}` / `{dir}`（都一样，换成那个文件夹路径），
@@ -2125,10 +2130,12 @@ pub fn begin_foreign_edit(cx: &mut App, target: &str) -> bool {
         });
     });
     crate::popup::set_restore_profile(None);
+    let from_profile = read(|settings| settings.shown_profile());
     update(cx, |settings| {
         // pending 有值 = `save()` 不会写任何 `.runa`，这是防覆盖的关键
         settings.pending_profile = Some(target.to_string());
         settings.adopt_profile_items(file.items, file.next_id);
+        settings.rescope_favorites(&from_profile, target);
     });
     if std::env::var_os("GPUI_MENU_TEST_FOREIGN").is_some() {
         eprintln!("[foreign] begin {target} 树里有 {} 项", read(|s| s.items.len()));
@@ -2166,9 +2173,11 @@ pub fn end_foreign_edit(cx: &mut App, write: bool) {
     let Some(edit) = FOREIGN_EDIT.with(|slot| slot.borrow_mut().take()) else {
         return;
     };
+    let back_to = read(|settings| settings.effective_profile());
     update(cx, |settings| {
         settings.adopt_profile_items(edit.items, edit.next_id);
         settings.pending_profile = edit.pending_before.clone();
+        settings.rescope_favorites(&edit.target, &back_to);
     });
     crate::popup::set_restore_profile(edit.restore_before);
 }
@@ -2719,6 +2728,7 @@ impl MenuSettings {
             pin_stays_open: true,
             quick_search: QuickSearchSettings::default(),
             favorites: Vec::new(),
+            favorites_by_profile: std::collections::HashMap::new(),
             folder_opener: String::new(),
             plugin_autostart: Vec::new(),
             profile_hotkeys: std::collections::BTreeMap::new(),
@@ -3058,6 +3068,20 @@ impl MenuSettings {
             node.children = children;
             self.items.push(node);
         }
+    }
+
+    /// 换配置时把收藏也跟着换：先把旧那份存进去，再取出新那份。
+    ///
+    /// 收藏是「每套配置一份」的：菜单1 里收藏的东西不该出现在菜单2 的收藏子菜单里。
+    fn rescope_favorites(&mut self, from: &str, to: &str) {
+        let old = self.favorites.clone();
+        self.favorites_by_profile.insert(from.to_string(), old);
+        self.favorites = self
+            .favorites_by_profile
+            .get(to)
+            .cloned()
+            .unwrap_or_default();
+        self.sync_favorites();
     }
 
     /// 这一项收藏了吗（右键菜单要显示「收藏」还是「取消收藏」）。
@@ -5099,10 +5123,14 @@ pub fn switch_profile(cx: &mut App, name: &str) -> Result<(), String> {
     // 换配置本身不是「改菜单项」，别记成一步可撤销的改动
     without_undo(|| {
         update(cx, |settings| {
+            // 换之前是**哪一套**（要按 `shown_profile` 算：连着切两次时，
+            // 上一次的「待切换」还没提交，`effective_profile` 会一直指回原来那份）
+            let from = settings.shown_profile();
             // 托盘那一支不跟着走：换配置不该改掉右键图标里的菜单
             settings.adopt_profile_items(file.items, file.next_id);
             // 只是预览：`menu_profile` 一个字都不动，落盘等「应用 / 确定」
             let committed = settings.effective_profile();
+            settings.rescope_favorites(&from, &name);
             settings.pending_profile = if committed == name {
                 None
             } else {
@@ -5141,7 +5169,11 @@ pub fn cancel_pending_profile(cx: &mut App) -> bool {
         update(cx, |settings| {
             match file {
                 // 托盘不动，只换菜单那一部分
-                Some(file) => settings.adopt_profile_items(file.items, file.next_id),
+                Some(file) => {
+                    settings.adopt_profile_items(file.items, file.next_id);
+                    // 收藏跟着换回当前配置那一份
+                    settings.rescope_favorites(&_preview, &committed);
+                }
                 None => settings.reset_items(),
             }
             settings.pending_profile = None;
@@ -6191,6 +6223,12 @@ pub fn update<R>(cx: &mut App, f: impl FnOnce(&mut MenuSettings) -> R) -> R {
     let (result, snapshot, before) = store.update(cx, |store, cx| {
         let before = store.value.clone();
         let result = f(&mut store.value);
+        // 收藏是每套配置一份：这次改动落在哪套，就把这份归档到它的名下
+        let scope = store.value.shown_profile();
+        store
+            .value
+            .favorites_by_profile
+            .insert(scope, store.value.favorites.clone());
         cx.notify();
         (result, store.value.clone(), before)
     });

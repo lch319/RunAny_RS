@@ -497,6 +497,45 @@ fn main() {
             .detach();
         }
 
+        // 调试：`GPUI_MENU_TEST_FAV=1` —— 收藏是否按配置各存一份
+        if std::env::var_os("GPUI_MENU_TEST_FAV").is_some() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    let current = settings::read(|s| s.effective_profile());
+                    // 给当前配置收藏第一项
+                    let first = settings::read(|s| s.items.first().map(|i| i.id.clone()));
+                    if let Some(id) = first {
+                        settings::toggle_favorite(app, &id);
+                    }
+                    eprintln!(
+                        "[fav] {current} 收藏 = {:?}",
+                        settings::read(|s| s.favorites.clone())
+                    );
+                    // 切到另一套
+                    let other = crate::menu_files::list()
+                        .into_iter()
+                        .find(|p| *p != current)
+                        .unwrap_or_default();
+                    if settings::switch_profile(app, &other).is_ok() {
+                        eprintln!(
+                            "[fav] 切到 {other} 后收藏 = {:?}（应为空）",
+                            settings::read(|s| s.favorites.clone())
+                        );
+                    }
+                    if settings::switch_profile(app, &current).is_ok() {
+                        eprintln!(
+                            "[fav] 切回 {current} 后收藏 = {:?}（应恢复）",
+                            settings::read(|s| s.favorites.clone())
+                        );
+                    }
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_TEST_FOREIGN_EDIT=默认|custom-1`
         // 走真实链路：换到某配置呼出菜单 → 右键这一项 → 点「编辑这一项」
         if let Ok(spec) = std::env::var("GPUI_MENU_TEST_FOREIGN_EDIT") {
