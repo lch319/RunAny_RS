@@ -58,6 +58,9 @@ static PASSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// 交给它底下的窗口（用户看到的「右键悬浮按钮，底下窗口被激活」）。
 static PASSIVE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+/// 弹右键菜单之前的前台窗口（关的时候用来比对是不是被我们改了）
+static FORE_BEFORE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
 fn raise_menu(hwnd: isize) {
     if hwnd == 0 {
         return;
@@ -87,6 +90,12 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
     if items.is_empty() {
         return;
     }
+    // 记下弹之前的「前台是谁」，关的时候比对一下：
+    // 用户报的「右键悬浮按钮，底下窗口被激活」到底是哪一步改了前台，日志里能看到
+    FORE_BEFORE.store(
+        crate::win32::foreground_window(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     close(cx);
 
     let rows = items.len();
@@ -240,6 +249,15 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
 /// 关掉（不碰 App：任何线程都能调）。
 pub fn close_raw() {
     crate::popup::set_frozen(false);
+    let before = FORE_BEFORE.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if before != 0 {
+        let after = crate::win32::foreground_window();
+        if after != before && after != 0 {
+            crate::runlog::note(&format!(
+                "[quick] 右键菜单关掉后前台变了：{before:#x} -> {after:#x}"
+            ));
+        }
+    }
     PASSIVE_HWND.store(0, std::sync::atomic::Ordering::Relaxed);
     let hwnd = hwnd_get();
     hwnd_set(0);
