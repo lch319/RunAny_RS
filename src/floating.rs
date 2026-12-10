@@ -661,6 +661,7 @@ fn close_window_only(item_id: &str, cx: &mut App) {
         *slot = keep;
         take
     });
+    crate::runlog::note(&format!("[float] close_window_only 匹配 {} 个窗口", targets.len()));
     for open in targets {
         let _ = open
             .handle
@@ -673,10 +674,17 @@ fn close_window_only(item_id: &str, cx: &mut App) {
 pub fn close(item_id: &str, cx: &mut App) {
     crate::runlog::note(&format!("[float] close {item_id}"));
     let id = item_id.to_string();
-    settings::update(cx, |settings| {
+    let before = settings::read(|settings| settings.floating.len());
+    let left = settings::update(cx, |settings| {
         settings.floating.retain(|button| button.id != id);
+        settings.floating.len()
     });
+    let open_before = count();
     close_window_only(item_id, cx);
+    crate::runlog::note(&format!(
+        "[float] close 完成：记录 {before}->{left} 窗口 {open_before}->{}",
+        count()
+    ));
 }
 
 /// 这一项是「有子项的菜单」（不是可执行动作）吗。
