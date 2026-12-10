@@ -600,6 +600,12 @@ pub fn resize(item_id: &str, delta: f32, cx: &mut App) {
             button.size = next;
         }
     });
+    let found = settings::read(|settings| {
+        settings.floating.iter().any(|b| b.id == item_id)
+    });
+    crate::runlog::note(&format!(
+        "[float] resize {item_id} -> {next} 记录存在={found} 关旧窗"
+    ));
     close_window_only(item_id, cx);
     let id = item_id.to_string();
     cx.spawn(async move |cx| {
@@ -607,8 +613,12 @@ pub fn resize(item_id: &str, delta: f32, cx: &mut App) {
             .timer(std::time::Duration::from_millis(80))
             .await;
         let _ = cx.update(|app| {
-            if let Some((label, badge)) = lookup(&id) {
-                spawn(id.clone(), label, badge, pos.0, pos.1, next, app);
+            match lookup(&id) {
+                Some((label, badge)) => {
+                    crate::runlog::note(&format!("[float] resize 重建 {id} 尺寸={next}"));
+                    spawn(id.clone(), label, badge, pos.0, pos.1, next, app);
+                }
+                None => crate::runlog::note(&format!("[float] resize 重建失败：lookup({id}) 为空")),
             }
         });
     })
