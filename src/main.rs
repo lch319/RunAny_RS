@@ -520,6 +520,40 @@ fn main() {
             .detach();
         }
 
+        // 调试：`GPUI_MENU_TEST_RCLICK=1` —— 模拟右键点悬浮按钮，看前台有没有被抢走
+        if std::env::var_os("GPUI_MENU_TEST_RCLICK").is_some() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    crate::floating::add("久华::custom-3", app);
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1200))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    let hwnd = crate::floating::debug_first_hwnd();
+                    let before = crate::win32::foreground_window();
+                    eprintln!("[rc] 按钮={hwnd} 点之前前台={before:#x}");
+                    crate::win32::send_right_click(hwnd);
+                    let _ = app;
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(600))
+                    .await;
+                let _ = cx.update(|app: &mut gpui::App| {
+                    let hwnd = crate::floating::debug_first_hwnd();
+                    eprintln!(
+                        "[rc] 点之后前台={:#x} 菜单开着={} 按钮={hwnd}",
+                        crate::win32::foreground_window(),
+                        crate::quick_menu::is_open()
+                    );
+                });
+            })
+            .detach();
+        }
+
         // 调试：`GPUI_MENU_TEST_FLOAT_CTX=久华|custom-3` —— 走真实右键命令路径生成悬浮按钮
         if let Ok(spec) = std::env::var("GPUI_MENU_TEST_FLOAT_CTX") {
             cx.spawn(async move |cx| {

@@ -1406,6 +1406,27 @@ mod imp {
         }
     }
 
+    /// 调试/测试用：给某个窗口发一次右键点击（模拟用户点它）。
+    pub fn send_right_click(hwnd: isize) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            PostMessageW, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        };
+        if hwnd == 0 {
+            return false;
+        }
+        let Some((_, _, w, h)) = window_rect(hwnd) else {
+            return false;
+        };
+        let x = (w / 2).max(1);
+        let y = (h / 2).max(1);
+        let lparam = ((y << 16) | (x & 0xffff)) as isize;
+        unsafe {
+            PostMessageW(hwnd as _, WM_RBUTTONDOWN, 0, lparam);
+            PostMessageW(hwnd as _, WM_RBUTTONUP, 0, lparam);
+        }
+        true
+    }
+
     /// 光标现在在屏幕上的物理像素坐标。
     pub fn cursor_position() -> (i32, i32) {
         unsafe {
@@ -5467,7 +5488,8 @@ pub use imp::{
     watch_foreground, window_process_id,
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
-    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
+    send_right_click, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,

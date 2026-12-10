@@ -1831,8 +1831,20 @@ fn run_context_action(rest: &str, cx: &mut App) {
             };
             crate::floating::close(&target, cx);
         }
-        "floatsizeup" => crate::floating::resize(id, 8.0, cx),
-        "floatsizedown" => crate::floating::resize(id, -8.0, cx),
+        "floatsizeup" => {
+            let target = match &ctx_owner {
+                Some(profile) => crate::floating::qualified_id(profile, id),
+                None => id.to_string(),
+            };
+            crate::floating::resize(&target, 8.0, cx);
+        }
+        "floatsizedown" => {
+            let target = match &ctx_owner {
+                Some(profile) => crate::floating::qualified_id(profile, id),
+                None => id.to_string(),
+            };
+            crate::floating::resize(&target, -8.0, cx);
+        }
         "edit" => {
             // 悬浮按钮那种（`配置名::项id` 已在上面拆好）：直接编辑那一套
             if let Some(wanted) = id_prefix.clone() {

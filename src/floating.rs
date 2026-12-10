@@ -577,8 +577,10 @@ fn open_menu(item_id: &str, cx: &mut App) {
         MenuEntry::Item(MenuItem::new(format!("__ctx:floatsizedown:{item_id}"), crate::i18n::t("按钮小一点").to_string()).badge("−")),
         MenuEntry::Item(MenuItem::new(format!("__ctx:floatclose:{item_id}"), crate::i18n::t("关闭这个按钮").to_string()).badge("✕")),
     ];
-    // 不抢焦点地弹：否则关掉菜单时焦点会落到底下那个窗口上
-    crate::quick_menu::open_passive(entries, cx);
+    // 和主菜单一样正常弹（可激活）。之前试过「不抢焦点」弹法，
+    // 结果菜单窗口 NOACTIVATE → 系统把激活交给它底下的窗口，
+    // 反而更像「右键悬浮按钮，底下窗口被激活」。
+    crate::quick_menu::open(entries, cx);
 }
 
 /// 改尺寸：**重建**那扇窗（窗口尺寸是手工摆的，重建最省事）。
@@ -736,6 +738,11 @@ pub fn raise_all() {
             let _ = crate::win32::set_topmost(hwnd, "on");
         }
     }
+}
+
+/// 调试：第一个悬浮按钮的 HWND。
+pub fn debug_first_hwnd() -> isize {
+    OPEN.with(|slot| slot.borrow().first().map(|o| o.hwnd).unwrap_or(0))
 }
 
 /// 现在有几个悬浮按钮开着。
