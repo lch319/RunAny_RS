@@ -46,6 +46,17 @@ thread_local! {
 }
 
 /// 弹一个独立的快捷菜单（列表是平的）。已经在显示就先关掉旧的。
+/// 「不抢焦点」地打开一次（悬浮按钮的右键菜单用）。
+///
+/// 悬浮按钮本身是 WS_EX_NOACTIVATE，点它不会把焦点拿走；如果右键菜单抢了焦点，
+/// 关掉菜单时焦点就会落到**底下那个窗口**上（用户看到的「右键悬浮按钮，底下窗口被激活」）。
+static PASSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn open_passive(entries: Vec<MenuEntry>, cx: &mut App) {
+    PASSIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    open(entries, cx);
+}
+
 pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
     let items: Vec<MenuItem> = entries
         .into_iter()
@@ -274,7 +285,8 @@ impl Render for QuickMenu {
                 hwnd_set(hwnd);
                 let scale = window.scale_factor();
                 crate::win32::set_rounded_corners(hwnd, scale);
-                if crate::settings::read(|settings| settings.menu_no_focus) {
+                let passive = PASSIVE.swap(false, std::sync::atomic::Ordering::Relaxed);
+                if passive || crate::settings::read(|settings| settings.menu_no_focus) {
                     crate::win32::set_no_activate(hwnd, true);
                 }
                 let _ = crate::win32::set_topmost(hwnd, "on");

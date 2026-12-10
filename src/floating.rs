@@ -289,12 +289,10 @@ impl Render for FloatingView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    // 先把前台拉到按钮自己身上再弹菜单：否则右键菜单会记下
-                    // "上层那个别人的窗口"是 previous_foreground，关菜单时把它捞到
-                    // 最前面 —— 用户看到的就是「右键悬浮按钮，底下的窗口被激活」
-                    if this.hwnd != 0 {
-                        crate::win32::set_foreground(this.hwnd);
-                    }
+                    // **不要**在这里 `SetForegroundWindow`：
+                    // 按钮是 WS_EX_NOACTIVATE，这个调用必然失败，
+                    // 系统会把激活顺手交给它底下那个可激活窗口 ——
+                    // 用户看到的「右键悬浮按钮，底下窗口被激活」就是这么来的。
                     let id = this.item_id.clone();
                     open_menu(&id, cx);
                 }),
@@ -579,7 +577,8 @@ fn open_menu(item_id: &str, cx: &mut App) {
         MenuEntry::Item(MenuItem::new(format!("__ctx:floatsizedown:{item_id}"), crate::i18n::t("按钮小一点").to_string()).badge("−")),
         MenuEntry::Item(MenuItem::new(format!("__ctx:floatclose:{item_id}"), crate::i18n::t("关闭这个按钮").to_string()).badge("✕")),
     ];
-    crate::quick_menu::open(entries, cx);
+    // 不抢焦点地弹：否则关掉菜单时焦点会落到底下那个窗口上
+    crate::quick_menu::open_passive(entries, cx);
 }
 
 /// 改尺寸：**重建**那扇窗（窗口尺寸是手工摆的，重建最省事）。
