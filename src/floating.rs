@@ -385,8 +385,13 @@ pub fn add(item_id: &str, cx: &mut App) {
         return;
     }
     let Some((label, badge)) = lookup(item_id) else {
+        crate::runlog::note(&format!("[float] add 失败：找不到 {item_id}"));
         return;
     };
+    crate::runlog::note(&format!(
+        "[float] add id={item_id} label={label:?} 解析={:?}",
+        split_profile(item_id)
+    ));
     let (cursor, _screen, scale) = crate::cursor::anchor(cx);
     let (sw, sh) = screen_logical(cx);
     let size = settings::read(|settings| {
@@ -441,6 +446,8 @@ pub fn qualified_id(profile: &str, item_id: &str) -> String {
 
 fn lookup(item_id: &str) -> Option<(String, Option<String>)> {
     let (profile, raw) = split_profile(item_id);
+    // 收藏子菜单里的项 id 带 `#fav`，去掉才能对上原项
+    let raw = raw.trim_end_matches("#fav");
     let node = match profile {
         Some(profile) => crate::settings::foreign_item(&profile, raw),
         None => settings::read(|settings| {
@@ -647,7 +654,9 @@ pub fn run(item_id: &str, cx: &mut App) {
     // 直接按它自己的动作执行
     let (profile, raw) = split_profile(item_id);
     if let Some(profile) = profile {
-        crate::runlog::note(&format!("[float] 执行跨配置按钮 {profile} / {raw}"));
+        crate::runlog::note(&format!(
+            "[float] 执行跨配置按钮 {profile} / {raw}（按钮 id={item_id}）"
+        ));
         let Some(node) = crate::settings::foreign_item(&profile, raw) else {
             crate::runlog::note(&format!("[float] {profile} 里找不到 {raw}"));
             crate::hint::show_tip(cx, crate::i18n::t("这套配置里已经找不到这一项了"));
@@ -664,9 +673,11 @@ pub fn run(item_id: &str, cx: &mut App) {
         return;
     }
     if is_branch(raw) {
+        crate::runlog::note(&format!("[float] 本地展开子菜单 {raw}"));
         crate::popup::open_submenu(cx, raw);
         return;
     }
+    crate::runlog::note(&format!("[float] 本地执行 {raw}（按钮 id={item_id}）"));
     if let Some((label, _badge)) = lookup(raw) {
         crate::popup::run_entry(
             SharedString::from(raw.to_string()),
