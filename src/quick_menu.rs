@@ -100,6 +100,10 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
 
     let rows = items.len();
     let height = rows as f32 * ROW_H + PAD * 2.0;
+    crate::runlog::note(&format!(
+        "[quick] 打开 {rows} 行，高 {height:.0} 工作区={:?}",
+        crate::win32::monitor_work_area(0)
+    ));
     // 宽度按最长那条估：以前写死 220，长条目（「把选中的 1 个文件 / 文件夹加到这一项」）
     // 右边就被切掉了 —— 用户报的「右侧没显示完整」
     let widest = items

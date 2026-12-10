@@ -5562,7 +5562,7 @@ pub use imp::{
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, suppress_mouse_activate, unlock_foreground, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, suppress_mouse_activate, unlock_foreground, window_title, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,

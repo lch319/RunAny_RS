@@ -964,6 +964,15 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
         for (offset, entry) in head.into_iter().enumerate() {
             entries.insert(at + offset, entry);
         }
+        let labels: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| entry.item().map(|item| item.label.to_string()))
+            .collect();
+        crate::runlog::note(&format!(
+            "[ctx] 右键菜单最终 {} 条：{:?}",
+            entries.len(),
+            labels
+        ));
     }
     if entries.is_empty() {
         return;

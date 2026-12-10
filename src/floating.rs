@@ -791,8 +791,10 @@ pub fn restore_foreground_after_rclick() {
         crate::win32::unlock_foreground();
         crate::win32::set_foreground(before);
         crate::runlog::note(&format!(
-            "[float] 右键后恢复前台 before={before:#x} 现在={:#x}",
-            crate::win32::foreground_window()
+            "[float] 右键后恢复前台 before={before:#x}({}) 现在={:#x}({})",
+            crate::win32::window_title(before),
+            crate::win32::foreground_window(),
+            crate::win32::window_title(crate::win32::foreground_window())
         ));
     }
 }
