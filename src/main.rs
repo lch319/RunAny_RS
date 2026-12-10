@@ -572,6 +572,10 @@ fn main() {
                     let _ = in_fav;
                     eprintln!("[fav] 收藏两项后 favorites = {favs:?}");
                     eprintln!("[fav] 收藏子菜单 = {in_fav:?}");
+                    eprintln!(
+                        "[fav] 快速搜索「收藏」页行数 = {}",
+                        crate::quick_search::debug_favorite_rows()
+                    );
                     if settings::switch_profile(app, &current).is_ok() {
                         eprintln!(
                             "[fav] 切回 {current} 后收藏 = {:?}（应恢复）",

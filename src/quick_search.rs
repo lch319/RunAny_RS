@@ -603,6 +603,11 @@ enum Subset {
     Recent,
 }
 
+/// 调试：收藏页能列出几行。
+pub fn debug_favorite_rows() -> usize {
+    search_menu_subset("", 50, Subset::Favorites).len()
+}
+
 fn search_menu_subset(query: &str, limit: usize, subset: Subset) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let ids: Vec<String> = settings::read(|settings| match subset {
@@ -619,11 +624,26 @@ fn search_menu_subset(query: &str, limit: usize, subset: Subset) -> Vec<Row> {
             if rows.len() >= limit {
                 break;
             }
-            let Some(path) = settings.find_path(&id) else {
-                continue;
-            };
-            let Some(item) = settings.node(&path) else {
-                continue;
+            // 收藏里存的是 `配置名::项id`（也可能来自别的配置的文件），
+            // 不能只用 `find_path` —— 那样一进「收藏」页就是空的
+            let owned;
+            let item = match subset {
+                Subset::Favorites => {
+                    let Some(found) = crate::settings::favorite_item_in(settings, &id) else {
+                        continue;
+                    };
+                    owned = found;
+                    &owned
+                }
+                _ => {
+                    let Some(path) = settings.find_path(&id) else {
+                        continue;
+                    };
+                    let Some(found) = settings.node(&path) else {
+                        continue;
+                    };
+                    found
+                }
             };
             if !item.enabled {
                 continue;

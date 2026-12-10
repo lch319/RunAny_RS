@@ -5776,7 +5776,7 @@ pub fn split_qualified(id: &str) -> (Option<String>, String) {
 ///
 /// 注意：调用方常常已经在 `read`/`update` 的借用里，所以这里**不再自己 read**，
 /// 当前配置那一支直接查传进来的 `settings`（否则 RefCell 会重入 panic）。
-fn favorite_item_in(settings: &MenuSettings, fav: &str) -> Option<ItemSetting> {
+pub(crate) fn favorite_item_in(settings: &MenuSettings, fav: &str) -> Option<ItemSetting> {
     let (profile, raw) = split_qualified(fav);
     let raw = raw.trim_end_matches("#fav").to_string();
     match profile {
@@ -5833,6 +5833,11 @@ pub fn toggle_favorite_qualified(cx: &mut gpui::App, qualified: &str) -> bool {
         settings.sync_favorites();
         added
     })
+}
+
+/// 取某个收藏 id 对应的项（供快速搜索的「收藏」页用）。
+pub fn favorite_entry(fav: &str) -> Option<ItemSetting> {
+    read(|settings| favorite_item_in(settings, fav))
 }
 
 /// 收藏的项浮到菜单顶部（和「最近运行」一个道理：快捷入口，和原位那条并存）。
