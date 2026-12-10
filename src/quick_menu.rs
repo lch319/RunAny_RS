@@ -329,10 +329,9 @@ impl Render for QuickMenu {
                     crate::win32::set_no_activate(hwnd, true);
                 }
                 raise_menu(hwnd);
-                // 右键菜单是**可激活**窗口：明确拿一次前台。
-                // 不拿的话，右键点悬浮按钮（它是 NOACTIVATE）时系统会把激活
-                // 交给它底下的窗口 —— 用户看到的就是「底下窗口被激活」。
-                crate::win32::set_foreground(hwnd);
+                // 悬浮按钮弹出来的右键菜单：把前台还给"右键之前的那个人"，
+                // 别让焦点跑到按钮底下的窗口上
+                crate::floating::restore_foreground_after_rclick();
             }
         }
         let items = ENTRIES.with(|slot| slot.borrow().clone());

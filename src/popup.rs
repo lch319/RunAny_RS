@@ -913,6 +913,14 @@ fn focus_menu_of_foreground(cx: &mut App) {
 /// 菜单开着的时候**不关再开**，只把树换掉（顺便把原点挪到光标处），
 /// 否则会闪一下、还会把焦点还给别的程序。
 pub fn open_item_context(cx: &mut App, id: &str) {
+    open_item_context_ex(cx, id, false);
+}
+
+/// `with_add` = 要不要加「添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符」这五条。
+///
+/// 只有**设置页的菜单项列表**需要它们（那儿是"编辑树的界面"）；
+/// 呼出菜单和搜索栏上的右键是"使用菜单"，加了反而误点。
+pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
     focus_menu_of_foreground(cx);
     // 先留一份「这一刻的选中内容」：等会儿点「加到这一项后面」时
     // 全局那份可能已经没了
@@ -920,11 +928,30 @@ pub fn open_item_context(cx: &mut App, id: &str) {
     // 用**这张菜单自己的**树快照建右键菜单（多张菜单并存时不会串）
     let items = cx.global::<MenuHost>().a().items.clone();
     let menu_profile = cx.global::<MenuHost>().a().profile.clone();
-    let entries = if items.is_empty() {
+    let mut entries = if items.is_empty() {
         crate::settings::item_context_menu(id)
     } else {
         crate::settings::item_context_menu_in(Some(&menu_profile), &items, id)
     };
+    if with_add {
+        // 设置页专用：在这一项后面插新东西（插到同一层）
+        let mut head = Vec::new();
+        for (command, label, badge) in [
+            ("addsub", crate::i18n::t("添加子菜单"), "▸"),
+            ("additem", crate::i18n::t("添加菜单项"), "+"),
+            ("addsep", crate::i18n::t("添加分隔线"), "―"),
+            ("addlabel", crate::i18n::t("添加分隔标记"), "≡"),
+            ("addcol", crate::i18n::t("添加多列符"), "⫼"),
+        ] {
+            head.push(crate::menu::MenuEntry::Item(
+                crate::menu::MenuItem::new(format!("__ctx:{command}:{id}"), label.to_string())
+                    .badge(badge),
+            ));
+        }
+        head.push(crate::menu::MenuEntry::Separator);
+        head.extend(entries);
+        entries = head;
+    }
     if entries.is_empty() {
         return;
     }
@@ -1813,6 +1840,36 @@ fn run_context_action(rest: &str, cx: &mut App) {
     }
     match command {
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
+        // ---- 设置页的「添加…」：都在这一项**后面、同一层**插 ----
+        "additem" | "addsub" | "addsep" | "addlabel" | "addcol" => {
+            let command = command.to_string();
+            let id = id.to_string();
+            settings::update(cx, |settings| {
+                let Some(path) = settings.find_path(&id) else {
+                    return;
+                };
+                let container: Vec<usize> = path[..path.len().saturating_sub(1)].to_vec();
+                let after = Some(path.as_slice());
+                match command.as_str() {
+                    "addsub" => {
+                        settings.add_submenu_in(&container, after);
+                    }
+                    "additem" => {
+                        settings.add_item_in(&container, after);
+                    }
+                    "addsep" => {
+                        settings.add_separator_in(&container, after);
+                    }
+                    "addlabel" => {
+                        settings.add_label_in(&container, after);
+                    }
+                    _ => {
+                        settings.add_column_break_in(&container, after);
+                    }
+                }
+            });
+            return;
+        }
         "float" => {
             let target = match &ctx_owner {
                 Some(profile) => crate::floating::qualified_id(profile, id),

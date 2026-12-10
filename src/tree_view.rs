@@ -660,7 +660,8 @@ impl TreeView {
         if !self.selected.contains(id) {
             self.select_only(id);
         }
-        crate::popup::open_item_context(cx, id);
+        // 设置页的列表：多给一组「添加…」（呼出菜单那边不给）
+        crate::popup::open_item_context_ex(cx, id, true);
         cx.notify();
     }
 

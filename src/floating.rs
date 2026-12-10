@@ -289,9 +289,14 @@ impl Render for FloatingView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    // 不要再改窗口样式：改成"可激活"的瞬间就会把前台抢走
-                    // （用户：「右键都没松开就被激活了」）。改用 WM_MOUSEACTIVATE
-                    // 拦截 —— 点它时既不激活自己，也不把激活交给底下那个窗口。
+                    // 记下"右键之前的前台"，菜单出来后原样还回去：
+                    // 按钮是 NOACTIVATE，点它时系统会把激活交给下面的窗口，
+                    // 我们拦不住那条（WM_MOUSEACTIVATE 在 GPUI 的 proc 里被吃掉），
+                    // 那就等菜单出来时把前台恢复成原来的那个人。
+                    FORE_BEFORE_RCLICK.store(
+                        crate::win32::foreground_window(),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                     if this.hwnd != 0 {
                         crate::win32::suppress_mouse_activate(this.hwnd);
                     }
@@ -757,6 +762,18 @@ pub fn raise_all() {
 
 /// 右键菜单开着时，临时被改成「可激活」的那个按钮 HWND（菜单关掉要恢复成不抢焦点）。
 static RIGHT_CLICK_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 右键之前的前台窗口：菜单出来后把它还回去 —— 这样"点悬浮按钮"不会把前台
+/// 从用户原来的窗口挪到底下那个窗口上（用户报的「右键瞬间底下窗口被激活」）。
+static FORE_BEFORE_RCLICK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 右键菜单出来后把前台还回原处（由 quick_menu 第一帧调用）。
+pub fn restore_foreground_after_rclick() {
+    let before = FORE_BEFORE_RCLICK.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if before != 0 && crate::win32::window_alive(before) {
+        crate::win32::set_foreground(before);
+    }
+}
 
 /// 右键菜单关掉后调用：把按钮恢复成「不抢焦点」。
 pub fn end_right_click() {

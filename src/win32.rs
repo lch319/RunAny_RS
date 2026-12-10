@@ -2633,6 +2633,15 @@ mod imp {
                     .and_then(|slot| slot.as_ref().map(|gate| gate(key)))
                     .unwrap_or(false);
                 if taken {
+                    // **含 Win 的组合**：我们把反引号这类键吞掉了，系统就没看见
+                    // "Win 期间按过别的键"，于是松开 Win 时当成"单击 Win"
+                    // → 先弹开始菜单（用户反馈的 LWin+` 现象）。
+                    // 这里注入一个无人使用的 VK_NONAME，让系统知道这次不是单击 Win。
+                    let win_down = (GetAsyncKeyState(0x5B) as u16 & 0x8000) != 0
+                        || (GetAsyncKeyState(0x5C) as u16 & 0x8000) != 0;
+                    if win_down {
+                        mask_win_combo();
+                    }
                     return 1;
                 }
                 // 2) 热字符串
@@ -2646,6 +2655,17 @@ mod imp {
             }
         }
         CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+    }
+
+    /// 注入一个"无名键"（VK_NONAME）：告诉系统「Win 期间还按了别的键」，
+    /// 免得松开 Win 时被当成单击 Win 去开开始菜单。
+    unsafe fn mask_win_combo() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            keybd_event, KEYEVENTF_KEYUP,
+        };
+        const VK_NONAME: u8 = 0xFC;
+        keybd_event(VK_NONAME, 0, 0, INJECT_MAGIC);
+        keybd_event(VK_NONAME, 0, KEYEVENTF_KEYUP, INJECT_MAGIC);
     }
 
     /// 鼠标按下 / 滚轮：热字符串的缓冲区该清掉了（光标可能已经挪到别处）。
