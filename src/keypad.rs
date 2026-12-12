@@ -286,24 +286,24 @@ fn numpad_rows() -> Vec<Vec<Key>> {
             k("-", "NumSub"),
         ],
         vec![
-            num("7", "Num7", "Home", "Home"),
-            num("8", "Num8", "↑", "Up"),
-            num("9", "Num9", "PgUp", "PageUp"),
+            num("7", "Num7", "Home", "NumpadHome"),
+            num("8", "Num8", "↑", "NumpadUp"),
+            num("9", "Num9", "PgUp", "NumpadPgUp"),
             k("+", "NumAdd"),
         ],
         vec![
-            num("4", "Num4", "←", "Left"),
-            num("5", "Num5", "Clear", "Clear"),
-            num("6", "Num6", "→", "Right"),
+            num("4", "Num4", "←", "NumpadLeft"),
+            num("5", "Num5", "Clear", "NumpadClear"),
+            num("6", "Num6", "→", "NumpadRight"),
             k("Ent", "NumEnter"),
         ],
         vec![
-            num("1", "Num1", "End", "End"),
-            num("2", "Num2", "↓", "Down"),
-            num("3", "Num3", "PgDn", "PageDown"),
+            num("1", "Num1", "End", "NumpadEnd"),
+            num("2", "Num2", "↓", "NumpadDown"),
+            num("3", "Num3", "PgDn", "NumpadPgDn"),
             sp(1.0),
         ],
-        vec![num("0", "Num0", "Ins", "Insert"), num(".", "NumDot", "Del", "Delete"), sp(2.0)],
+        vec![num("0", "Num0", "Ins", "NumpadIns"), num(".", "NumDot", "Del", "NumpadDel"), sp(2.0)],
     ]
 }
 
@@ -442,7 +442,7 @@ fn main_token(part: &str) -> Option<String> {
             ("numpaddivide", "NumDiv"),
             ("numpaddecimal", "NumDot"),
             ("numdecimal", "NumDot"),
-            ("numpadclear", "Clear"),
+            ("numpadclear", "NumpadClear"),
             // 鼠标
             ("leftbutton", "LButton"),
             ("rightbutton", "RButton"),
@@ -1709,6 +1709,8 @@ mod tests {
             .find(|key| key.token == "Num7")
             .expect("小键盘上有 7");
         let (label, token) = key.alt.clone().expect("7 也有第二个名字");
-        assert_eq!((label.as_str(), token.as_str()), ("Home", "Home"));
+        // 标签随 NumLock 变（关着时显示 Home），写进去的是 **NumLock 关那一套**的名字
+        // （`NumpadHome`）：它和 `Num7` 是两个独立热键（用户要求，和 AHK 一致）。
+        assert_eq!((label.as_str(), token.as_str()), ("Home", "NumpadHome"));
     }
 }

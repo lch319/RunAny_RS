@@ -5604,6 +5604,17 @@ pub fn item_needs_selection(id: &str) -> bool {
     })
 }
 
+/// 一批「裸动作」要不要先抓选中内容（悬浮按钮 / 自动规则这类没有 ItemSetting 的场合）。
+pub fn actions_need_selection(actions: &[ActionStep]) -> bool {
+    let mentions = actions
+        .iter()
+        .any(|step| crate::placeholders::mentions_selection(&step.value));
+    let has_run = actions
+        .iter()
+        .any(|step| step.kind == ActionKind::Run);
+    mentions || (has_run && read(|settings| settings.append_selection))
+}
+
 /// 纯逻辑版（方便单测）：这一项跑之前要不要先抓一次选中内容。
 pub fn needs_selection(item: &ItemSetting, global_append: bool) -> bool {
     // 1) 动作里明确写了 `{selection}` / `%getZz%`：必须抓

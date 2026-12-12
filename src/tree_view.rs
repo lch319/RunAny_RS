@@ -2321,8 +2321,10 @@ impl TreeView {
                     .bg(theme::accent_soft())
                     .text_size(px(9.5))
                     .text_color(theme::accent())
+                    .max_w(px(190.))
+                    .min_w_0()
                     .child("◉")
-                    .child(row.context.clone()),
+                    .child(div().min_w_0().truncate().child(row.context.clone())),
             );
         }
         // 热字符串：敲这串字就能执行这一项（比快捷键更值得摆在列表上）
@@ -2456,6 +2458,11 @@ fn pill(text: String, color: gpui::Rgba) -> AnyElement {
         .bg(theme::badge_fill())
         .text_size(px(9.))
         .text_color(color)
+        // 限宽 + 省略号：后缀列表 / 备注这类东西可能几千个字符，
+        // 不限宽会把右侧「子菜单 · N 项」和按钮整行挤出可视区
+        .max_w(px(180.))
+        .min_w_0()
+        .truncate()
         .child(text)
         .into_any_element()
 }

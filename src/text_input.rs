@@ -213,6 +213,20 @@ impl TextInput {
     // ---- 给右键菜单 / 按键兜底用的公开入口 ----
 
     /// 有选中内容吗（右键菜单里「复制 / 剪切」要不要点亮看它）。
+    /// 当前选中的那段文字（没选中 = `None`）。
+    pub fn selected_text(&self) -> Option<String> {
+        if self.selected_range.is_empty() {
+            return None;
+        }
+        let start = self.selected_range.start.min(self.content.len());
+        let end = self.selected_range.end.min(self.content.len());
+        if start >= end {
+            return None;
+        }
+        let chars: Vec<char> = self.content.chars().collect();
+        (start < chars.len()).then(|| chars[start..end.min(chars.len())].iter().collect())
+    }
+
     pub fn has_selection(&self) -> bool {
         !self.selected_range.is_empty()
     }
@@ -955,6 +969,9 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_visible(window);
+        // 把当前选中文字交给 selection：在我们的窗口里按呼出键时，
+        // 菜单直接用它当「选中的内容」（往自绘输入框发 Ctrl+C 抓不到）
+        crate::selection::remember_local_text(&self.selected_text().unwrap_or_default());
         // 失焦监听只能在这里挂（要有 window）。挂一次就够，用标志位记着。
         if !self.blur_hooked {
             self.blur_hooked = true;

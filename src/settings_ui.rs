@@ -10709,7 +10709,9 @@ impl SettingsView {
                                 if let Some(dir) = settings::config_dir_display() {
                                     let dir = std::path::PathBuf::from(dir);
                                     let _ = std::fs::create_dir_all(dir.join("menus"));
-                                    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                                    // 和 AHK 插件页的「打开文件夹」同一个入口：
+                                    // 尊重设置里的第三方文件管理器，不写死 explorer
+                                    crate::win32::open_folder(&dir.display().to_string());
                                 }
                             }),
                         ))

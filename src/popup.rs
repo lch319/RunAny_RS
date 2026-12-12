@@ -77,6 +77,9 @@ struct Slot {
     /// 内容换了但窗口尺寸恰好没变时（比如「显示全部菜单」换出来的树刚好一样高），
     /// 光看尺寸不会重画 —— 屏幕上就会留着旧内容。
     revision: u64,
+    /// 当前是不是「临时退出置顶层」的状态（输入法候选窗期间）。
+    /// 只有它为真时，下一次 sync 才需要把置顶重新按上去。
+    topmost_off: bool,
 }
 
 pub(crate) struct Live {
@@ -808,6 +811,39 @@ pub fn refresh_profile_menus(profile: &str, cx: &mut App) {
         cx.update_global(|host: &mut MenuHost, _app: &mut App| host.active = idx);
         close_active_menu(cx);
     }
+}
+
+/// 键盘操作的代次：每处理一次方向键 / 加速键就 +1。
+///
+/// 列的 hover 定时器要拿它比对：**键盘刚动过、鼠标没动**时，那个 120ms 后
+/// 才到期的 hover 不该把高亮抢回去（用户看到的「鼠标不动，按方向键却来回跳」），
+/// 更不该把刚展开的子菜单又收起再展开（看到的「子菜单闪动」）。
+static KEY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 最近一次「展开子菜单」的时刻（毫秒）。
+///
+/// 展开之后的一小段时间里，指针所在那一行排队等着的 hover 不该立刻把新的
+/// 那一层收掉 —— 用户用方向键展开后「一会又自己消失」就是它。
+static LAST_EXPAND_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    use std::sync::OnceLock;
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// 刚刚（350ms 内）展开过子菜单吗。
+pub fn recently_expanded() -> bool {
+    let last = LAST_EXPAND_MS.load(std::sync::atomic::Ordering::Relaxed);
+    last != 0 && now_ms().saturating_sub(last) < 350
+}
+
+pub fn key_gen() -> u64 {
+    KEY_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn bump_key_gen() {
+    KEY_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// 有置顶的菜单开着吗（快捷键要据此决定「再叫一张」而不是「收起」）。
@@ -2232,6 +2268,24 @@ fn add_selection_items_foreign(profile: &str, target: &str, full_path: bool, cx:
 ///
 /// 用来验证「运行程序只填文件名」有没有真补成完整路径 —— 补成了才会真的启动。
 /// 直接跑一批动作（自动规则用：它的菜单项不在主菜单树里）。
+/// 跑一批动作，并且**像快捷键那样**先抓一次选中内容。
+///
+/// 悬浮按钮是常驻的，用户点它的时候选中内容早换过好几次了；
+/// 以前直接 `run_actions_now`（不抓、不接）→ `{selection}` 是空的 / 用的是很久以前的。
+pub fn run_actions_with_selection(cx: &mut App, actions: Vec<ActionStep>) {
+    if actions.is_empty() {
+        return;
+    }
+    // 动作里有「运行程序」或 `{selection}` 才值得去抓（抓取要注入 Ctrl+C）
+    let needs = crate::settings::actions_need_selection(&actions);
+    if needs {
+        let _ = crate::selection::capture_quick();
+    } else {
+        crate::selection::clear();
+    }
+    run_actions(actions, needs, None, false, cx);
+}
+
 pub fn run_actions_now(cx: &mut App, actions: Vec<ActionStep>) {
     if actions.is_empty() {
         return;
@@ -2591,7 +2645,9 @@ pub fn run_builtin_action(action: BuiltinAction, cx: &mut App) {
                     .parent()
                     .map(|p| p.to_path_buf())
             }) {
-                let _ = spawn_shell(&["/C", "start", "", &path.display().to_string()]);
+                // 和 AHK 插件页的「打开文件夹」走同一个入口：
+                // 配了第三方文件管理器就用它，没配才用系统默认
+                crate::win32::open_folder(&path.display().to_string());
             }
         }
         // 「关于」是设置窗口里的一页：没开就开、开着就翻过去
@@ -3340,7 +3396,11 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         // 层级：按列顺序各抬一次。屏幕不够宽时几列会被夹到同一个 x，
         // 不抬的话后显示的那一列可能压在前一列下面（看着就是「子菜单没出来」）。
         // 抬到置顶层，顺带保证菜单压在用户当前那个程序上面。
+        // **只在需要的时候抬**（新列建出来 / 尺寸变化）。以前每一轮 sync 都按顺序
+        // 把每一列 raise 一遍，父子列的相对层级每轮重排一次 —— 子菜单压住父列
+        // 的那一块就一直在闪。
         let t_raise = std::time::Instant::now();
+        if churn || resized_any {
         for slot in slots.iter().filter(|slot| slot.on_screen) {
             if let Some(hwnd) = slot.hwnd {
                 let t_one = std::time::Instant::now();
@@ -3352,6 +3412,7 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
                     println!("[timing]     raise 一列 {}ms", t_one.elapsed().as_millis());
                 }
             }
+        }
         }
         if timing_enabled() {
             println!("[timing]     raise 共 {}ms", t_raise.elapsed().as_millis());
@@ -3472,12 +3533,19 @@ fn place(
     }
     // 「搜索框正在输入」：菜单退出置顶层（但有前台窗口的身份，仍压着别的程序），
     // 输入法候选窗在置顶层，就能盖在菜单上了。
+    // **只有第一次显示（或刚从 IME 状态回来）才动置顶属性**。
+    //
+    // 以前每一轮 sync 对每一列都调 `set_topmost(on)`：`HWND_TOPMOST` 会把窗口
+    // 移到置顶层最前面，于是「子菜单盖住父列」的相对顺序每帧翻一次 ——
+    // 用户看到的就是「子菜单底下压着菜单的那一块一直在闪」。
     if let Some(hwnd) = slot.hwnd {
         if search_ime_active() {
             let _ = win32::set_topmost(hwnd, "off");
+            slot.topmost_off = true;
             win32::bring_to_front(hwnd);
-        } else {
+        } else if !slot.on_screen || slot.topmost_off {
             let _ = win32::set_topmost(hwnd, "on");
+            slot.topmost_off = false;
         }
     }
     // 列宽（多列时是一整张卡片的总宽）、列高都可能被设置改，两者都要跟着 resize。
@@ -3492,7 +3560,9 @@ fn place(
         Some((client_w, client_h)) => {
             let client_w = client_w as f32 / scale;
             let client_h = client_h as f32 / scale;
-            (client_w - width).abs() > 0.5 || (client_h - height).abs() > 1.0
+            // 容差放宽到 2px：多列菜单里各列高度是按行数算出来的浮点数，
+            // 差 1px 就 resize 会让窗口每帧重排一次（用户看到的「子菜单闪动」）
+            (client_w - width).abs() > 1.5 || (client_h - height).abs() > 2.0
         }
         // 还读不到（窗口没建好）：退回自己记的值，聊胜于无
         None => (slot.height - height).abs() > 0.5 || (slot.width - width).abs() > 0.5,
@@ -3516,6 +3586,11 @@ fn place(
     }
     let moved = (slot.x - x).abs() > 0.5 || (slot.y - y).abs() > 0.5;
     let was_hidden = !slot.on_screen;
+    if was_hidden || resized || stale || moved {
+        crate::runlog::note(&format!(
+            "[place] level? hidden={was_hidden} resized={resized} stale={stale} moved={moved} rev={revision}"
+        ));
+    }
     if let Some(hwnd) = slot.hwnd {
         // 1) 从隐藏里出来这一路，**先把几何同步落到位、再显示**：
         //
@@ -3813,6 +3888,7 @@ fn create_slot(
             // 建的时候就摆好了（at 有值）→ 它已经在屏幕上，不用再走一遍「显示」
             on_screen: at.is_some(),
             revision: 0,
+            topmost_off: false,
         });
     });
     Some(())
@@ -3856,8 +3932,23 @@ fn apply_key(state: &mut MenuState, key: &str, card_height: f32) -> KeyOutcome {
     match key {
         "down" | "arrowdown" => moved(state.move_selection(1, card_height)),
         "up" | "arrowup" => moved(state.move_selection(-1, card_height)),
-        "right" | "arrowright" => moved(state.expand()),
-        "left" | "arrowleft" => moved(state.collapse()),
+        // →：先展开子菜单；已经展开了就跨到下一视觉列（多列菜单）
+        "right" | "arrowright" => {
+            if state.expand() {
+                LAST_EXPAND_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+                KeyOutcome::Changed
+            } else {
+                moved(state.move_column(1))
+            }
+        }
+        // ←：先跨回上一视觉列；已经在最左列才退一层
+        "left" | "arrowleft" => {
+            if state.move_column(-1) {
+                KeyOutcome::Changed
+            } else {
+                moved(state.collapse())
+            }
+        }
         "enter" | "return" => KeyOutcome::Activate,
         "escape" | "esc" => {
             if state.collapse() {
@@ -3867,11 +3958,12 @@ fn apply_key(state: &mut MenuState, key: &str, card_height: f32) -> KeyOutcome {
             }
         }
         other => {
-            // 加速键：选中之后交给 activate() 决定展开还是执行
-            if state.select_by_accel(other) {
-                KeyOutcome::Activate
-            } else {
-                KeyOutcome::Idle
+            // 加速键：唯一命中才直接展开 / 执行；
+            // 同一颗键命中多项时只循环高亮，等回车（用户要求）
+            match state.select_by_accel(other) {
+                crate::state::AccelOutcome::Activate => KeyOutcome::Activate,
+                crate::state::AccelOutcome::SelectOnly => KeyOutcome::Changed,
+                crate::state::AccelOutcome::None => KeyOutcome::Idle,
             }
         }
     }
@@ -3879,6 +3971,10 @@ fn apply_key(state: &mut MenuState, key: &str, card_height: f32) -> KeyOutcome {
 
 fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
     let keystroke = &event.keystroke;
+    // 菜单里**按了任意键**：先把悬停提示收掉，等鼠标再动才恢复
+    // （用户的要求：菜单存在期间按键 → 关提示；鼠标移动 → 恢复）。
+    // 放在最前面，Ctrl/Alt 那些被放行的键也算「按过键」。
+    crate::tooltip::suppress_on_key(cx);
     // Ctrl / Alt 组合留给全局热键和系统，别在菜单里吃掉
     if keystroke.modifiers.control || keystroke.modifiers.alt {
         return;
@@ -4002,6 +4098,14 @@ fn handle_key(key: &str, cx: &mut App) {
         }
         outcome
     });
+    // 键盘动过：列里那些「到点抢高亮 / 展开子菜单」的 hover 定时器要作废
+    // （鼠标没动的时候，键盘优先 —— 用户报的「互相抢焦点」）
+    if matches!(
+        outcome,
+        KeyOutcome::Changed | KeyOutcome::Activate | KeyOutcome::Close
+    ) {
+        bump_key_gen();
+    }
 
     match outcome {
         KeyOutcome::Close => close_active_menu(cx),
@@ -4685,7 +4789,7 @@ mod tests {
     }
 
     #[test]
-    fn arrows_skip_separators_and_stop_at_the_edges() {
+    fn arrows_skip_separators_and_wrap_at_the_edges() {
         let mut state = state();
         // 新建文件 → 最近打开
         assert_eq!(apply_key(&mut state, "down", CARD), KeyOutcome::Changed);
@@ -4693,11 +4797,12 @@ mod tests {
         // 最近打开 →（跳过分隔线）退出
         assert_eq!(apply_key(&mut state, "down", CARD), KeyOutcome::Changed);
         assert_eq!(state.path[0], 3);
-        // 到底是停住，不是循环
-        assert_eq!(apply_key(&mut state, "down", CARD), KeyOutcome::Idle);
-        assert_eq!(state.path[0], 3);
+        // ★ 用户要求：末项再按 ↓ 回到第一项（首尾绕回，不是停住）
+        assert_eq!(apply_key(&mut state, "down", CARD), KeyOutcome::Changed);
+        assert_eq!(state.path[0], 0);
+        // 第一项按 ↑ 也绕到最后一个可选项
         assert_eq!(apply_key(&mut state, "up", CARD), KeyOutcome::Changed);
-        assert_eq!(state.path[0], 1);
+        assert_eq!(state.path[0], 3);
     }
 
     #[test]

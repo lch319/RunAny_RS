@@ -121,6 +121,9 @@ impl Render for FloatingView {
             if self.applied != Some(key) && key.0 > 0 && key.1 > 0 {
                 let scale = crate::win32::scale_factor_of_hwnd(self.hwnd).unwrap_or(1.0);
                 crate::win32::set_rounded_corners(self.hwnd, scale);
+                // 尺寸一变，之前的区域裁剪就失效了（区域不跟着缩放）——
+                // 不重设的话四个角又会露白（用户截图里那个白角）
+                crate::win32::clip_round_region(self.hwnd, self.size.max(MIN_SIZE) * 0.18, scale);
                 self.applied = Some(key);
             }
         }
@@ -184,13 +187,6 @@ impl Render for FloatingView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                // 指针在按钮上的这段时间里，记住"最后一个别人的前台窗口"。
-                // 右键按下那一刻前台可能**已经被系统换掉了**（按钮是 NOACTIVATE，
-                // 系统会把激活交给它下面的窗口），只有移动时记的这份才是准的。
-                let fg = crate::win32::foreground_window();
-                if fg != 0 && fg != this.hwnd {
-                    crate::floating::remember_foreign_foreground(fg);
-                }
                 let Some(start) = this.pressed_at else {
                     return;
                 };
@@ -301,18 +297,6 @@ impl Render for FloatingView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    // 记下"右键之前的前台"，菜单出来后原样还回去：
-                    // 按钮是 NOACTIVATE，点它时系统会把激活交给下面的窗口，
-                    // 我们拦不住那条（WM_MOUSEACTIVATE 在 GPUI 的 proc 里被吃掉），
-                    // 那就等菜单出来时把前台恢复成原来的那个人。
-                    // 优先用"指针在按钮上时记的那个前台"（按下这一刻可能已经被系统换了）
-                    let now = crate::win32::foreground_window();
-                    let remembered = LAST_FOREIGN.load(std::sync::atomic::Ordering::Relaxed);
-                    let restore_to = if now != 0 && now != this.hwnd { now } else { remembered };
-                    FORE_BEFORE_RCLICK.store(restore_to, std::sync::atomic::Ordering::Relaxed);
-                    if this.hwnd != 0 {
-                        crate::win32::suppress_mouse_activate(this.hwnd);
-                    }
                     let id = this.item_id.clone();
                     open_menu(&id, cx);
                 }),
@@ -558,7 +542,10 @@ fn spawn(
         let _ = handle.update(cx, |_view, window, _cx| {
             window.resize(gpui::size(gpui::px(size), gpui::px(size)));
         });
+        // DWM 圆角对 WS_POPUP/TOOLWINDOW 不一定生效，角落会露白；
+        // 再用窗口区域硬裁一次，保证四个角一定是透明的（用户截图的白角）
         crate::win32::set_rounded_corners(hwnd, scale);
+        crate::win32::clip_round_region(hwnd, size * 0.18, scale);
         // 只挪位置，尺寸交给 gpui（它已按 bounds 建好）：
         // 以前这里又 fit_client_size 又按 size 重设窗口，客户区和窗口矩形
         // 差了一圈，卡片就被裁了个角、还会闪。
@@ -730,7 +717,8 @@ pub fn run(item_id: &str, cx: &mut App) {
             );
             return;
         }
-        crate::popup::run_actions_now(cx, node.actions);
+        // 每次点都重新抓一次选中内容（和快捷键执行同一套规则）
+        crate::popup::run_actions_with_selection(cx, node.actions);
         return;
     }
     if is_branch(raw) {
@@ -782,48 +770,7 @@ pub fn raise_all() {
             // 把前台抢到悬浮按钮上（按钮本该是「完全不抢焦点」的），
             // 前台一变成我们自己，下面抓选中内容就发错窗口。
             let _ = crate::win32::set_topmost(hwnd, "on");
-            // 建窗即拦截 WM_MOUSEACTIVATE：点按钮不激活自己、也不激活底下窗口
-            crate::win32::suppress_mouse_activate(hwnd);
         }
-    }
-}
-
-/// 右键菜单开着时，临时被改成「可激活」的那个按钮 HWND（菜单关掉要恢复成不抢焦点）。
-static RIGHT_CLICK_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-
-/// 右键之前的前台窗口：菜单出来后把它还回去 —— 这样"点悬浮按钮"不会把前台
-/// 从用户原来的窗口挪到底下那个窗口上（用户报的「右键瞬间底下窗口被激活」）。
-static FORE_BEFORE_RCLICK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-
-/// 指针停在按钮上时看到的「最后一个别人的前台」：右键恢复前台就用它。
-static LAST_FOREIGN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-
-pub fn remember_foreign_foreground(hwnd: isize) {
-    LAST_FOREIGN.store(hwnd, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// 右键菜单出来后把前台还回原处（由 quick_menu 第一帧调用）。
-pub fn restore_foreground_after_rclick() {
-    let before = FORE_BEFORE_RCLICK.swap(0, std::sync::atomic::Ordering::Relaxed);
-    if before != 0 && crate::win32::window_alive(before) {
-        // `SetForegroundWindow` 在"我们不是前台进程"时会被系统拒绝；
-        // 先模拟一次 Alt 抬起，解开前台锁，再设通常就能成功
-        crate::win32::unlock_foreground();
-        crate::win32::set_foreground(before);
-        crate::runlog::note(&format!(
-            "[float] 右键后恢复前台 before={before:#x}({}) 现在={:#x}({})",
-            crate::win32::window_title(before),
-            crate::win32::foreground_window(),
-            crate::win32::window_title(crate::win32::foreground_window())
-        ));
-    }
-}
-
-/// 右键菜单关掉后调用：把按钮恢复成「不抢焦点」。
-pub fn end_right_click() {
-    let hwnd = RIGHT_CLICK_HWND.swap(0, std::sync::atomic::Ordering::Relaxed);
-    if hwnd != 0 && crate::win32::window_alive(hwnd) {
-        crate::win32::set_no_activate(hwnd, true);
     }
 }
 

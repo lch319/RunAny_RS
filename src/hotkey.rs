@@ -260,6 +260,8 @@ impl Combo {
 
 struct Binding {
     id: u32,
+    /// 用户写的原文（`NumpadDown` / `Ctrl+Alt+M`）—— 诊断日志用
+    text: String,
     combo: Combo,
     target: Target,
     /// 这一条区分左右修饰键吗（每条自己定，见 `hotkey_sided`）
@@ -686,8 +688,10 @@ pub fn sync(cx: &mut App) {
                 continue;
             }
         }
+        let raw_text = text.clone();
         next.push(Binding {
             id: next.len() as u32 + 1,
+            text: raw_text,
             combo,
             target: item.target,
             sided: item.sided,
@@ -746,6 +750,7 @@ fn keep_old(text: &str, target: Target, next: &mut Vec<Binding>) {
             .find(|binding| binding.target == target)
             .map(|binding| Binding {
                 id: 0, // 下面按顺序重排
+                text: binding.text.clone(),
                 combo: binding.combo,
                 target: binding.target.clone(),
                 sided: binding.sided,
@@ -1057,6 +1062,10 @@ fn on_key(raw: RawKey) -> bool {
             }
             return false;
         }
+        crate::runlog::note(&format!(
+            "[hotkey] 命中 键={:?} vk={:#04x} ext_vk={:#04x} -> {:?}",
+            binding.text, raw.vk, raw.vk, binding.target
+        ));
         if debug {
             hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
         }

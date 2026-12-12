@@ -765,6 +765,33 @@ pub fn take_run_policy() -> RunPolicy {
     POLICY.with(|slot| slot.replace(RunPolicy::Auto))
 }
 
+/// 本程序窗口里「刚选中的一段文字」。
+///
+/// 我们自己的输入框是 GPUI 自绘的：往它发 `Ctrl+C` 不一定被处理（实测抓不到），
+/// 所以让输入框在渲染时把选中文本放到这里，呼出菜单时直接取用。
+static LOCAL_TEXT: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+/// 输入框调用：记下当前的选中文字（空串 = 清除）。
+pub fn remember_local_text(text: &str) {
+    if let Ok(mut slot) = LOCAL_TEXT.lock() {
+        if text.is_empty() {
+            *slot = None;
+        } else {
+            *slot = Some((text.to_string(), std::time::Instant::now()));
+        }
+    }
+}
+
+/// 取一次「刚选中的本程序文本」（30 秒内有效）。
+fn take_local_text() -> Option<String> {
+    let mut slot = LOCAL_TEXT.lock().ok()?;
+    match slot.take() {
+        Some((text, at)) if at.elapsed() < std::time::Duration::from_secs(30) => Some(text),
+        _ => None,
+    }
+}
+
 pub fn capture_quick() -> Option<Rc<Selection>> {
     capture_trying(1)
 }
@@ -909,6 +936,24 @@ fn capture_trying_at(attempts: usize, forced_target: isize) -> Option<Rc<Selecti
     if !enabled {
         clear();
         return None;
+    }
+    // 前台是我们自己的窗口：直接用输入框记下的选中文字
+    // （往 GPUI 自绘输入框发 Ctrl+C 抓不到，用户实测）
+    if forced_target == 0
+        && win32::window_process_id(win32::foreground_window()) == std::process::id()
+    {
+        if let Some(text) = take_local_text() {
+            let selection = Rc::new(Selection {
+                kinds: vec![SelectionKind::Text],
+                text,
+                files: Vec::new(),
+                image: None,
+                snapshot: None,
+            });
+            crate::runlog::note("[sel] 用输入框记下的选中文字（本程序窗口）");
+            set(Some(selection.clone()));
+            return Some(selection);
+        }
     }
     // 真正的前台窗口（判断「是不是我们自己的 / 桌面」必须用它）
     let foreground = win32::foreground_window();
@@ -1104,6 +1149,18 @@ fn capture_trying_at(attempts: usize, forced_target: isize) -> Option<Rc<Selecti
             ),
         }
     }
+    // 常驻记一行（日志文件）：抓没抓到、发给哪个窗口、用时多少。
+    // 「在我们自己的窗口里选中文字 → 呼出菜单没有内容」这类问题只能靠它定位。
+    crate::runlog::note(&format!(
+        "[sel] 抓取{} 目标={:#x} 前台={:#x} 用时{}ms",
+        match &selection {
+            Some(found) => format!("成功（{} 字 / {} 文件）", found.text.chars().count(), found.files.len()),
+            None => "失败".to_string(),
+        },
+        target,
+        foreground,
+        t_cap.elapsed().as_millis()
+    ));
     set(selection.clone());
     selection
 }

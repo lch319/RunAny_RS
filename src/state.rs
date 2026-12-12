@@ -27,6 +27,17 @@ pub struct MenuState {
     pub profile: String,
 }
 
+/// 按加速键之后该做什么。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AccelOutcome {
+    /// 没有这一项
+    None,
+    /// 高亮了（同一颗键有多个候选时循环），等用户按回车
+    SelectOnly,
+    /// 唯一命中：直接展开 / 执行
+    Activate,
+}
+
 impl MenuState {
     pub fn new(menu: Vec<MenuEntry>) -> Self {
         let mut state = Self {
@@ -370,10 +381,14 @@ impl MenuState {
             return false;
         };
         let mut idx = before_idx as isize;
-        loop {
+        // 首尾**绕回**（用户要求：第一项按 ↑ 跳到最后一个，最后一项按 ↓ 回到第一个）。
+        // 最多试 `count` 次，全是不可选项时保持原位，避免死循环。
+        for _ in 0..count {
             idx += delta;
-            if idx < 0 || idx >= count {
-                break; // 到边界：不动选中项，但仍把滚动位置校正一下
+            if idx < 0 {
+                idx = count - 1;
+            } else if idx >= count {
+                idx = 0;
             }
             if self.entries(level)[idx as usize].is_selectable() {
                 if let Some(slot) = self.path.get_mut(level) {
@@ -384,6 +399,59 @@ impl MenuState {
         }
         self.ensure_visible(level, card_height);
         self.path[level] != before_idx || (self.scroll_of(level) - before_scroll).abs() > 0.01
+    }
+
+    /// 同一层里跨「视觉列」移动（多列菜单用 ←/→）。
+    ///
+    /// 多列符把同一层的项分成几段，每段是一列。这里按 `MenuEntry::ColumnBreak`
+    /// 切出各段的起始下标，跳到相邻段的第一个可选项。
+    /// `delta` = +1 往右列，-1 往左列。
+    pub fn move_column(&mut self, delta: isize) -> bool {
+        let level = self.current_level();
+        let entries = self.entries(level).to_vec();
+        if entries.is_empty() {
+            return false;
+        }
+        // 每列的起始下标（总有一个：0）
+        let mut starts: Vec<usize> = vec![0];
+        for (index, entry) in entries.iter().enumerate() {
+            if matches!(entry, MenuEntry::ColumnBreak) && index + 1 < entries.len() {
+                starts.push(index + 1);
+            }
+        }
+        if starts.len() < 2 {
+            return false;
+        }
+        let current = self.path.get(level).copied().unwrap_or(0);
+        // 当前在哪一列
+        let column = starts
+            .iter()
+            .rposition(|start| *start <= current)
+            .unwrap_or(0) as isize;
+        let target = column + delta;
+        if target < 0 || target as usize >= starts.len() {
+            return false;
+        }
+        let start = starts[target as usize];
+        let end = starts
+            .get(target as usize + 1)
+            .copied()
+            .unwrap_or(entries.len());
+        // 落到**和目标项差不多对齐**的那一行（不是这一列的第一项）：
+        // 先按「在当前列里的相对位置」算个目标下标，再从这个位置往两边找第一个可选项
+        let current_start = starts[column as usize];
+        let offset = current.saturating_sub(current_start);
+        let rail = (start + offset).min(end.saturating_sub(1));
+        let index = (rail..end)
+            .chain((start..rail).rev())
+            .find(|index| entries[*index].is_selectable());
+        let Some(index) = index else {
+            return false;
+        };
+        if let Some(slot) = self.path.get_mut(level) {
+            *slot = index;
+        }
+        true
     }
 
     /// 展开当前项的子菜单；返回是否有变化。
@@ -414,30 +482,46 @@ impl MenuState {
         }
     }
 
-    /// 按加速键选中一项：从根列到当前列挨个找，找到就把路径收到那一项上。
+    /// 按加速键选中一项。
     ///
-    /// 只在**已经打开的列**里找（和系统菜单一样，看不见的项不会被快捷键触发）。
-    /// 返回是否有变化 —— 之后交给 `activate()` 决定是展开子菜单还是执行动作。
-    pub fn select_by_accel(&mut self, key: &str) -> bool {
+    /// 两条规则（用户要求，和系统菜单一致）：
+    /// 1. **只看最后展开的那一列** —— 有子菜单展开时，加速键不该作用于上级菜单；
+    /// 2. 同一列里有多项共用一个加速键时，每按一次在这些项之间**循环高亮**，
+    ///    不执行也不展开；回车才执行（`Activate`）。
+    pub fn select_by_accel(&mut self, key: &str) -> AccelOutcome {
         let Some(target) = crate::settings::accel_char(key) else {
-            return false;
+            return AccelOutcome::None;
         };
-        for level in 0..self.path.len() {
-            let hit = self.entries(level).iter().position(|entry| {
+        let level = self.path.len().saturating_sub(1);
+        let candidates: Vec<usize> = self
+            .entries(level)
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
                 entry
                     .item()
                     .and_then(|item| item.accel.as_deref())
                     .map(|accel| accel.eq_ignore_ascii_case(&target.to_string()))
                     .unwrap_or(false)
-            });
-            if let Some(idx) = hit {
-                self.path.truncate(level + 1);
-                self.scroll.truncate(level + 1);
-                self.path[level] = idx;
-                return true;
+            })
+            .map(|(index, _)| index)
+            .collect();
+        match candidates.len() {
+            0 => AccelOutcome::None,
+            1 => {
+                self.path[level] = candidates[0];
+                AccelOutcome::Activate
+            }
+            _ => {
+                // 多个同键：已经在候选里就跳到下一个，否则落到第一个
+                let next = match candidates.iter().position(|idx| *idx == self.path[level]) {
+                    Some(pos) => candidates[(pos + 1) % candidates.len()],
+                    None => candidates[0],
+                };
+                self.path[level] = next;
+                AccelOutcome::SelectOnly
             }
         }
-        false
     }
 
     /// 执行当前高亮项：有子菜单就展开，否则返回 (id, 文案, 动作) 交给业务。

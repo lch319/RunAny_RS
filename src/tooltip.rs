@@ -261,7 +261,76 @@ fn tip_width() -> f32 {
 /// 鼠标停到某一项上：`delay` 毫秒后弹提示。
 ///
 /// 同一项重复调用是**幂等**的（不会把已经开始的等待重新计时）。
+/// 菜单开着期间按过键 → 提示先压住，等下次鼠标移动再放出来。
+///
+/// 用户的要求就这一条：**菜单存在时按任意键，把提示关掉；鼠标再动就恢复**。
+/// 比之前那套「检测菜单是否开着 + 最近有没有移动」简单得多，也不会误伤。
+static SUPPRESSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 按下那颗键时指针在屏幕上的位置。只有指针**离开这个点**才算「鼠标真的动了」。
+///
+/// 光比"每个列窗口上次记的位置"不够：关掉子菜单时指针物理上没动，
+/// 但它落到了父列的另一行，GPUI 会给父列发一次 mouse_move（坐标对父列来说是新的），
+/// 于是被判成"动了" → 自动选中并展开（用户实测就是这个）。
+static KEY_POS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static KEY_POS_Y: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 按了任意键：立刻收起当前提示，并压住后面的。
+pub fn suppress_on_key(cx: &mut App) {
+    SUPPRESSED.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (x, y) = crate::win32::cursor_position();
+    KEY_POS.store(x as isize, std::sync::atomic::Ordering::Relaxed);
+    KEY_POS_Y.store(y as isize, std::sync::atomic::Ordering::Relaxed);
+    hide_current(cx);
+}
+
+/// 鼠标真的移动了：解除压制（提示照常按延迟弹）。
+pub fn resume_after_move() {
+    SUPPRESSED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 键盘优先期间：指针有没有离开「按键那一刻」的位置。
+/// false = 没动（这时的 hover 一律不作数），true = 真的动了（可以退出键盘优先）。
+pub fn pointer_left_key_position() -> bool {
+    let (x, y) = crate::win32::cursor_position();
+    x as isize != KEY_POS.load(std::sync::atomic::Ordering::Relaxed)
+        || y as isize != KEY_POS_Y.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 现在是不是「键盘优先」状态（菜单里刚按过键、鼠标还没重新动）。
+///
+/// 这个状态下列的 hover **完全不生效**：鼠标位置下的那一项不会再自动选中、
+/// 也不会继续展开/收起子菜单 —— 否则用户按方向键展开的子菜单，会被指针
+/// 所在那一行的延迟 hover 抢走（「展开后一会就被关掉」）。
+pub fn keyboard_mode() -> bool {
+    is_suppressed()
+}
+
+fn is_suppressed() -> bool {
+    SUPPRESSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 把当前显示着的提示收掉（不动待办的那种）。
+fn hide_current(cx: &mut App) {
+    let hwnd = HOST.with(|host| host.borrow().hwnd);
+    if let Some(hwnd) = hwnd {
+        if hwnd != 0 {
+            win32::hide_window(hwnd);
+        }
+    }
+    HOST.with(|host| {
+        let mut host = host.borrow_mut();
+        host.visible = false;
+        host.shown_id = None;
+    });
+    let _ = cx;
+}
+
 pub fn schedule(cx: &mut App, id: &str) {
+    // 菜单里刚按过键：先不弹（鼠标一动就恢复）
+    if is_suppressed() {
+        return;
+    }
     let cfg = settings::read(|settings| settings.tooltip.clone());
     if !cfg.enabled || id.starts_with("__") {
         cancel(cx, id);

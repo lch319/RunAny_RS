@@ -203,11 +203,9 @@ pub fn restore(name: &str) -> Result<String, String> {
 pub fn open_dir() -> Result<(), String> {
     let root = dir().ok_or_else(|| crate::i18n::t("找不到 exe 目录").to_string())?;
     std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
-    std::process::Command::new("explorer")
-        .arg(root.as_os_str())
-        .spawn()
-        .map(|_| ())
-        .map_err(|err| err.to_string())
+    // 和其它「打开文件夹」统一：尊重设置里的第三方文件管理器
+    crate::win32::open_folder(&root.display().to_string());
+    Ok(())
 }
 
 /// `2026-11-18_17-30-05`（本地时间；目录名可直接排序）。

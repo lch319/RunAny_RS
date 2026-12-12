@@ -64,6 +64,12 @@ pub struct ColumnView {
     /// 计时口径是**在这一行上停了多久**，不是「鼠标多久没动」——后者手一抖、
     /// 或指针在行内挪几像素就被重置，指针明明停在行上、子菜单却永远不出来。
     pending: Option<(usize, std::time::Instant)>,
+    /// 最后一次真正处理过的鼠标屏幕坐标。
+    ///
+    /// GPUI 在重绘 / 布局之后会**重发** mouse_move（坐标没变），以前每一发都会
+    /// 重新排一个 120ms 的 hover 定时器 —— 键盘刚选好的行被鼠标抢回去、
+    /// 刚展开的子菜单被收起再展开（用户看到的「抢焦点」和「子菜单闪动」）。
+    last_cursor: Option<(i32, i32)>,
     /// 状态变了要重绘，订阅必须存住
     _obs: Subscription,
 }
@@ -89,6 +95,7 @@ impl ColumnView {
             drag: None,
             hover_task: None,
             blank_gen: 0,
+            last_cursor: None,
             ctx_shortcut_fired: false,
             blank_task: None,
             hovered_row: None,
@@ -134,6 +141,12 @@ impl ColumnView {
         if self.drag.is_some() {
             return;
         }
+        // 键盘优先期间（菜单里刚按过键、鼠标还没真动）：不许排「停在留白就收起」。
+        // 关掉/切换子菜单时父列会收到 mouse_move，这里就排了个 260ms 的收起，
+        // 到点把刚用方向键展开的那一层收掉 —— 用户看到的就是「展开后又消失」。
+        if crate::tooltip::keyboard_mode() {
+            return;
+        }
         // 指针正停在某一行上：这是在点菜，不是「停在留白处」，别排待办。
         // 少了这一条，指针停在有子菜单的那行 260ms 就会被收起再展开 —— 抽搐。
         if self.hovered_row.is_some() {
@@ -145,6 +158,9 @@ impl ColumnView {
             return;
         }
         let generation = self.blank_gen;
+        // 键盘代次也记一份：这期间只要按过方向键 / 加速键，就别按「停在留白」
+        // 把子菜单收掉（用户：方向键刚展开的子菜单，过一会自己没了）
+        let key_generation = crate::popup::key_gen();
         let hwnd = self.hwnd.unwrap_or(0);
         let task = cx.spawn(async move |this, cx| {
             let wait = crate::settings::read(|settings| settings.blank_rest_ms).clamp(80, 1500);
@@ -153,7 +169,11 @@ impl ColumnView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 // 这期间碰过任何一行，或者现在指针就在某一行上 → 不是在留白处
-                if this.blank_gen != generation || this.hovered_row.is_some() {
+                if this.blank_gen != generation
+                    || this.hovered_row.is_some()
+                    || crate::popup::key_gen() != key_generation
+                    || crate::tooltip::keyboard_mode()
+                {
                     return;
                 }
                 // 光标已经跑到别的窗口（比如进了展开的子菜单）→ 更不能收，
@@ -181,8 +201,29 @@ impl ColumnView {
     const HOVER_REST_FAR: Duration = Duration::from_millis(70);
 
     fn hover(&mut self, idx: usize, cx: &mut Context<Self>) {
+        // 指针**真的没动**就别处理：只是重绘带来的重发事件
+        let now = crate::win32::cursor_position();
+        if self.last_cursor == Some(now) {
+            return;
+        }
+        // 键盘优先期间：只有指针**离开了按键那一刻的位置**才算鼠标真的动了。
+        // 关掉子菜单时指针没动、但会落到父列另一行（对那一列来说是"新位置"），
+        // 以前就被判成"动了" → 自动选中并展开（用户实测的现象）。
+        if crate::tooltip::keyboard_mode() {
+            if crate::tooltip::pointer_left_key_position() {
+                crate::tooltip::resume_after_move();
+            } else {
+                return;
+            }
+        }
+        self.last_cursor = Some(now);
         // 右键小窗开着：主菜单冻住，不许悬停展开子菜单
         if crate::popup::is_frozen() {
+            return;
+        }
+        // 键盘优先期间（菜单里刚按过键、鼠标还没重新动）：鼠标位置下的项
+        // 不自动选中、也不展开/收起 —— 用户要求「按了任意键就关掉自动选中」。
+        if crate::tooltip::keyboard_mode() {
             return;
         }
         // **任何一次**行悬停都作废「空白处收起」的待办。
@@ -217,6 +258,8 @@ impl ColumnView {
         if std::env::var_os("GPUI_MENU_DEBUG_HOVER").is_some() {
             eprintln!("[hover] level={} idx={} cross={}", self.level, idx, cross);
         }
+        // 记下当前的键盘代次：定时器到点时若键盘又动过，就作废这次 hover
+        let gen_at_hover = crate::popup::key_gen();
         self.pending = Some((idx, std::time::Instant::now()));
         let rest = if cross {
             Self::HOVER_REST_FAR
@@ -230,6 +273,14 @@ impl ColumnView {
             let _ = this.update(cx, |this, cx| {
                 if this.pending.map(|(row, _)| row) == Some(idx) {
                     this.pending = None;
+                    // 这一觉睡的期间用户按了方向键 / 加速键：鼠标没动，键盘优先
+                    if crate::popup::key_gen() != gen_at_hover {
+                        crate::runlog::note(&format!(
+                            "[hover] 作废 idx={idx}（说明这期间按过键）"
+                        ));
+                        return;
+                    }
+                    crate::runlog::note(&format!("[hover] 应用 idx={idx} level={}", this.level));
                     this.apply_hover(idx, cx);
                 }
             });
@@ -276,6 +327,24 @@ impl ColumnView {
         // 延迟期间菜单可能被筛短了（用户还在打字），越界的行直接忽略
         if self.state.read(cx).entries(level).get(idx).is_none() {
             return;
+        }
+        // 刚展开完（350ms 内）：不许任何 hover 把这一层收掉。
+        // 指针停在父列某行时，那一行早就排了个延迟 hover，到点会把 path 截短 ——
+        // 用户用方向键展开子菜单后「一会又自己消失」就是这个。
+        if self.state.read(cx).path.len() > level + 1 && crate::popup::recently_expanded() {
+            return;
+        }
+        // 这一行**就是当前项、而且它该展开的已经展开了**：什么都不做。
+        // 不判断的话，指针停在父行上不动时，那个 25ms 前排下的 hover 到期会
+        // 再 `state.hover()` 一次 —— 它会把 path 截短，刚展开的子菜单当场被收掉
+        // （用户报的「展开子菜单后自己又关了」「子菜单闪」）。
+        {
+            let snapshot = self.state.read(cx);
+            if snapshot.path.get(level) == Some(&idx)
+                && (!snapshot.has_children(level, idx) || snapshot.path.len() > level + 1)
+            {
+                return;
+            }
         }
         if std::env::var_os("GPUI_MENU_DEBUG_HOVER").is_some() {
             eprintln!("[hover] level={} apply idx={}", self.level, idx);

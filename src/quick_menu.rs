@@ -46,36 +46,6 @@ thread_local! {
 }
 
 /// 弹一个独立的快捷菜单（列表是平的）。已经在显示就先关掉旧的。
-/// 「不抢焦点」地打开一次（悬浮按钮的右键菜单用）。
-///
-/// 悬浮按钮本身是 WS_EX_NOACTIVATE，点它不会把焦点拿走；如果右键菜单抢了焦点，
-/// 关掉菜单时焦点就会落到**底下那个窗口**上（用户看到的「右键悬浮按钮，底下窗口被激活」）。
-static PASSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// 「不抢焦点」打开的那扇窗的 HWND（0 = 没有）。
-/// 这张菜单**一律不许**调 `bring_to_front` —— 那个 API 内部是
-/// `SetForegroundWindow`，对 NOACTIVATE 窗口必然失败，系统会把激活顺手
-/// 交给它底下的窗口（用户看到的「右键悬浮按钮，底下窗口被激活」）。
-static PASSIVE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-
-/// 弹右键菜单之前的前台窗口（关的时候用来比对是不是被我们改了）
-static FORE_BEFORE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-
-fn raise_menu(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    let _ = crate::win32::set_topmost(hwnd, "on");
-    if PASSIVE_HWND.load(std::sync::atomic::Ordering::Relaxed) != hwnd {
-        crate::win32::bring_to_front(hwnd);
-    }
-}
-
-pub fn open_passive(entries: Vec<MenuEntry>, cx: &mut App) {
-    PASSIVE.store(true, std::sync::atomic::Ordering::Relaxed);
-    open(entries, cx);
-}
-
 pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
     let items: Vec<MenuItem> = entries
         .into_iter()
@@ -90,12 +60,6 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
     if items.is_empty() {
         return;
     }
-    // 记下弹之前的「前台是谁」，关的时候比对一下：
-    // 用户报的「右键悬浮按钮，底下窗口被激活」到底是哪一步改了前台，日志里能看到
-    FORE_BEFORE.store(
-        crate::win32::foreground_window(),
-        std::sync::atomic::Ordering::Relaxed,
-    );
     close(cx);
 
     let rows = items.len();
@@ -226,7 +190,8 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
                 }
                 // 主菜单每次 sync 都会把自己 SetWindowPos 到 TOPMOST 最前，
                 // 会把右键小窗压下去。这里定期把它抬回来（很便宜）。
-                raise_menu(hwnd);
+                let _ = crate::win32::set_topmost(hwnd, "on");
+                crate::win32::bring_to_front(hwnd);
                 let now = crate::win32::click_tick();
                 if now != clicks {
                     if !crate::win32::cursor_over_hwnd(hwnd) {
@@ -253,18 +218,6 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
 /// 关掉（不碰 App：任何线程都能调）。
 pub fn close_raw() {
     crate::popup::set_frozen(false);
-    // 如果这张菜单是「右键悬浮按钮」弹出来的：把按钮恢复成不抢焦点
-    crate::floating::end_right_click();
-    let before = FORE_BEFORE.swap(0, std::sync::atomic::Ordering::Relaxed);
-    if before != 0 {
-        let after = crate::win32::foreground_window();
-        if after != before && after != 0 {
-            crate::runlog::note(&format!(
-                "[quick] 右键菜单关掉后前台变了：{before:#x} -> {after:#x}"
-            ));
-        }
-    }
-    PASSIVE_HWND.store(0, std::sync::atomic::Ordering::Relaxed);
     let hwnd = hwnd_get();
     hwnd_set(0);
     WINDOW.with(|slot| slot.replace(None));
@@ -325,17 +278,11 @@ impl Render for QuickMenu {
                 hwnd_set(hwnd);
                 let scale = window.scale_factor();
                 crate::win32::set_rounded_corners(hwnd, scale);
-                let passive = PASSIVE.swap(false, std::sync::atomic::Ordering::Relaxed);
-                if passive {
-                    PASSIVE_HWND.store(hwnd, std::sync::atomic::Ordering::Relaxed);
-                }
-                if passive || crate::settings::read(|settings| settings.menu_no_focus) {
+                if crate::settings::read(|settings| settings.menu_no_focus) {
                     crate::win32::set_no_activate(hwnd, true);
                 }
-                raise_menu(hwnd);
-                // 悬浮按钮弹出来的右键菜单：把前台还给"右键之前的那个人"，
-                // 别让焦点跑到按钮底下的窗口上
-                crate::floating::restore_foreground_after_rclick();
+                let _ = crate::win32::set_topmost(hwnd, "on");
+                crate::win32::bring_to_front(hwnd);
             }
         }
         let items = ENTRIES.with(|slot| slot.borrow().clone());

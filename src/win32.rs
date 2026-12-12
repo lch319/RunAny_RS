@@ -577,6 +577,64 @@ mod imp {
         set_rounded_corners_with(hwnd, scale, crate::layout::radius());
     }
 
+    /// 用**窗口区域**把四角硬裁掉（无抗锯齿，但保证圆角外不露白）。
+    ///
+    /// DWM 的圆角只对带系统边框的窗口生效；悬浮按钮是 `WS_POPUP + TOOLWINDOW`，
+    /// 有些机器上 DWM 根本不裁，窗口矩形的四个角就是白色的（用户截图）。
+    pub fn clip_round_region(hwnd: isize, radius: f32, scale: f32) {
+        if hwnd == 0 || scale <= 0.0 {
+            return;
+        }
+        use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+        unsafe {
+            let handle = hwnd as HWND;
+            let mut client = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            let mut window = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            GetClientRect(handle, &mut client);
+            GetWindowRect(handle, &mut window);
+            let w = client.right - client.left;
+            let h = client.bottom - client.top;
+            if w <= 0 || h <= 0 {
+                return;
+            }
+            // **区域坐标是窗口坐标**：必须加上客户区相对窗口的偏移（那圈阴影/边框），
+            // 否则裁出来的圆角矩形会往左上偏一块 —— 左边和下边露直角、右边是圆的
+            // （用户截图里那个"左右不对称"）。
+            let mut origin = POINT { x: 0, y: 0 };
+            ClientToScreen(handle, &mut origin);
+            let inset_x = origin.x - window.left;
+            let inset_y = origin.y - window.top;
+            let r = (radius * scale).round().max(0.0) as i32;
+            if r <= 0 {
+                return;
+            }
+            let region = CreateRoundRectRgn(
+                inset_x,
+                inset_y,
+                inset_x + w + 1,
+                inset_y + h + 1,
+                r * 2,
+                r * 2,
+            );
+            if !region.is_null() {
+                SetWindowRgn(handle, region, 1);
+            }
+        }
+    }
+
     /// 同上，但半径由调用方给（菜单列的圆角跟设置项走）。
     pub fn set_rounded_corners_with(hwnd: isize, scale: f32, radius: f32) {
         if scale <= 0.0 {
@@ -1406,59 +1464,6 @@ mod imp {
         }
     }
 
-    /// 解前台锁：模拟一次 Alt 键（按下+抬起）。`SetForegroundWindow` 被拒绝时，
-    /// 先来这一下通常就能成功。
-    pub fn unlock_foreground() {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            keybd_event, KEYEVENTF_KEYUP, VK_MENU,
-        };
-        unsafe {
-            keybd_event(VK_MENU as u8, 0, 0, 0);
-            keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
-        }
-    }
-
-    /// 让某个窗口「鼠标点它时**不改变**前台」（连底下那个窗口也不激活）。
-    ///
-    /// `WS_EX_NOACTIVATE` 只保证"自己不抢前台"，但点它时系统会把激活顺手
-    /// 交给它**下面**那个可激活窗口（用户看到的「右键悬浮按钮，底下窗口被激活」）。
-    /// 正统做法是处理 `WM_MOUSEACTIVATE` 并回 `MA_NOACTIVATE`：
-    /// 既不激活自己，也不影响别人。这里用子类化挂一个只拦这一条消息的 wndproc。
-    pub fn suppress_mouse_activate(hwnd: isize) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CallWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC,
-        };
-        if hwnd == 0 {
-            return;
-        }
-        static ORIG: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-        unsafe extern "system" fn proc(
-            hwnd: *mut std::ffi::c_void,
-            msg: u32,
-            wparam: usize,
-            lparam: isize,
-        ) -> isize {
-            const WM_MOUSEACTIVATE: u32 = 0x0021;
-            const MA_NOACTIVATE: isize = 3;
-            if msg == WM_MOUSEACTIVATE {
-                return MA_NOACTIVATE;
-            }
-            let orig = ORIG.load(std::sync::atomic::Ordering::Relaxed);
-            if orig == 0 {
-                return 0;
-            }
-            let f: unsafe extern "system" fn(*mut std::ffi::c_void, u32, usize, isize) -> isize =
-                std::mem::transmute(orig);
-            CallWindowProcW(Some(f), hwnd, msg, wparam, lparam)
-        }
-        unsafe {
-            if ORIG.load(std::sync::atomic::Ordering::Relaxed) == 0 {
-                let old = SetWindowLongPtrW(hwnd as _, GWLP_WNDPROC, proc as isize);
-                ORIG.store(old, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
-    }
-
     /// 调试/测试用：把**整个虚拟屏幕**截一张 PNG（我自己核对界面用）。
     pub fn capture_screen(path: &str) -> bool {
         use windows_sys::Win32::Graphics::Gdi::{
@@ -2157,6 +2162,39 @@ mod imp {
                 }
             }
         }
+        // AHK 风格的 Numpad* 名字（键位表上就是 `NumpadDown` / `NumpadIns` 这些）：
+        // 它们和 `Num2` / `NumIns` 是同一个键，NumLock 关的时候尤其要认出来
+        if let Some(rest) = lower.strip_prefix("numpad") {
+            // NumLock **关**那一套（AHK 的第二个名字）：加 0x100 区分，
+            // 这样「关着设的键」和「开着设的键」是两个独立热键。
+            let code = match rest {
+                "ins" => 0x160,
+                "end" => 0x161,
+                "down" => 0x162,
+                "pgdn" => 0x163,
+                "left" => 0x164,
+                "clear" => 0x165,
+                "right" => 0x166,
+                "home" => 0x167,
+                "up" => 0x168,
+                "pgup" => 0x169,
+                "del" => 0x16E,
+                // 数字名 / 点 / 运算符：没有 ON/OFF 之分，用 NumLock 开的那套
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
+                    0x60 + rest.parse::<u16>().unwrap_or(0)
+                }
+                "mult" => 0x6A,
+                "add" => 0x6B,
+                "sub" => 0x6D,
+                "dot" | "." => 0x6E,
+                "div" => 0x6F,
+                "enter" => 0x0D,
+                _ => 0,
+            };
+            if code != 0 {
+                return Some(code);
+            }
+        }
         // 小键盘（键位表用的是 `Num7` / `NumAdd` 这种写法）
         if let Some(rest) = lower.strip_prefix("num") {
             let code = match rest {
@@ -2170,6 +2208,18 @@ mod imp {
                 "7" => 0x67,
                 "8" => 0x68,
                 "9" => 0x69,
+                // 方向名 = NumLock 关的那一套
+                "ins" => 0x160,
+                "end" => 0x161,
+                "down" => 0x162,
+                "pgdn" => 0x163,
+                "left" => 0x164,
+                "clear" => 0x165,
+                "right" => 0x166,
+                "home" => 0x167,
+                "up" => 0x168,
+                "pgup" => 0x169,
+                "del" => 0x16E,
                 "*" | "mul" => 0x6A,
                 "+" | "add" => 0x6B,
                 "-" | "sub" => 0x6D,
@@ -2688,6 +2738,62 @@ mod imp {
     /// 顺序是定死的：**热键那一关先问**（它要抢在热字符串前面，
     /// 否则 `Ctrl+Alt+1` 这种组合会先被热字符串当成打字记进缓冲区），
     /// 它不要了才轮到热字符串。
+    /// 小键盘上的键在 **NumLock 关**时发的是方向键 / 编辑键的虚拟码
+    /// （Numpad2 发 `VK_DOWN`，Numpad4 发 `VK_LEFT` …），extended 位为 0；
+    /// 真正的方向键 extended 位是 1。
+    ///
+    /// 不归一的话，「把小键盘 2 设成快捷键」会连方向键「下」一起吞掉
+    /// （用户报的：设完 numpad2，方向键下就失效了）。
+    /// 这里统一换成小键盘自己的码（0x60..），和 `Num2` 这类键名对上。
+    /// 小键盘键在 **NumLock 关**时发的是方向键 / 编辑键的虚拟码（Numpad2 发 VK_DOWN…），
+    /// extended 位为 0；真正的方向键 extended 位是 1。
+    ///
+    /// 换算成小键盘自己的码（0x60..）。NumLock **开**时系统本来就是 0x60..。
+    fn numpad_base(vk: u16, extended: bool) -> Option<u16> {
+        if extended {
+            return None;
+        }
+        let base = match vk {
+            0x60..=0x6F => vk, // 本来就是小键盘码（NumLock 开）
+            0x2D => 0x60,      // Ins    -> Numpad0
+            0x23 => 0x61,      // End    -> Numpad1
+            0x28 => 0x62,      // Down   -> Numpad2
+            0x22 => 0x63,      // PgDn   -> Numpad3
+            0x25 => 0x64,      // Left   -> Numpad4
+            0x0C => 0x65,      // Clear  -> Numpad5
+            0x27 => 0x66,      // Right  -> Numpad6
+            0x24 => 0x67,      // Home   -> Numpad7
+            0x26 => 0x68,      // Up     -> Numpad8
+            0x21 => 0x69,      // PgUp   -> Numpad9
+            0x2E => 0x6E,      // Del    -> NumpadDel
+            _ => return None,
+        };
+        Some(base)
+    }
+
+    /// 归一化后的键码。
+    ///
+    /// **NumLock 开 / 关当成两套独立的键**（和 AHK 一致）：
+    /// - 开：`0x60..`（`Numpad2`）
+    /// - 关：`0x160..`（`NumpadDown`）
+    ///
+    /// 用户要的是「关着设的键，开着就不该触发，反之亦然」。
+    fn canonical_key(vk: u16, extended: bool) -> u16 {
+        let Some(base) = numpad_base(vk, extended) else {
+            return vk;
+        };
+        // 除号/乘号/加减这些没有 ON/OFF 两套，保持原码
+        if !matches!(base, 0x60..=0x69 | 0x6E) {
+            return base;
+        }
+        if numlock_on() {
+            base
+        } else {
+            base + 0x100
+        }
+    }
+
+
     unsafe extern "system" fn keyboard_proc(code: i32, wparam: usize, lparam: isize) -> isize {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
         const VK_SHIFT: i32 = 0x10;
@@ -2697,8 +2803,20 @@ mod imp {
             let mine = info.dwExtraInfo == INJECT_MAGIC;
             if !mine {
                 let message = wparam as u32;
+                // 小键盘键归一化（NumLock 关时它也发方向键的码，extended=0）
+                let extended = info.flags & 0x01 != 0;
+                let raw_vk = info.vkCode as u16;
+                let canon = canonical_key(raw_vk, extended);
+                // 这几颗键（方向键 / 小键盘）默认就记一行：用户分辨不出时看日志最快
+                if matches!(raw_vk, 0x24..=0x28 | 0x21..=0x23 | 0x2D | 0x2E | 0x60..=0x69 | 0x6E)
+                {
+                    crate::runlog::note(&format!(
+                        "[key] raw={raw_vk:#04x} ext={extended} -> canon={canon:#04x} down={}",
+                        message == WM_KEYDOWN || message == WM_SYSKEYDOWN
+                    ));
+                }
                 let key = RawKey {
-                    vk: info.vkCode as u16,
+                    vk: canon,
                     down: message == WM_KEYDOWN || message == WM_SYSKEYDOWN,
                     shift: (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0,
                 };
@@ -4714,22 +4832,22 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         let template = crate::settings::read(|settings| settings.folder_opener.clone());
         let template = template.trim().to_string();
         if !template.is_empty() {
-            // 占位符换成路径。注意不要给它套引号：用户自己会在模板里写
+            // 占位符换成路径，**带引号**（路径里有空格时不能裸拼）
+            let quoted = format!("\"{path}\"");
             let command = template
-                .replace("{path}", path)
-                .replace("{folder}", path)
-                .replace("{dir}", path);
-            let mut parts = command.split_whitespace();
-            if let Some(program) = parts.next() {
-                let args: Vec<&str> = parts.collect();
+                .replace("{path}", &quoted)
+                .replace("{folder}", &quoted)
+                .replace("{dir}", &quoted);
+            let parts = split_command_line_lenient(&command);
+            if let Some((program, args)) = parts.split_first() {
                 let mut cmd = std::process::Command::new(program);
-                cmd.args(&args);
+                cmd.args(args);
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
                     cmd.creation_flags(0x0800_0000);
                 }
-                // 起不来（路径写错 / 程序没装）就退回资源管理器，别什么都不发生
+                // 起不来（路径写错 / 程序没装）就退回系统默认，别什么都不发生
                 if cmd.spawn().is_ok() {
                     return;
                 }
@@ -4752,6 +4870,46 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
                 SW_SHOWNORMAL,
             );
         }
+    }
+
+    /// 解析「程序 + 参数」的一行命令。
+    ///
+    /// 和 `split_whitespace` 的区别：认识引号（含**中文引号**）。
+    /// 用户把"打开文件夹的程序"写成 `"C:\Program Files\X\x.exe" "{path}"`
+    /// 或者用中文引号包路径时，按空格硬拆会把路径截断，OpenFolder 就报
+    /// 「文件名、目录名或卷标语法不正确」。
+    fn split_command_line_lenient(line: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut quote: Option<char> = None;
+        for ch in line.chars() {
+            match quote {
+                Some(q) => {
+                    if ch == q {
+                        quote = None;
+                    } else if ch == '”' && q == '“' || ch == '’' && q == '‘' {
+                        quote = None;
+                    } else {
+                        cur.push(ch);
+                    }
+                }
+                None => match ch {
+                    '"' | '\'' => quote = Some(ch),
+                    '“' | '‘' => quote = Some(ch),
+                    '”' | '’' => {}
+                    c if c.is_whitespace() => {
+                        if !cur.is_empty() {
+                            out.push(std::mem::take(&mut cur));
+                        }
+                    }
+                    c => cur.push(c),
+                },
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
     }
 
     /// 用资源管理器打开某个文件所在的文件夹并选中它。
@@ -5626,7 +5784,7 @@ pub use imp::{
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, capture_screen, suppress_mouse_activate, unlock_foreground, window_title, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, capture_screen, window_title, clip_round_region, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
