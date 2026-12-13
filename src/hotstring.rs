@@ -583,6 +583,10 @@ fn blocked_target(hwnd: isize) -> bool {
 
 /// 钩子回调：**每个按键**都会进来。
 fn on_key(key: RawKey) -> bool {
+    // 暂停中：热字符串也放行（用户要的是「热键 / 热字符串一起暂停」）
+    if crate::suspend::active() {
+        return false;
+    }
     // 后台线程靠它判断「现在有人打字」—— 一个 atomic store，不会阻塞输入
     LAST_KEY_MS.store(now_ms(), Ordering::Relaxed);
     // 抬起、以及各种组合键（Ctrl+? / Win+?）都不参与

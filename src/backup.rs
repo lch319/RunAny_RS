@@ -11,10 +11,17 @@ use std::path::{Path, PathBuf};
 
 use crate::settings;
 
-/// `exe 同目录/backups`。
+/// 备份目录：设置里填了就用它（可以放在别的盘），没填才是 `exe 同目录/backups`。
 pub fn dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join("backups"))
+    let configured = settings::read(|settings| settings.backup.dir.clone());
+    dir_of(&configured)
+}
+
+/// 自动备份的目录名前缀（手动备份都是纯时间戳，一眼能分开）。
+const AUTO_PREFIX: &str = "auto-";
+
+pub fn is_auto(name: &str) -> bool {
+    name.starts_with(AUTO_PREFIX)
 }
 
 /// 一份备份的摘要（设置页的列表里显示这个）。
@@ -59,6 +66,13 @@ fn config_files() -> Vec<PathBuf> {
 /// 直接覆盖会把上一份悄悄吃掉。
 fn copy_into(name: &str) -> Result<(String, usize), String> {
     let root = dir().ok_or_else(|| crate::i18n::t("找不到 exe 目录").to_string())?;
+    copy_into_at(&root, name)
+}
+
+fn copy_into_at(root: &Path, name: &str) -> Result<(String, usize), String> {
+    let root = root.to_path_buf();
+    let root = &root;
+    std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
     let mut name = name.to_string();
     let mut attempt = 2;
     while root.join(&name).exists() {
@@ -91,9 +105,70 @@ fn copy_into(name: &str) -> Result<(String, usize), String> {
     Ok((name, count))
 }
 
-/// 现在做一份备份，返回目录名。
+/// 现在做一份**手动**备份，返回目录名。
 pub fn create() -> Result<String, String> {
     Ok(copy_into(&timestamp())?.0)
+}
+
+/// 启动时自动备一份，并把超出 `keep` 的旧自动备份删掉。
+pub fn auto_backup() -> Result<Option<String>, String> {
+    let enabled = settings::read(|settings| settings.backup.auto);
+    if !enabled {
+        return Ok(None);
+    }
+    let (dir, keep) = settings::read(|settings| {
+        (settings.backup.dir.clone(), settings.backup.keep.max(1) as usize)
+    });
+    let root = dir_of(&dir).ok_or_else(|| crate::i18n::t("找不到 exe 目录").to_string())?;
+    auto_backup_at(root, keep)
+}
+
+/// 同上，但目录和份数由调用方给（后台线程读不到 thread_local 设置）。
+pub fn auto_backup_at(root: PathBuf, keep: usize) -> Result<Option<String>, String> {
+    std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+    let name = copy_into_at(&root, &format!("{AUTO_PREFIX}{}", timestamp()))?.0;
+    prune_auto_at(&root, keep.max(1));
+    Ok(Some(name))
+}
+
+/// 「设置里填的目录 / 默认 exe 同目录 backups」。
+pub fn dir_of(configured: &str) -> Option<PathBuf> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        return Some(PathBuf::from(configured));
+    }
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join("backups"))
+}
+
+/// 只留最新的 `keep` 份自动备份（手动备份一份都不动）。
+fn prune_auto(keep: usize) {
+    let Some(root) = dir() else {
+        return;
+    };
+    prune_auto_at(&root, keep)
+}
+
+fn prune_auto_at(root: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let mut autos: Vec<(String, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?.to_string();
+            (path.is_dir() && is_auto(&name)).then_some((name, path))
+        })
+        .collect();
+    if autos.len() <= keep {
+        return;
+    }
+    // 时间戳在名字里，字典序 = 时间序
+    autos.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, path) in autos.iter().take(autos.len() - keep) {
+        let _ = std::fs::remove_dir_all(path);
+    }
 }
 
 /// 恢复之前的安全备份（名字带前缀，列表里和普通备份分得开）。
@@ -219,16 +294,23 @@ fn timestamp() -> String {
 
 /// `2026-11-18_17-30-05` → `2026-11-18 17:30`（去掉秒；恢复前的安全备份带前缀）。
 fn pretty_name(name: &str) -> String {
-    let trimmed = name.trim_start_matches("before-restore-");
+    // 自动备份在列表里显式带「自动」标签，和手动备份区分开
+    let trimmed = name.trim_start_matches(AUTO_PREFIX);
+    let trimmed = trimmed.trim_start_matches("before-restore-");
     let mut parts = trimmed.splitn(2, '_');
     let date = parts.next().unwrap_or(trimmed);
     let time = parts.next().unwrap_or("");
     // `17-30-05` → `17:30`
     let short: String = time.chars().take(5).collect::<String>().replace('-', ":");
-    if short.is_empty() {
+    let body = if short.is_empty() {
         date.to_string()
     } else {
         format!("{date} {short}")
+    };
+    if is_auto(name) {
+        format!("{} · {}", crate::i18n::t("自动备份"), body)
+    } else {
+        body
     }
 }
 

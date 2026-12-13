@@ -577,6 +577,151 @@ mod imp {
         set_rounded_corners_with(hwnd, scale, crate::layout::radius());
     }
 
+    /// 按**指定的高度**裁圆角区域（逻辑像素）：菜单列的高度可能比窗口矩形小
+    /// （内容超长时要滚动），多出来的那截不该接点击 —— 用户点"看着空白"的地方
+    /// 其实点在某一列被盖住的隐藏部分上，菜单就不会关。
+    pub fn clip_region_size(hwnd: isize, width: f32, height: f32, radius: f32, scale: f32) {
+        if hwnd == 0 || scale <= 0.0 {
+            return;
+        }
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            ClientToScreen, CreateRoundRectRgn, SetWindowRgn,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        unsafe {
+            let handle = hwnd as HWND;
+            let mut window = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetWindowRect(handle, &mut window);
+            let mut origin = POINT { x: 0, y: 0 };
+            ClientToScreen(handle, &mut origin);
+            let inset_x = origin.x - window.left;
+            let inset_y = origin.y - window.top;
+            let w = (width * scale).round().max(1.0) as i32;
+            let h = (height * scale).round().max(1.0) as i32;
+            let r = (radius * scale).round().max(0.0) as i32;
+            let region = CreateRoundRectRgn(inset_x, inset_y, inset_x + w + 1, inset_y + h + 1, r * 2, r * 2);
+            if !region.is_null() {
+                SetWindowRgn(handle, region, 1);
+            }
+        }
+    }
+
+    /// 建一个命名事件（手动重置）并**等它**（毫秒超时；`true` = 被触发了）。
+    ///
+    /// 命令行转发用：主实例等它，新进程 `signal_command_event` 叫醒。
+    pub fn wait_command_event(name: &str, timeout_ms: u32) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let event = CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr());
+            if event.is_null() {
+                return false;
+            }
+            let result = WaitForSingleObject(event, timeout_ms);
+            CloseHandle(event);
+            result == WAIT_OBJECT_0
+        }
+    }
+
+    /// 叫醒正在等的那个实例（事件不存在就自己建一个，无害）。
+    pub fn signal_command_event(name: &str) -> bool {
+        use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let event = CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr());
+            if event.is_null() {
+                return false;
+            }
+            SetEvent(event) != 0
+        }
+    }
+
+    /// 除了自己之外，还有几个同名 exe 在跑。
+    pub fn other_instance_count(self_exe_name: &str) -> usize {
+        let ours = std::process::id();
+        process_ids(self_exe_name)
+            .into_iter()
+            .filter(|pid| *pid != ours)
+            .count()
+    }
+
+    /// 关掉 DWM 给这扇窗画的**系统阴影**。
+    ///
+    /// 悬浮按钮要求「可见部分 = 窗口大小」，可 `WS_POPUP` 窗口默认带一圈
+    /// DWM 阴影，看着就像按钮外面套了个灰框（用户截图）。
+    pub fn disable_window_shadow(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_NCRENDERING_POLICY,
+        };
+        // DWMNCRP_DISABLED = 1：不画非客户区（阴影随之消失）
+        let value: u32 = 1;
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd as HWND,
+                DWMWA_NCRENDERING_POLICY as u32,
+                &value as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    /// 弹出系统的「选择文件夹」对话框，返回选中的路径（取消 = None）。
+    ///
+    /// 用 `SHBrowseForFolderW`：不需要 COM 初始化，也不像 `IFileOpenDialog`
+    /// 那样在托盘程序里偶发卡住。
+    pub fn pick_folder_for(title: &str, initial: &str) -> Option<String> {
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::{
+            SHBrowseForFolderW, SHGetPathFromIDListW, BROWSEINFOW,
+        };
+        let wide = |text: &str| -> Vec<u16> {
+            text.encode_utf16().chain(std::iter::once(0)).collect()
+        };
+        // 初始目录通过回调设置（BFFM_INITIALIZED 时 SendMessage BFFM_SETSELECTION）
+        unsafe extern "system" fn callback(
+            hwnd: *mut std::ffi::c_void,
+            msg: u32,
+            _lparam: isize,
+            data: isize,
+        ) -> i32 {
+            use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+            const BFFM_INITIALIZED: u32 = 1;
+            const BFFM_SETSELECTIONW: u32 = 0x466;
+            if msg == BFFM_INITIALIZED && data != 0 {
+                SendMessageW(hwnd as HWND, BFFM_SETSELECTIONW, 1, data);
+            }
+            0
+        }
+        unsafe {
+            let title_w = wide(title);
+            let initial_w = wide(initial);
+            let mut info: BROWSEINFOW = std::mem::zeroed();
+            info.lpszTitle = title_w.as_ptr();
+            info.ulFlags = 0x0000_0040; // BIF_NEWDIALOGSTYLE
+            if !initial.is_empty() {
+                info.lpfn = Some(callback);
+                info.lParam = initial_w.as_ptr() as isize;
+            }
+            let pidl = SHBrowseForFolderW(&info);
+            if pidl.is_null() {
+                return None;
+            }
+            let mut buf = [0u16; 1024];
+            let ok = SHGetPathFromIDListW(pidl, buf.as_mut_ptr()) != 0;
+            CoTaskMemFree(pidl as *mut _);
+            if !ok {
+                return None;
+            }
+            let len = buf.iter().position(|c| *c == 0).unwrap_or(0);
+            Some(String::from_utf16_lossy(&buf[..len]))
+        }
+    }
+
     /// 用**窗口区域**把四角硬裁掉（无抗锯齿，但保证圆角外不露白）。
     ///
     /// DWM 的圆角只对带系统边框的窗口生效；悬浮按钮是 `WS_POPUP + TOOLWINDOW`，
@@ -4079,6 +4224,30 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     /// gpui 的 `display.bounds()` 给的是「工作区」（扣掉任务栏），菜单贴着任务栏
     /// 呼出时会被它挤上去，看着离鼠标有一段距离。用户明确要「就在鼠标那儿，
     /// 盖住任务栏也行」，所以这里拿整块屏。
+    /// 光标所在显示器的缩放比例（跨屏不同 DPI 时必须按**那一块**算）。
+    ///
+    /// 以前「拿任意一个已有窗口」的 `scale_factor()`：主窗口在主屏上就是 1.0，
+    /// 光标挪到 2.0 的副屏后菜单仍按 1.0 摆 —— 窗口物理尺寸翻倍、内容只画左上角
+    /// 四分之一，其余是白底（用户截图里那块大白板）。
+    pub fn scale_factor_at_cursor() -> Option<f32> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        let mut point = POINT { x: 0, y: 0 };
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point);
+            let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+            if monitor.is_null() {
+                return None;
+            }
+            let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) != 0 {
+                return None;
+            }
+            Some(dpi_x as f32 / 96.0)
+        }
+    }
+
     pub fn monitor_rect_at_cursor() -> Option<(i32, i32, i32, i32)> {
         use windows_sys::Win32::Foundation::POINT;
         use windows_sys::Win32::Graphics::Gdi::{
@@ -5784,7 +5953,7 @@ pub use imp::{
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, capture_screen, window_title, clip_round_region, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, capture_screen, clip_region_size, disable_window_shadow, window_title, clip_round_region, pick_folder_for, other_instance_count, scale_factor_at_cursor, signal_command_event, wait_command_event, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,

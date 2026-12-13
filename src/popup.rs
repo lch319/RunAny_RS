@@ -985,6 +985,19 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
         crate::settings::item_context_menu_in(Some(&menu_profile), &items, id)
     };
     if with_add {
+        // 「复制 id」：给命令行 `--run` / 写配置时用
+        let at_top = entries
+            .iter()
+            .position(|entry| matches!(entry, crate::menu::MenuEntry::Item(_)))
+            .unwrap_or(entries.len());
+        entries.insert(
+            at_top,
+            crate::menu::MenuEntry::Item(
+                crate::menu::MenuItem::new(format!("__ctx:copyid:{id}"), "复制菜单项 id".to_string())
+                    .badge("⧉"),
+            ),
+        );
+        entries.insert(at_top + 1, crate::menu::MenuEntry::Separator);
         // 设置页专用：在这一项后面插新东西（插到同一层）
         let mut head = Vec::new();
         for (command, label, badge) in [
@@ -1700,6 +1713,17 @@ fn context_selection() -> Option<std::rc::Rc<crate::selection::Selection>> {
     crate::selection::current().or_else(|| CTX_SELECTION.with(|slot| slot.borrow().clone()))
 }
 
+/// 命令行用：按 id 直接跑一个菜单项（和点菜单项同一条路）。
+pub fn run_item_from_cli(cx: &mut App, id: &str) {
+    let label = crate::settings::read(|settings| {
+        settings
+            .item_ref(id)
+            .map(|item| item.label.clone())
+            .unwrap_or_default()
+    });
+    run_entry(SharedString::from(id.to_string()), SharedString::from(label), cx);
+}
+
 pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
     note_ctx_source(&id, cx);
     if std::env::var_os("GPUI_MENU_DEBUG_ENTRY").is_some() {
@@ -2012,6 +2036,15 @@ fn run_context_action(rest: &str, cx: &mut App) {
             });
         }
         "settings" => crate::settings_ui::open(cx),
+        // 「复制菜单项 id」：命令行 `--run <id>`、写配置、发给别人都用得上
+        "copyid" => {
+            let qualified = match &ctx_owner {
+                Some(profile) => format!("{profile}:{id}"),
+                None => id.to_string(),
+            };
+            win32::write_clipboard_text(&qualified);
+            crate::runlog::note(&format!("[ctx] 复制 id = {qualified}"));
+        }
         "copy" => {
             let label = crate::settings::read(|settings| {
                 settings
@@ -2272,6 +2305,11 @@ fn add_selection_items_foreign(profile: &str, target: &str, full_path: bool, cx:
 ///
 /// 悬浮按钮是常驻的，用户点它的时候选中内容早换过好几次了；
 /// 以前直接 `run_actions_now`（不抓、不接）→ `{selection}` 是空的 / 用的是很久以前的。
+/// 命令行 / 外部调用用：把一批动作按给定「接上选中」跑掉。
+pub fn run_actions_public(cx: &mut App, actions: Vec<ActionStep>, append: bool) {
+    run_actions(actions, append, None, false, cx);
+}
+
 pub fn run_actions_with_selection(cx: &mut App, actions: Vec<ActionStep>) {
     if actions.is_empty() {
         return;
@@ -2638,6 +2676,16 @@ pub fn run_builtin_action(action: BuiltinAction, cx: &mut App) {
             };
             settings::update(cx, |settings| settings.theme_mode = next);
             crate::settings_ui::repaint_trees(cx);
+        }
+        BuiltinAction::ToggleSuspend => {
+            let paused = crate::suspend::toggle();
+            // 托盘菜单上的文字要跟着变（下次右键就能看到「恢复」）
+            crate::settings::update(cx, |_| {});
+            crate::tray::refresh(cx);
+            crate::runlog::note(&format!(
+                "[suspend] 现在{}",
+                if paused { "暂停（热键放行）" } else { "已恢复" }
+            ));
         }
         BuiltinAction::OpenConfigDir => {
             if let Some(path) = settings::config_path_display().and_then(|path| {
@@ -3641,6 +3689,14 @@ fn place(
         //
         //    窗口尺寸本身已经在第 1 步用同步 `SetWindowPos` 落好了；这里的
         //    `window.resize()` 是让 GPUI 自己的布局状态跟上（它按自己记的 bounds 排版）。
+        // 区域裁剪：只保留「这一列真正可见的那块」。
+        //
+        // 内容比可视高度长时，窗口矩形下方会拖出一截被别的列盖住、但照旧吃点击
+        // 的区域 —— 用户点"看着是空白"的地方，实际点在某一列的隐藏部分上，
+        // 菜单因此不关（用户报的「点空白有时不消失」）。
+        if let Some(hwnd) = slot.hwnd {
+            win32::clip_region_size(hwnd, width, height, crate::layout::radius(), scale);
+        }
         if resized || was_hidden {
             slot.handle
                 .update(cx, |_, window, _| {

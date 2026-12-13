@@ -2334,7 +2334,10 @@ pub fn run_script(code: &str, lang: ScriptLang) -> Result<(), String> {
             lang.label()
         ));
     };
-    let dir = std::env::temp_dir().join("RunAny_RS").join("scripts");
+    // 临时脚本放在**程序目录**下的 `temp/scripts`：纯便携，不往 %TEMP% 里留东西
+    let dir = crate::settings::portable_temp_dir()
+        .map(|dir| dir.join("scripts"))
+        .unwrap_or_else(|| std::env::temp_dir().join("RunAny_RS").join("scripts"));
     std::fs::create_dir_all(&dir).map_err(|err| format!("建不了临时目录：{err}"))?;
     // 文件名带哈希：同一段脚本重复执行不会堆出一堆文件
     let hash = code

@@ -36,7 +36,9 @@ fn collapsed_height() -> f32 {
 }
 
 fn window_width() -> f32 {
-    settings::read(|settings| settings.quick_search.width).clamp(320.0, 1200.0)
+    // 下限放到 200：以前是 320，用户填 200 会被悄悄拉回 320，
+    // 看着就是「改了宽度没生效、重开又变回 320」
+    settings::read(|settings| settings.quick_search.width).clamp(200.0, 1600.0)
 }
 
 fn max_list_height() -> f32 {
@@ -48,6 +50,10 @@ pub fn toggle(cx: &mut App) {
     if let Some(handle) = HOST.with(|slot| *slot.borrow()) {
         if handle
             .update(cx, |view: &mut QuickSearch, window, cx| {
+                // 已经开着的时候也按**现在的设置**重新摆一次尺寸：
+                // 以前这里只聚焦，改了「宽度 / 列表最大高度」得先关掉再开才生效
+                // （用户报的「改了宽度没变化」）
+                view.apply_settings_size(window, cx);
                 view.focus_input(window, cx);
                 window.activate_window();
             })
@@ -58,6 +64,28 @@ pub fn toggle(cx: &mut App) {
         HOST.with(|slot| *slot.borrow_mut() = None);
     }
     open(cx);
+}
+
+impl QuickSearch {
+    /// 按当前设置把窗口宽度 / 列表高度重新摆一遍（不重开窗口）。
+    fn apply_settings_size(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+        let width = window_width();
+        let height = if self.list_len() > 0 {
+            collapsed_height() + max_list_height()
+        } else {
+            collapsed_height()
+        };
+        crate::runlog::note(&format!(
+            "[qs] 按设置重排 width={width} height={height} 视口={:?}",
+            window.viewport_size()
+        ));
+        window.resize(size(px(width), px(height)));
+        cx.notify();
+    }
+
+    fn list_len(&self) -> usize {
+        self.rows.len()
+    }
 }
 
 pub fn open(cx: &mut App) {
@@ -76,6 +104,11 @@ pub fn open(cx: &mut App) {
         .unwrap_or(screen);
 
     let width = window_width();
+    crate::runlog::note(&format!(
+        "[qs] 打开 width={width} 列表高上限={} 收起高={}",
+        max_list_height(),
+        collapsed_height()
+    ));
     let remembered = settings::read(|settings| {
         if settings.quick_search.remember_position {
             settings.quick_search.pos
@@ -121,9 +154,20 @@ pub fn open(cx: &mut App) {
     let _ = handle.update(cx, |view, window, cx| {
         if let Some(hwnd) = crate::win32::hwnd_of(window) {
             opened_hwnd = hwnd;
-            crate::win32::set_rounded_corners(hwnd, window.scale_factor());
+            let scale = window.scale_factor().max(0.01);
+            crate::win32::set_rounded_corners(hwnd, scale);
             // 固定尺寸：去掉可调整大小的边框，鼠标贴边不会出现双箭头
             crate::win32::disable_resize(hwnd);
+            // **把真实窗口尺寸按设置摆好**：`open_window` 的 bounds 只是「期望值」，
+            // GPUI 建窗走的是 `CW_USEDEFAULT` —— 实际窗口常常是整块屏幕那么大
+            // （用户看到的「不管填什么都是 1440 宽」就是这个）。
+            // 同步改客户区，再让 GPUI 自己的 bounds 跟上，两边就一致了。
+            crate::win32::fit_client_size(hwnd, width, collapsed_height(), scale);
+            window.resize(size(px(width), px(collapsed_height())));
+            crate::runlog::note(&format!(
+                "[qs] 建窗后校正 width={width} height={} scale={scale}",
+                collapsed_height()
+            ));
             crate::win32::show_window(hwnd);
         }
         view.focus_input(window, cx);
@@ -913,10 +957,13 @@ impl Render for QuickSearch {
         let target = self.target_height();
         let viewport = window.viewport_size();
         // 拖动窗口时不做 resize：一边挪一边改高度会看着「飘」
-        if self.moving.is_none() && (f32::from(viewport.height) - target).abs() > 1.0 {
-            // 宽度用**当前**值：自己按设置里的数字 resize 会和客户区差一圈，
-            // 右边露出窗口底色，看着就是「只有左边有圆角」
-            window.resize(size(viewport.width, px(target)));
+        // 宽度也要跟着设置走：以前这里用 `viewport.width`（建窗时是整块屏幕的宽度），
+        // 于是宽度永远停在 1440 —— 用户看到的就是「不管填什么都是 1440」。
+        let want_w = window_width();
+        let need_w = (f32::from(viewport.width) - want_w).abs() > 1.0;
+        let need_h = (f32::from(viewport.height) - target).abs() > 1.0;
+        if self.moving.is_none() && (need_w || need_h) {
+            window.resize(size(px(want_w), px(target)));
         }
 
         let chip = |label: &'static str, target_mode: QuickSearchMode, cx: &mut Context<Self>| {

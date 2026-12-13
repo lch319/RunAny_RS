@@ -87,6 +87,22 @@ cargo build --release   # 产物：target/release/RunAny_RS.exe
 
 ---
 
+## 命令行
+
+```bash
+RunAny_RS.exe --menu                 # 弹出菜单（当前配置）
+RunAny_RS.exe --menu 工作             # 弹出「工作」那套配置
+RunAny_RS.exe --run "打开设置"         # 直接执行某个菜单项（按名字或 id）
+RunAny_RS.exe --run 工作:custom-12    # 在「工作」那套配置里执行（也支持中文冒号）
+RunAny_RS.exe --search               # 打开极简搜索框
+RunAny_RS.exe --settings             # 打开设置窗口
+RunAny_RS.exe --settings 常规         # 直接落到某一页（中英文都认：通用 / 热键 / ahk插件 …）
+```
+
+已经有实例在跑时不会重启，命令会转给那个实例执行。
+
+---
+
 ## 文档
 
 完整用法在 **[docs/使用说明.md](docs/使用说明.md)**：

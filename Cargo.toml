@@ -1,6 +1,6 @@
 [package]
 name = "runany_rs"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 description = "RunAny_RS —— Rust + GPUI 的全局快捷键弹出式（级联）菜单"
 license = "MIT"
@@ -61,6 +61,8 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Input_Ime",
     "Win32_UI_Controls_Dialogs",
     "Win32_Graphics_Dwm",
+    # 跨屏不同 DPI：按光标所在那块显示器取缩放比例（GetDpiForMonitor）
+    "Win32_UI_HiDpi",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",

@@ -3290,6 +3290,7 @@ impl ItemEditor {
             // 运行程序时把选中内容接在命令末尾（只在普通项上出现）
             .when(!is_submenu, |column| {
                 column.child(append_selection_row(node, self.id.clone(), cx))
+                .child(grab_selection_row(node, self.id.clone()))
             })
             // 按住连发：按住触发键不放就反复执行（调音量那种）
             .when(!is_submenu, |column| {
@@ -5286,6 +5287,61 @@ fn auto_icon_row(
 ///
 /// 全局开关在「行为与占位符 → 选中内容」里（决定所有「运行程序」动作的默认值）；
 /// 这里设了就以这里为准 —— 局部优先级高于全局，和「自动图标」那一行是同一套路。
+/// 「执行前是否抓一次选中内容」：否 = 连 Ctrl+C 都不发。
+fn grab_selection_row(node: &settings::ItemSetting, item_id: String) -> AnyElement {
+    let current = match node.grab_selection {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .w(px(if crate::i18n::is_english() { 64. + 34. } else { 64. }))
+                .flex_none()
+                .text_size(px(10.5))
+                .text_color(theme::ui_text_tertiary())
+                .child(crate::i18n::t("获取选中")),
+        )
+        .child(segmented(
+            "edit-grab-selection",
+            &[
+                (0, crate::i18n::t("跟随全局")),
+                (1, crate::i18n::t("开启")),
+                (2, crate::i18n::t("关闭")),
+            ],
+            current,
+            move |value: &u32, window, cx| {
+                let next = match *value {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                };
+                let item_id = item_id.clone();
+                settings::update(cx, |settings| {
+                    if let Some(path) = settings.find_path(&item_id) {
+                        if let Some(item) = settings.node_mut(&path) {
+                            item.grab_selection = next;
+                        }
+                    }
+                });
+                window.refresh();
+            },
+        ))
+        .child(
+            div()
+                .text_size(px(9.5))
+                .text_color(theme::ui_text_tertiary())
+                .child(crate::i18n::t(
+                    "「关闭」= 执行前不发复制键，选中内容按空处理（适合「打开设置」这类）",
+                )),
+        )
+        .into_any_element()
+}
+
 fn append_selection_row(
     node: &settings::ItemSetting,
     item_id: String,

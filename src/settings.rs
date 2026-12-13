@@ -394,10 +394,12 @@ pub enum BuiltinAction {
     OpenQuickSearch,
     /// 明暗主题对调（固定浅 ↔ 固定深；跟随系统时按当前实际效果切）
     ToggleTheme,
+    /// 暂停 / 恢复：暂停期间热键与热字符串全部失效，按键交回系统
+    ToggleSuspend,
 }
 
 impl BuiltinAction {
-    pub const ALL: [BuiltinAction; 11] = [
+    pub const ALL: [BuiltinAction; 12] = [
         BuiltinAction::OpenSettings,
         BuiltinAction::OpenConfigDir,
         BuiltinAction::About,
@@ -409,6 +411,7 @@ impl BuiltinAction {
         BuiltinAction::CopySelection,
         BuiltinAction::OpenQuickSearch,
         BuiltinAction::ToggleTheme,
+        BuiltinAction::ToggleSuspend,
     ];
 
     pub fn key(self) -> &'static str {
@@ -424,6 +427,7 @@ impl BuiltinAction {
             BuiltinAction::CopySelection => "copy-selection",
             BuiltinAction::OpenQuickSearch => "open-quick-search",
             BuiltinAction::ToggleTheme => "toggle-theme",
+            BuiltinAction::ToggleSuspend => "toggle-suspend",
         }
     }
 
@@ -441,6 +445,7 @@ impl BuiltinAction {
             BuiltinAction::CopySelection => "复制选中内容",
             BuiltinAction::OpenQuickSearch => "打开极简搜索框",
             BuiltinAction::ToggleTheme => "切换明暗主题",
+            BuiltinAction::ToggleSuspend => "暂停 / 恢复热键",
         })
     }
 
@@ -889,6 +894,12 @@ pub struct ItemSetting {    pub kind: ItemKind,
     /// `Some` = 这一项自己定 —— 局部优先级高于全局。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub append_selection: Option<bool>,
+    /// 执行前要不要**抓一次选中内容**（发复制键）：`None` = 跟随全局，`Some(false)` = 不抓
+    ///
+    /// 用户要的是：某些项根本不关心选中内容（比如「打开设置」），
+    /// 那就别在它身上发 Ctrl+C —— 有些程序里这一下会被当成别的快捷键。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grab_selection: Option<bool>,
     /// 图标位空着时，要不要按「第一个动作里那个程序」自动取图标：`None` = 跟随全局
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_icon: Option<bool>,
@@ -1062,6 +1073,7 @@ impl Default for ItemSetting {
             repeat: true,
             hotkey_sided: true,
             hotkey_local: String::new(),
+            grab_selection: None,
             hotkey_local_sided: true,
             hotkey_local_when: String::new(),
             hotkey_when: String::new(),
@@ -1481,7 +1493,7 @@ fn default_quick_recent_limit() -> usize {
 }
 
 fn default_quick_search_width() -> f32 {
-    560.0
+    450.0
 }
 
 fn default_quick_search_height() -> f32 {
@@ -1733,6 +1745,8 @@ pub struct MenuSettings {
     /// 菜单项的鼠标悬停提示（显示什么、开不开）
     #[serde(default)]
     pub tooltip: TooltipSettings,
+    /// 备份目录 / 自动备份
+    pub backup: BackupSettings,
     /// 「运行程序」只填文件名时的自动补全（本地可执行文件索引）
     #[serde(default)]
     pub programs: ProgramIndexSettings,
@@ -1793,6 +1807,28 @@ pub struct MenuSettings {
 /// 只是「看一眼」用的：弹菜单时鼠标下面压着的是名字，想确认这一项到底执行什么，
 /// 或者它绑了哪个键，就不用点进去看设置。
 ///
+/// 备份：目录可以自定义，还能每次启动时自动备份并限制保留份数。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupSettings {
+    /// 备份放哪儿。空 = exe 同目录下的 `backups`（纯便携的默认）
+    pub dir: String,
+    /// 每次启动程序时自动备一份
+    pub auto: bool,
+    /// 自动备份最多留几份（超出的从最旧的开始删）
+    pub keep: u32,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self {
+            dir: String::new(),
+            auto: false,
+            keep: 10,
+        }
+    }
+}
+
 /// 内容由一个模板决定（`template`，见 `tip_template`），
 /// `show_*` 那几个老开关只在「老配置迁移」时用一次 —— 它们拼出默认模板。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2777,6 +2813,7 @@ impl MenuSettings {
             show_all_placement: EdgePlacement::default(),
             menu_search: SearchPlace::default(),
             tooltip: TooltipSettings::default(),
+            backup: BackupSettings::default(),
             programs: ProgramIndexSettings::default(),
             everything: EverythingSettings::default(),
             hotstrings: HotstringSettings::default(),
@@ -2836,6 +2873,27 @@ impl Default for MenuSettings {
 
 /// 首次运行时用的那份默认：打包在 exe 里的 `assets/defaults/settings.json` +
 /// `assets/defaults/menu.runa`。解析失败就退回 [`MenuSettings::default`]。
+/// 程序目录下的 `temp`（临时脚本、一次性文件都放这儿，保持纯便携）。
+pub fn portable_temp_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.join("temp");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// 在一份**脱离的** items 里按 id 找项（命令行跨配置执行用）。
+pub fn find_in<'a>(items: &'a [ItemSetting], id: &str) -> Option<&'a ItemSetting> {
+    for item in items {
+        if item.id == id {
+            return Some(item);
+        }
+        if let Some(found) = find_in(&item.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 pub fn bundled_default() -> MenuSettings {
     let mut from_code = MenuSettings::default_from_code();
     if let Some((items, next_id)) = bundled_menu() {
@@ -3238,7 +3296,30 @@ impl MenuSettings {
         if !node.enabled {
             return Vec::new();
         }
-        self.entries_of(&node.children)
+        let mut entries = self.entries_of(&node.children);
+        // 「暂停 / 恢复热键」：默认就摆在托盘菜单里（用户配置里没有也补一条，
+        // 这样老配置不用手改也能用；文字随当前状态变）
+        let exists = entries.iter().any(|entry| {
+            matches!(entry, MenuEntry::Item(item) if item.id.as_ref() == "tray-suspend")
+        });
+        if !exists {
+            let mut item = ItemSetting::item("tray-suspend", crate::suspend::label()).accel("S");
+            item.actions = vec![ActionStep::new(
+                ActionKind::Builtin,
+                BuiltinAction::ToggleSuspend.key(),
+            )];
+            let entry = item.to_entry(self.show_badges, self.show_shortcuts, self.auto_icons);
+            // 放在「设置…」后面，没有就放最前面
+            let at = entries
+                .iter()
+                .position(|entry| {
+                    matches!(entry, MenuEntry::Item(item) if item.id.as_ref() == "tray-settings")
+                })
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            entries.insert(at, entry);
+        }
+        entries
     }
 
     /// 某个子菜单里的那几项（**只**这一支，不带外层）。
@@ -4499,6 +4580,9 @@ pub fn tray_branch() -> ItemSetting {
             ItemSetting::item("tray-settings", crate::i18n::t("设置…"))
                 .accel("P")
                 .action(ActionKind::Builtin, BuiltinAction::OpenSettings.key()),
+            ItemSetting::item("tray-suspend", crate::i18n::t("暂停热键"))
+                .accel("S")
+                .action(ActionKind::Builtin, BuiltinAction::ToggleSuspend.key()),
             ItemSetting::item("custom-1", crate::i18n::t("打开配置目录"))
                 .accel("J")
                 .action(ActionKind::Builtin, "open-config-dir"),
@@ -5624,6 +5708,10 @@ pub fn needs_selection(item: &ItemSetting, global_append: bool) -> bool {
         .any(|step| crate::placeholders::mentions_selection(&step.value))
     {
         return true;
+    }
+    // 这一项自己说了「不抓」：除了动作里明确要 `{selection}`，其余情况都不抓
+    if item.grab_selection == Some(false) {
+        return false;
     }
     // 2) 只有「运行程序」会把选中内容的路径追加到命令行后面，
     //    所以「接上选中内容」这个开关只在有运行程序时才有意义。

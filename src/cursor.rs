@@ -12,6 +12,25 @@ fn fallback_bounds() -> Bounds<Pixels> {
 /// 这里返回的是**客户区**该放的位置；Windows 上窗口还有一圈 8px 非客户区，
 /// 换算成窗口矩形的位置是 `popup.rs` 里做的（减 `layout::FRAME_INSET`）。
 pub fn anchor(cx: &mut App) -> (Point<Pixels>, Bounds<Pixels>, f32) {
+    // **先按光标所在那块显示器算**：跨屏不同 DPI 时，「拿任意一个已有窗口」
+    // 的 scale / bounds 多半来自主屏 —— 在 2.0 的副屏上弹菜单，窗口按 1.0 建，
+    // 物理尺寸翻倍、内容只画左上角，剩下的都是白底（用户截图那块大白板）。
+    if let (Some(scale), Some((left, top, width, height))) = (
+        crate::win32::scale_factor_at_cursor(),
+        crate::win32::monitor_rect_at_cursor(),
+    ) {
+        if scale > 0.0 && width > 0 && height > 0 {
+            let (cursor_x, cursor_y) = crate::win32::cursor_position();
+            return (
+                gpui::point(px(cursor_x as f32 / scale), px(cursor_y as f32 / scale)),
+                Bounds::new(
+                    point(px(left as f32 / scale), px(top as f32 / scale)),
+                    gpui::size(px(width as f32 / scale), px(height as f32 / scale)),
+                ),
+                scale,
+            );
+        }
+    }
     // 借任意一个已有窗口来拿「缩放比例」和「显示器范围」：
     // PlatformDisplay 只暴露 bounds()，缩放比例从 Window::scale_factor() 取。
     let mut display: Option<Bounds<Pixels>> = None;

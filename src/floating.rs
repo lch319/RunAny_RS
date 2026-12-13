@@ -545,6 +545,8 @@ fn spawn(
         // DWM 圆角对 WS_POPUP/TOOLWINDOW 不一定生效，角落会露白；
         // 再用窗口区域硬裁一次，保证四个角一定是透明的（用户截图的白角）
         crate::win32::set_rounded_corners(hwnd, scale);
+        // 去掉 DWM 给这扇窗画的那圈系统阴影：用户要的是「可见部分 = 窗口大小」
+        crate::win32::disable_window_shadow(hwnd);
         crate::win32::clip_round_region(hwnd, size * 0.18, scale);
         // 只挪位置，尺寸交给 gpui（它已按 bounds 建好）：
         // 以前这里又 fit_client_size 又按 size 重设窗口，客户区和窗口矩形

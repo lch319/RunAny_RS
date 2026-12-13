@@ -960,6 +960,10 @@ fn hook_watchdog(started: std::time::Instant, what: &str) {
 }
 
 fn on_key(raw: RawKey) -> bool {
+    // 暂停中：一颗键都不碰（不执行、也不吞），行为回到「没装这个软件」
+    if crate::suspend::active() {
+        return false;
+    }
     let started = std::time::Instant::now();
     // 抬起：先看有没有「`Up` 后缀」的条目要在这一刻触发，再维护按住表
     if !raw.down {

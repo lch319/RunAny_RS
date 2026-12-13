@@ -970,8 +970,14 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_visible(window);
         // 把当前选中文字交给 selection：在我们的窗口里按呼出键时，
-        // 菜单直接用它当「选中的内容」（往自绘输入框发 Ctrl+C 抓不到）
-        crate::selection::remember_local_text(&self.selected_text().unwrap_or_default());
+        // 菜单直接用它当「选中的内容」（往自绘输入框发 Ctrl+C 抓不到）。
+        //
+        // **只在拿到焦点时登记**：设置页 / 编辑窗口里可能有十几个输入框同时
+        // render，不判断的话最后渲染的那个（通常是空的）会把真正选中的覆盖掉
+        // —— 用户报的「只有设置主窗口有效，编辑菜单项 / 自动规则窗口无效」。
+        if self.focus_handle.is_focused(window) {
+            crate::selection::remember_local_text(&self.selected_text().unwrap_or_default());
+        }
         // 失焦监听只能在这里挂（要有 window）。挂一次就够，用标志位记着。
         if !self.blur_hooked {
             self.blur_hooked = true;

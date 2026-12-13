@@ -58,6 +58,8 @@ mod text_menu;
 mod theme;
 mod tip_template;
 mod tooltip;
+mod cli;
+mod suspend;
 mod tray;
 #[cfg(windows)]
 mod window_border;
@@ -309,6 +311,18 @@ fn main() {
         }
         return;
     }
+    // 命令行调用：已经有实例在跑就**不重启**，把命令交过去再自己退出
+    let cli_command = cli::parse();
+    if let Some(cmd) = &cli_command {
+        let exe_name = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.file_name().map(|name| name.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "RunAny_RS.exe".to_string());
+        if win32::other_instance_count(&exe_name) > 0 && cli::relay(cmd) {
+            return;
+        }
+    }
+
     // 单实例：再开一次 exe = **重启**（把老的关掉再接管）。
     // 不做这个的话托盘里会挂两个图标、热键互相抢，用户以为「没生效」。
     {
@@ -322,7 +336,8 @@ fn main() {
 
     boot_mark("进程入口");
 
-    gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
+    let cli_at_launch = cli_command.clone();
+    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         boot_mark("app 起来了");
         // 主窗口要显示的「最近执行」
         let state = cx.new(|_| host::AppState::default());
@@ -331,6 +346,56 @@ fn main() {
         // 设置要在菜单之前装好：窗口池预热时就要按菜单项算层数
         settings::install(cx);
         boot_mark("设置解析完");
+
+        // 命令行：主实例负责接待后续的 `--menu` / `--run` 等
+        cli::start_listener(cx);
+        if let Some(cmd) = cli_at_launch.clone() {
+            // 刚启动就带命令：等菜单预热完再执行，免得撞上半初始化的状态
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(800))
+                    .await;
+                let _ = cx.update(|app| cli::dispatch(app, cmd));
+            })
+            .detach();
+        }
+
+        // 每次启动自动备一份（设置里开着才做），顺带按保留份数清理旧的那几份。
+        // 放到后台线程：备份是几 MB 的复制，别挡着菜单预热。
+        {
+            // 设置在**主线程**读好再交给后台线程：`settings::read` 是 thread_local，
+            // 后台线程读到的会是默认值（开关看着开了却不备份，就是这么来的）。
+            let (auto, keep, dir) = settings::read(|settings| {
+                (
+                    settings.backup.auto,
+                    settings.backup.keep.max(1) as usize,
+                    settings.backup.dir.clone(),
+                )
+            });
+            if auto {
+                cx.spawn(async move |cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1200))
+                        .await;
+                    cx.background_spawn(async move {
+                        match crate::backup::auto_backup_at(
+                            crate::backup::dir_of(&dir).unwrap_or_default(),
+                            keep,
+                        ) {
+                            Ok(Some(name)) => {
+                                crate::runlog::note(&format!("[backup] 自动备份 {name}"))
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                crate::runlog::note(&format!("[backup] 自动备份失败：{err}"))
+                            }
+                        }
+                    })
+                    .detach();
+                })
+                .detach();
+            }
+        }
 
         // 「运行程序只填文件名」怎么变成完整路径：**全交给 Everything**。
         //

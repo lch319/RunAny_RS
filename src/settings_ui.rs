@@ -629,6 +629,14 @@ pub struct SettingsView {
     font_scroll: ScrollHandle,
     /// 「弹出前抓取选中内容」的复制按键输入框
     selection_keys: Entity<TextInput>,
+    /// 备份目录（留空 = exe 同目录的 backups）
+    backup_dir: Entity<TextInput>,
+    /// 自动备份保留份数
+    backup_keep: Entity<TextInput>,
+    /// 极简搜索框的宽度 / 列表最大高度（可自由填写）
+    qs_width: Entity<TextInput>,
+    qs_height: Entity<TextInput>,
+    _backup_sub: Subscription,
     /// 「复制后最多等待」输入框（毫秒）
     selection_wait: Entity<TextInput>,
     /// 悬浮按钮「保持最前」的间隔（毫秒，可自由填）
@@ -783,6 +791,60 @@ impl SettingsView {
         // 「抓取选中内容」的复制按键（改一下立刻生效，下次弹菜单就用新的）
         let keys = settings::read(|settings| settings.selection_copy_keys.clone());
         let selection_keys = cx.new(|cx| TextInput::new(keys, "Ctrl+C", 11.5, cx));
+        let backup_dir_text = settings::read(|settings| settings.backup.dir.clone());
+        let backup_dir = cx.new(|cx| TextInput::new(backup_dir_text, "留空 = 程序目录\\backups", 11.5, cx));
+        let qs_width_text = settings::read(|settings| settings.quick_search.width as i32).to_string();
+        let qs_width = cx.new(|cx| TextInput::new(qs_width_text, "560", 11.5, cx));
+        let qs_width_ref = qs_width.clone();
+        cx.observe(&qs_width, move |_this, _input, cx| {
+            let text = qs_width_ref.read(cx).text();
+            let Some(value) = text.trim().parse::<f32>().ok() else {
+                return;
+            };
+            let value = value.clamp(200.0, 1600.0);
+            if (settings::read(|settings| settings.quick_search.width) - value).abs() > 0.5 {
+                settings::update(cx, |settings| settings.quick_search.width = value);
+            }
+        })
+        .detach();
+        let qs_height_text =
+            settings::read(|settings| settings.quick_search.max_height as i32).to_string();
+        let qs_height = cx.new(|cx| TextInput::new(qs_height_text, "420", 11.5, cx));
+        let qs_height_ref = qs_height.clone();
+        cx.observe(&qs_height, move |_this, _input, cx| {
+            let text = qs_height_ref.read(cx).text();
+            let Some(value) = text.trim().parse::<f32>().ok() else {
+                return;
+            };
+            let value = value.clamp(60.0, 1000.0);
+            if (settings::read(|settings| settings.quick_search.max_height) - value).abs() > 0.5 {
+                settings::update(cx, |settings| settings.quick_search.max_height = value);
+            }
+        })
+        .detach();
+        let backup_keep_text = settings::read(|settings| settings.backup.keep.to_string());
+        let backup_keep = cx.new(|cx| TextInput::new(backup_keep_text, "10", 11.5, cx));
+        let backup_dir_ref = backup_dir.clone();
+        let backup_keep_ref = backup_keep.clone();
+        let _backup_sub = cx.observe(&backup_dir, move |_this, _input, cx| {
+            let dir = backup_dir_ref.read(cx).text();
+            if settings::read(|settings| settings.backup.dir.clone()) != dir {
+                settings::update(cx, |settings| settings.backup.dir = dir);
+            }
+        });
+        cx.observe(&backup_keep, move |this, _input, cx| {
+            let text = backup_keep_ref.read(cx).text();
+            let Some(keep) = text.trim().parse::<u32>().ok() else {
+                return;
+            };
+            let keep = keep.clamp(1, 200);
+            if settings::read(|settings| settings.backup.keep) != keep {
+                settings::update(cx, |settings| settings.backup.keep = keep);
+            }
+            let _ = this;
+            cx.notify();
+        })
+        .detach();
         let keys_sub = {
             let input = selection_keys.clone();
             cx.observe(&input, move |_this, input, cx| {
@@ -1186,6 +1248,11 @@ impl SettingsView {
             profile_scroll: ScrollHandle::new(),
             font_scroll: ScrollHandle::new(),
             selection_keys,
+            backup_dir,
+            backup_keep,
+            qs_width,
+            qs_height,
+            _backup_sub,
             selection_wait,
             float_topmost,
             repeat_delay,
@@ -5751,29 +5818,17 @@ impl SettingsView {
 
         rows.push(section(
             "窗口尺寸",
-            "宽度固定；高度是列表最多能占多高，超过就滚动",
+            "直接填数字（px）；宽度 200–1600，列表最大高度 60–1000。改完重新呼出一次搜索框即可",
             vec![
-                self.slider(
-                    "qs-width",
+                row_with_control(
                     "宽度",
-                    quick.width,
-                    320.0,
-                    1200.0,
-                    20.0,
-                    "px",
-                    |settings, value| settings.quick_search.width = value,
-                    cx,
+                    "搜索框窗口的宽度",
+                    number_field(self.qs_width.clone()),
                 ),
-                self.slider(
-                    "qs-height",
+                row_with_control(
                     "列表最大高度",
-                    quick.max_height,
-                    80.0,
-                    900.0,
-                    20.0,
-                    "px",
-                    |settings, value| settings.quick_search.max_height = value,
-                    cx,
+                    "结果列表最多占多高，超过就滚动",
+                    number_field(self.qs_height.clone()),
                 ),
             ],
         ));
@@ -10621,6 +10676,11 @@ impl SettingsView {
             ),
             section("更新", "问 GitHub 上的最新 release", update_rows),
             section(
+                "命令行调用",
+                "给快捷方式 / 任务计划 / 别的程序用；已经有实例在跑时会把命令转给它，不重启",
+                cli_rows(),
+            ),
+            section(
                 "全局快捷键",
                 "在任何应用里按下都会在鼠标处弹出",
                 vec![div()
@@ -10862,6 +10922,106 @@ impl SettingsView {
         }
 
         let mut rows: Vec<AnyElement> = Vec::new();
+
+        // 备份目录：可手填，也可以弹系统对话框挑
+        rows.push(row_with_control(
+            "备份目录",
+            "留空 = 程序目录下的 backups；也可以填绝对路径放到别的盘",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .w(px(240.))
+                        .h(px(24.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .bg(theme::surface_sunken())
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .child(self.backup_dir.clone()),
+                )
+                .child(ghost_button(
+                    "选择…",
+                    cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        let initial = settings::read(|settings| settings.backup.dir.clone());
+                        if let Some(picked) =
+                            crate::win32::pick_folder_for("选择备份目录", &initial)
+                        {
+                            this.backup_dir.update(cx, |input, cx| {
+                                input.set_text(picked.clone(), cx);
+                            });
+                            settings::update(cx, |settings| settings.backup.dir = picked);
+                            this.backup_note = crate::i18n::t("备份目录已更新").to_string();
+                            this.backups_loaded = false;
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(ghost_button(
+                    "默认",
+                    cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.backup_dir
+                            .update(cx, |input, cx| input.set_text(String::new(), cx));
+                        settings::update(cx, |settings| settings.backup.dir.clear());
+                        this.backups_loaded = false;
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        ));
+
+        // 自动备份：启动时备一份，名称带「自动备份」；只留最近 N 份
+        rows.push(row_with_control(
+            "自动备份",
+            "每次启动程序（含重启）自动备一份，名称带「自动备份」标签，和手动备份分开",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id("auto-backup-switch")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.backup.auto = !settings.backup.auto
+                            });
+                            cx.notify();
+                        }))
+                        .child(switch(settings::read(|settings| settings.backup.auto))),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(crate::i18n::t("最多保留").to_string()),
+                )
+                .child(
+                    div()
+                        .w(px(56.))
+                        .h(px(24.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .bg(theme::surface_sunken())
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .child(self.backup_keep.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(crate::i18n::t("份").to_string()),
+                )
+                .into_any_element(),
+        ));
+
         rows.push(
             div()
                 .px(px(9.))
@@ -12316,6 +12476,113 @@ pub(crate) fn dot(active: bool) -> AnyElement {
             theme::ui_text_tertiary()
         })
         .into_any_element()
+}
+
+/// 一个小号的数字输入框样式（宽度/高度/份数这类自由填写的值）。
+fn number_field(input: Entity<TextInput>) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            div()
+                .w(px(72.))
+                .h(px(24.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .bg(theme::surface_sunken())
+                .border_1()
+                .border_color(theme::border_strong())
+                .child(input),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(theme::ui_text_tertiary())
+                .child("px"),
+        )
+        .into_any_element()
+}
+
+/// 关于页的「命令行调用」：每条一行，点一下就复制整条命令。
+fn cli_rows() -> Vec<AnyElement> {
+    let exe = "RunAny_RS.exe";
+    let lines: Vec<(&str, String)> = vec![
+        ("弹出菜单（当前配置）", format!("{exe} --menu")),
+        ("弹出指定配置的菜单", format!("{exe} --menu 工作")),
+        ("执行某个菜单项（id 或名字）", format!("{exe} --run custom-12")),
+        (
+            "在别的配置里执行",
+            format!("{exe} --run 工作:custom-12"),
+        ),
+        ("打开极简搜索框", format!("{exe} --search")),
+        ("打开设置窗口", format!("{exe} --settings")),
+        (
+            "直接打开某一页（中英文都认）",
+            format!("{exe} --settings 常规"),
+        ),
+    ];
+    let mut rows: Vec<AnyElement> = Vec::new();
+    rows.push(
+        div()
+            .px(px(9.))
+            .py(px(4.))
+            .text_size(px(10.5))
+            .text_color(theme::ui_text_tertiary())
+            .child(crate::i18n::t(
+                "点任意一行复制。菜单项 id 在设置里右键某项 →「复制菜单项 id」拿到",
+            ))
+            .into_any_element(),
+    );
+    for (title, command) in lines {
+        let copy = command.clone();
+        rows.push(
+            div()
+                .id(SharedString::from(format!("cli-{command}")))
+                .px(px(9.))
+                .py(px(5.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::surface_hover()))
+                .on_click(move |_event, _window, _cx: &mut gpui::App| {
+                    crate::win32::write_clipboard_text(&copy);
+                })
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_none()
+                        .text_size(px(10.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(theme::surface_sunken())
+                        .text_size(px(10.5))
+                        .text_color(theme::text_primary())
+                        .child(command),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(9.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(crate::i18n::t("点击复制")),
+                )
+                .into_any_element(),
+        );
+    }
+    rows
 }
 
 pub(crate) fn switch(value: bool) -> AnyElement {
