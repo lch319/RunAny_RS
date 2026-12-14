@@ -972,6 +972,19 @@ pub fn open_item_context(cx: &mut App, id: &str) {
 /// 呼出菜单和搜索栏上的右键是"使用菜单"，加了反而误点。
 pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
     crate::runlog::note(&format!("[ctx] open_item_context id={id} 带添加={with_add}"));
+    // 跨屏右键：菜单还开在原来那块屏上（比如主屏 100%），光标已经在副屏（200%）。
+    // 复用旧窗口改树 + 挪原点，DPI 还是旧的 —— 尺寸差一倍、位置也不对。
+    // 这种情况直接把菜单全收掉，按现在光标的位置和 DPI 重新开一次。
+    if is_open(cx) {
+        let now = win32::scale_factor_at_cursor().unwrap_or_else(|| menu_scale(cx));
+        if (now - menu_scale(cx)).abs() > 0.05 {
+            crate::runlog::note(&format!(
+                "[ctx] 光标在另一块屏（DPI {now} != {}），收掉重开",
+                menu_scale(cx)
+            ));
+            close_all(cx);
+        }
+    }
     focus_menu_of_foreground(cx);
     // 先留一份「这一刻的选中内容」：等会儿点「加到这一项后面」时
     // 全局那份可能已经没了
@@ -3320,6 +3333,38 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         return;
     };
 
+    // **跨屏 DPI 校正**：摆到副屏（200%）后，已显示的那一列会报出真实 2.0。
+    // 继续按 open 时的 1.0 算 targets，位置和尺寸都会差一倍（白底、错位）。
+    // 以窗口报的真实比例为准重算一遍（递归最多一次：比例已经改过了）。
+    {
+        let hwnds: Vec<isize> = cx
+            .try_global::<MenuHost>()
+            .map(|host| {
+                host.menus
+                    .iter()
+                    .flat_map(|menu| menu.slots.iter())
+                    .filter(|slot| slot.on_screen)
+                    .filter_map(|slot| slot.hwnd)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(real) = hwnds
+            .iter()
+            .find_map(|hwnd| win32::scale_factor_of_hwnd(*hwnd))
+        {
+            if (real - scale).abs() > 0.05 && real > 0.1 {
+                crate::runlog::note(&format!("[sync] 跨屏 DPI {scale} -> {real}，重算这一轮"));
+                cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+                    if let Some(live) = host.live.as_mut() {
+                        live.scale = real;
+                    }
+                });
+                sync_with(cx, steal_focus);
+                return;
+            }
+        }
+    }
+
     let t_sync = std::time::Instant::now();
     // 这一轮要画的菜单树是哪一版（尺寸没变、内容变了也要重画）
     let revision = state.read(cx).revision;
@@ -3660,25 +3705,40 @@ fn place(
         // 可见窗口一律交给 `window.resize()`：它排进 executor 之后由 GPUI 自己
         // `SetWindowPos`，WM_SIZE 走的是它认得的那条路，viewport 会跟着改。
         if was_hidden {
-            win32::fit_client_size(hwnd, width, height, scale);
-            // 让 GPUI 自己的 viewport 也跟着对上，**必须在显示之前**：
-            // 窗口刚建出来时 viewport 还是「整块屏幕」（实测 1424×751），
-            // 而真实客户区只有 210×180 —— 直接显示，第一帧就按 1424×751 排版，
-            // 画到框外面的那段被系统裁掉，就是用户说的「菜单显示不全，
-            // 鼠标移上去（触发重画）才全」。
-            slot.handle
-                .update(cx, |_, window, _| {
-                    window.resize(size(px(width), px(height)));
-                })
-                .ok();
-        }
-        if was_hidden {
+            // **先搬到目标位置，再按那里的真实 DPI 定尺寸。**
+            //
+            // 窗口建在我们自己的（隐藏）位置时，DPI 是建窗那一屏的；跨屏（比如
+            // 悬浮按钮拖到 200% 的副屏再右键）必须等窗口真正挪过去，`GetDpiForWindow`
+            // 才会给到 2.0。以前是「先 fit 尺寸、再 move」：GPUI 按 1.0 记下逻辑
+            // bounds，窗口挪到副屏后系统 DPI 变 2.0，GPUI 又按 2.0 把窗口放大一倍 ——
+            // 内容和窗口对不上，就是用户截图里那块白底。
             win32::set_window_opacity(hwnd, 0.0);
             win32::move_window(
                 hwnd,
                 win32::px_to_physical(x - FRAME_INSET, scale),
                 win32::px_to_physical(y, scale),
             );
+            // 挪过去之后的**真实** DPI（跨屏时会和 open 时算的不一样，以它为准）
+            let real = win32::scale_factor_of_hwnd(hwnd).unwrap_or(scale);
+            if (real - scale).abs() > 0.05 {
+                crate::runlog::note(&format!(
+                    "[place] 跨屏 DPI {scale} -> {real}，按新比例重摆 {width}x{height}"
+                ));
+                win32::move_window(
+                    hwnd,
+                    win32::px_to_physical(x - FRAME_INSET, real),
+                    win32::px_to_physical(y, real),
+                );
+            }
+            win32::fit_client_size(hwnd, width, height, real);
+            // 让 GPUI 自己的 viewport 也跟着对上，**必须在显示之前**：
+            // 窗口刚建出来时 viewport 还是「整块屏幕」，直接显示第一帧就按那块
+            // 尺寸排版，画到框外面的那段被裁掉就是「菜单显示不全」。
+            slot.handle
+                .update(cx, |_, window, _| {
+                    window.resize(size(px(width), px(height)));
+                })
+                .ok();
             // 不抢焦点地显示出来（此时 alpha 还是 0）
             win32::show_window(hwnd);
         }
