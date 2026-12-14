@@ -157,17 +157,28 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
         // 圆角是**窗口裁剪区域**实现的（不是 GPUI 的 rounded）：
         // 不设就成了直角方块，和主菜单放一起看着像另一个软件
         crate::win32::set_rounded_corners(hwnd, scale);
-        // 位置 / 尺寸按**光标所在那块屏**的真实 DPI 落下去（跨屏右键时
-        // anchor 的 scale 与窗口实际 DPI 可能不同，以窗口为准）。
+        // 位置 / 尺寸按**光标所在那块屏**的 DPI 落下去。
+        //
+        // **先搬过去，再读真实 DPI**：窗口建窗时在主屏，`GetDpiForWindow` 只会
+        // 给 1.0 —— 先读再算的话，x=1118 这种「按 2.0 算出来的一半」就成了物理
+        // 坐标，窗口落在主屏（日志里 `scale=2 real=1` 就是这个），尺寸也按 1.0
+        // 设小了，露出来的就是那一点点白底。
+        crate::win32::move_window(
+            hwnd,
+            crate::win32::px_to_physical(x, scale),
+            crate::win32::px_to_physical(y, scale),
+        );
         let real = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(scale);
         crate::runlog::note(&format!(
             "[quick] 定位 x={x:.0} y={y:.0} {width:.0}x{height:.0} scale={scale} real={real}"
         ));
-        crate::win32::move_window(
-            hwnd,
-            crate::win32::px_to_physical(x, real),
-            crate::win32::px_to_physical(y, real),
-        );
+        if (real - scale).abs() > 0.05 {
+            crate::win32::move_window(
+                hwnd,
+                crate::win32::px_to_physical(x, real),
+                crate::win32::px_to_physical(y, real),
+            );
+        }
         crate::win32::fit_client_size(hwnd, width, height, real);
         let _ = handle.update(cx, |_view, window, _cx| {
             window.resize(size(px(width), px(height)));
