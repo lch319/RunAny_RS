@@ -163,23 +163,22 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
         // 给 1.0 —— 先读再算的话，x=1118 这种「按 2.0 算出来的一半」就成了物理
         // 坐标，窗口落在主屏（日志里 `scale=2 real=1` 就是这个），尺寸也按 1.0
         // 设小了，露出来的就是那一点点白底。
+        // 位置一律用**锚点给的 scale**（它来自 `GetDpiForMonitor`，是那块屏的
+        // 真实比例）。窗口自己的 `GetDpiForWindow` 在本进程里一直报 1.0
+        // （GPUI 的窗口没跟着系统 DPI 走），拿它换算等于把坐标砍半、又落回主屏。
         crate::win32::move_window(
             hwnd,
             crate::win32::px_to_physical(x, scale),
             crate::win32::px_to_physical(y, scale),
         );
         let real = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(scale);
+        let gpui_scale = handle
+            .update(cx, |_view, window, _cx| window.scale_factor())
+            .unwrap_or(scale);
         crate::runlog::note(&format!(
-            "[quick] 定位 x={x:.0} y={y:.0} {width:.0}x{height:.0} scale={scale} real={real}"
+            "[quick] 定位 x={x:.0} y={y:.0} {width:.0}x{height:.0} scale={scale} real={real} gpui={gpui_scale} hwnd={hwnd:x}"
         ));
-        if (real - scale).abs() > 0.05 {
-            crate::win32::move_window(
-                hwnd,
-                crate::win32::px_to_physical(x, real),
-                crate::win32::px_to_physical(y, real),
-            );
-        }
-        crate::win32::fit_client_size(hwnd, width, height, real);
+        crate::win32::fit_client_size(hwnd, width, height, scale);
         let _ = handle.update(cx, |_view, window, _cx| {
             window.resize(size(px(width), px(height)));
         });
