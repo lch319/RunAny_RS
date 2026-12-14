@@ -1,9 +1,9 @@
 # RunAny_RS
 
-**按一个键，菜单就在鼠标旁边摊开；点一下，操作就跑完了。**
+[RunAny](https://github.com/hui-Zz/RunAny)（AutoHotkey 写）是这套交互的原创者，功能极全。
+本项目是同一套思路的**重写**：界面和配置系统都是重新做的，底层换成 Rust + GPUI 原生渲染。
 
 Windows 上最省事的那一层：常用程序、常用文件夹、常用脚本，全压成「一次按键 + 一次点击」。
-单文件 exe，不需要 AutoHotkey、不需要运行时、不需要安装。
 
 ![弹出菜单](docs/images/menu.png)
 
@@ -69,10 +69,7 @@ cargo build --release   # 产物：target/release/RunAny_RS.exe
 
 ---
 
-## 和原版 RunAny 的关系
-
-[RunAny](https://github.com/hui-Zz/RunAny)（AutoHotkey 写）是这套交互的原创者，功能极全。
-本项目是同一套思路的**重写**：界面和配置系统都是重新做的，底层换成 Rust + GPUI 原生渲染。
+## 和原版 RunAny 的区别
 
 | | 原版 | **RunAny_RS** |
 |---|---|---|
