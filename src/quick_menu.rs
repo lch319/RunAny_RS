@@ -65,8 +65,8 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
     let rows = items.len();
     let height = rows as f32 * ROW_H + PAD * 2.0;
     crate::runlog::note(&format!(
-        "[quick] 打开 {rows} 行，高 {height:.0} 工作区={:?}",
-        crate::win32::monitor_work_area(0)
+        "[quick] 打开 {rows} 行，高 {height:.0} 光标所在显示器={:?}",
+        crate::win32::monitor_rect_at_cursor()
     ));
     // 宽度按最长那条估：以前写死 220，长条目（「把选中的 1 个文件 / 文件夹加到这一项」）
     // 右边就被切掉了 —— 用户报的「右侧没显示完整」
@@ -101,12 +101,15 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
     let mut y = f32::from(cursor.y);
     let screen_right = f32::from(screen.origin.x) + f32::from(screen.size.width);
     let screen_bottom = f32::from(screen.origin.y) + f32::from(screen.size.height);
-    // 往右下弹，放不下就翻到左上
+    // 往右下弹，放不下就翻到左上（**夹到这块屏**，不是夹到 0：
+    // 副屏在主屏左边时坐标是负的，`.max(0.0)` 会把菜单拽回主屏）
+    let screen_left = f32::from(screen.origin.x);
+    let screen_top = f32::from(screen.origin.y);
     if x + width > screen_right {
-        x = (x - width).max(0.0);
+        x = (x - width).max(screen_left);
     }
     if y + height > screen_bottom {
-        y = (y - height).max(0.0);
+        y = (y - height).max(screen_top);
     }
 
     let bounds = Bounds {
@@ -124,7 +127,10 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
             is_movable: false,
             window_min_size: Some(size(px(width), px(height))),
             focus: false,
-            show: true,
+            // **藏起来建、摆好再显示**：`window_bounds` 只是期望值，GPUI 走
+            // `CW_USEDEFAULT` 建出来的窗口默认在主屏 —— 右键菜单会跑到主屏上
+            // （用户报的「右键菜单位置还是错的，显示在主屏」）。
+            show: false,
             window_background: gpui::WindowBackgroundAppearance::Opaque,
             ..Default::default()
         },
@@ -151,6 +157,22 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
         // 圆角是**窗口裁剪区域**实现的（不是 GPUI 的 rounded）：
         // 不设就成了直角方块，和主菜单放一起看着像另一个软件
         crate::win32::set_rounded_corners(hwnd, scale);
+        // 位置 / 尺寸按**光标所在那块屏**的真实 DPI 落下去（跨屏右键时
+        // anchor 的 scale 与窗口实际 DPI 可能不同，以窗口为准）。
+        let real = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(scale);
+        crate::runlog::note(&format!(
+            "[quick] 定位 x={x:.0} y={y:.0} {width:.0}x{height:.0} scale={scale} real={real}"
+        ));
+        crate::win32::move_window(
+            hwnd,
+            crate::win32::px_to_physical(x, real),
+            crate::win32::px_to_physical(y, real),
+        );
+        crate::win32::fit_client_size(hwnd, width, height, real);
+        let _ = handle.update(cx, |_view, window, _cx| {
+            window.resize(size(px(width), px(height)));
+        });
+        crate::win32::show_window(hwnd);
         // 主菜单本身是 TOPMOST，右键菜单不跟着置顶就会被它盖住（用户报的
         // 「右键菜单被置顶菜单挡住」）。这里也设 TOPMOST —— 但**不**代表「钉住」，
         // 它照样点外面就关。
