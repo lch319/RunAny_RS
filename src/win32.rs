@@ -987,22 +987,32 @@ mod imp {
     /// 光标是不是落在这扇窗口上（快捷菜单判断「点外面」用）。
     pub fn cursor_over_hwnd(hwnd: isize) -> bool {
         use windows_sys::Win32::Foundation::POINT;
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, WindowFromPoint};
         if hwnd == 0 {
             return false;
         }
-        let (left, top, width, height) = match window_rect(hwnd) {
-            Some(rect) => rect,
-            None => return false,
-        };
         let mut point = POINT { x: 0, y: 0 };
         unsafe {
             GetCursorPos(&mut point);
         }
-        point.x >= left
-            && point.x <= left + width
-            && point.y >= top
-            && point.y <= top + height
+        // **用系统给的结果，不要自己拿窗口矩形比**。
+        //
+        // 菜单列是按「实际可见高度」裁过区域的：矩形下方那一截不属于可见部分。
+        // 以前这里比的是 `GetWindowRect`，点在裁掉的那截里也算「在菜单上」→
+        // 判定成"没点走"，菜单就不关（用户报的「点空白有概率不关」就是它，
+        // 概率取决于点在没裁到的那块里还是裁掉的角落里）。
+        let under = unsafe { WindowFromPoint(point) } as isize;
+        if under == 0 {
+            return false;
+        }
+        // GPUI 的子窗口 / 交换链窗口都算「落在这扇窗上」
+        let root = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetAncestor(
+                under as windows_sys::Win32::Foundation::HWND,
+                windows_sys::Win32::UI::WindowsAndMessaging::GA_ROOT,
+            )
+        } as isize;
+        root == hwnd || under == hwnd
     }
 
     /// 客户区左上角在屏幕上的位置（物理像素）。
