@@ -105,6 +105,10 @@ pub struct MenuInstance {
     pub(crate) live: Option<Live>,
     pub(crate) pinned: bool,
     grace: Option<std::time::Instant>,
+    /// 打开这张菜单那一刻的鼠标点击计数（`click_tick`）。
+    /// 只有**比它更新**的点击才算「用户在菜单打开之后点了一下」——
+    /// 打开菜单的那一下点击（托盘 / 悬浮按钮）来了也不算「点走了」。
+    open_tick: u64,
     sync_retry: u8,
     /// 这张菜单是**哪套配置**弹出来的（空 = 当前配置的正式名字）
     profile: String,
@@ -245,6 +249,10 @@ static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// 那个线程碰不了 `App`，只能置个旗子；主菜单的监视循环每 60ms 读一次。
 static CLOSE_REQUEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 监视任务的代号：每次打开菜单 `spawn_watchdog` 都 +1，旧任务看到代号变了就退出。
+/// 以前每次呼出都会再起一条循环、旧的又不退，跑得越久后台多出来的循环越多。
+static WATCHDOG_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// 请求关闭主菜单（任何线程都能调）。
 pub fn request_close() {
     CLOSE_REQUEST.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -368,6 +376,7 @@ pub fn init(cx: &mut App) {
             live: None,
             pinned: false,
             grace: None,
+            open_tick: 0,
             sync_retry: 0,
             restore: None,
             profile: String::new(),
@@ -1111,6 +1120,7 @@ fn prepare_open(cx: &mut App, source: &Source) {
                     live: None,
                     pinned: false,
                     grace: None,
+                    open_tick: 0,
                     sync_retry: 0,
                     restore: None,
                     profile: String::new(),
@@ -1447,6 +1457,12 @@ fn open_with(cx: &mut App, source: Source) {
         })
         .detach();
     }
+    // 打开这张菜单的「那一刻」：记下当前点击计数。之后 watchdog 只忽略这**一次**
+    // 点击（打开菜单本身按的那一下，比如点托盘 / 点悬浮按钮），再来的任何点击都算。
+    cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+        host.grace = Some(std::time::Instant::now());
+        host.open_tick = crate::win32::click_tick();
+    });
     spawn_watchdog(cx);
     spawn_selftest(cx);
     spawn_key_script(cx);
@@ -3533,9 +3549,13 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         }
 
         if churn {
-            cx.update_global(|host: &mut MenuHost, _app: &mut App| {
-                host.grace = Some(std::time::Instant::now());
-            });
+            // **只在真正打开菜单时设宽限，展开/收起子菜单不设**。
+            //
+            // 展开二级菜单（或收起来）都会走到 churn。以前这里每次都刷新 grace，
+            // 而 watchdog 在 grace 的 200ms 内是「把点击计数直接同步成当前值、
+            // 这一拍跳过」—— 等于用户在展开子菜单后 200ms 内点外面，那一下
+            // 点击被**永久吞掉**（计数已同步，之后也不会再补判）→ 菜单不关。
+            // 这就是「展开二级菜单后点空白处还是有概率不关闭」的主因。
             if steal_focus {
                 // 收起一列时前台可能已经掉出去了，趁还开着的时候拉回来。
                 keep_focus_inside(cx);
@@ -4431,45 +4451,42 @@ fn spawn_watchdog(cx: &mut App) {
     if !CLOSE_ON_FOCUS_LOST {
         return;
     }
+    // 同一时间只留最新那一条监视（每次 open_with 都会调这里；旧任务不退出的话
+    // 会拿着过期的点击基线继续跑，后台越积越多，判定也更乱）。
+    let generation = WATCHDOG_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     cx.spawn(async move |cx| {
-        // 先等某一列真的拿到前台（最多 2 秒）。**拿不到也别放弃**：菜单是
-        // TOPMOST + `SW_SHOWNOACTIVATE` 显示的，系统偶尔就是不给前台
-        // （`SetForegroundWindow` 被拒），这时候「失焦」这条路整个失效 ——
-        // 用户点菜单外面，菜单一动不动。所以这里记下开菜单那一刻的前台，
-        // 之后靠「前台换了个人」和「鼠标按下的计数」两条路兜住。
+        // **不在入口「等菜单拿到前台」了。**
+        //
+        // 以前这里最多等 2 秒：那 2 秒里完全不看点击，等完又把 `clicks` 初值设成
+        // 当下 —— 这期间用户点外面，那一下就被当成初值吞掉（用户报的
+        // 「点空白有概率不关」的来源之一）。`activated` 改到主循环里持续更新：
+        // 菜单窗口某一拍成为过前台就置真。
         let mut activated = false;
-        let mut start_fg = None;
-        for _ in 0..20 {
-            let Some((foreground, ours, _, pinned)) = focus_snapshot(cx) else {
-                return;
-            };
-            if pinned {
-                // 置顶期间也要**继续看着**：直接 return 会把这条监视任务结束掉，
-                // 用户取消置顶之后就再没人管「点外面该不该关」了（用户报的就是这个）
-                break;
-            }
-            // 不抢焦点模式：我们永远不会拿到前台，等激活是白等 2 秒
-            // （这 2 秒里的点击还会被当成「刚打开」吞掉）
-            if settings::read(|settings| settings.menu_no_focus) {
-                break;
-            }
-            if ours.contains(&foreground) {
-                activated = true;
-                break;
-            }
-            if start_fg.is_none() && foreground != 0 {
-                start_fg = Some(foreground);
-            }
-            cx.background_executor()
-                .timer(Duration::from_millis(100))
-                .await;
-        }
-
+        let mut start_fg: Option<isize> = None;
         // 钩子记的「鼠标被按了几下」。低层鼠标钩子比 60ms 轮询可靠：
         // 一下很快的点击（按住不到 60ms）用 `GetAsyncKeyState` 是捞不到的。
-        let mut clicks = crate::win32::click_tick();
+        //
+        // 初值用**打开菜单那一刻的计数**（`open_tick`），而不是等任务真正跑起来
+        // 再读一次当前值：任务从被 spawn 到第一次 poll 之间如果用户已经点了一下，
+        // 用当前值当初值就会把这一次点击当成"已经看过"而漏掉。
+        let mut clicks = cx.update(|app| {
+            app.try_global::<MenuHost>()
+                .map(|host| host.open_tick)
+                .unwrap_or(0)
+        });
+        if clicks == 0 {
+            clicks = crate::win32::click_tick();
+        }
         let mut misses = 0u8;
         loop {
+            if WATCHDOG_GEN.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                return;
+            }
+            if !still_any_open(cx) {
+                // 菜单全关了（点菜单项 / Esc / 点外面）：这条监视该退出了。
+                // 以前没有这条，每次呼出菜单都会在后台多留一条循环。
+                return;
+            }
             // 每一拍都看一眼「前台在谁身上」：用户点了置顶的菜单1，
             // 「当前菜单」就要跟着换成菜单1（键盘 / 搜索 / 右键都对着它）。
             // 以前这里只判断"是不是在外面"，点了菜单1 也不会切过去，
@@ -4483,11 +4500,17 @@ fn spawn_watchdog(cx: &mut App) {
                     focus_menu_of_foreground(app);
                 }
             });
-            let Some((foreground, ours, grace, pinned)) = focus_snapshot(cx) else {
+            let Some((foreground, ours, _grace, pinned)) = focus_snapshot(cx) else {
                 return;
             };
-            // 刚显示/藏过窗口：这几百毫秒里的失焦不算「用户点走了」
-            let settled = grace.map_or(true, |at| at.elapsed() >= FOCUS_GRACE);
+            // 激活判定：菜单窗口成为过前台就记下（不再阻塞等待）
+            if !activated && ours.contains(&foreground) {
+                activated = true;
+            }
+            // 记下「开菜单那一刻用户正在用的程序」：失焦判定靠它
+            if start_fg.is_none() && foreground != 0 && !ours.contains(&foreground) {
+                start_fg = Some(foreground);
+            }
             // 右键小窗那边判定「用户点到外面了」时会置这个旗子
             if CLOSE_REQUEST.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 // 只收没置顶的那几张（置顶的留着）
@@ -4495,6 +4518,11 @@ fn spawn_watchdog(cx: &mut App) {
                 if !still_any_open(cx) {
                     return;
                 }
+                clicks = crate::win32::click_tick();
+                misses = 0;
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
                 continue;
             }
             // 置顶的菜单自己不用管"点外面"；但**别的**（没置顶的）菜单照样要收，
@@ -4508,39 +4536,43 @@ fn spawn_watchdog(cx: &mut App) {
                     .await;
                 continue;
             }
-            if !settled {
-                clicks = crate::win32::click_tick();
-                misses = 0;
-                cx.background_executor()
-                    .timer(Duration::from_millis(60))
-                    .await;
-                continue;
-            }
 
             // 1) 点在菜单外面：最可靠的一条 —— 又按了一下鼠标，而光标不在我们
             //    任何一个窗口上（菜单列、提示卡、设置窗口都算「里面」）。
             //    不依赖前台有没有变，所以「菜单根本没抢到前台」时照样能收。
             let now_clicks = crate::win32::click_tick();
-            // 宽限期内（刚弹出来 / 刚换成右键菜单 / 刚拖过）那一下点击不算「点走了」：
-            // 托盘右键就是这么把置顶菜单关掉的
-            // 只认**菜单自己那几扇窗**：设置页、编辑窗口也是本进程的窗口，
-            // 用 `cursor_over_self()` 判断的话，点它们会被当成「点在菜单里」，
-            // 菜单就赖着不走了
-            let over_menu = if now_clicks != clicks {
-                let slots: Vec<isize> = cx
-                    .update(|app| {
-                        all_menu_windows(app)
-                    });
-                slots.into_iter().any(crate::win32::cursor_over_hwnd)
-            } else {
-                false
-            };
             if now_clicks != clicks {
-                let over_quick = crate::quick_menu::is_open() && crate::quick_menu::cursor_over();
+                // **只忽略打开菜单的那一下点击**（它的计数就是 `open_tick`）。
+                //
+                // 以前这里是「churn 后 200ms 内整段忽略」：展开/收起子菜单会 churn
+                // → 刷新 grace → 这 200ms 里点外面，click 计数直接被同步成当前值，
+                // 那一下**永久丢失** → 菜单不关（用户报的
+                // 「展开二级菜单后点空白处有概率不关闭」主因）。
+                let open_tick = cx.update(|app| {
+                    app.try_global::<MenuHost>()
+                        .map(|host| host.open_tick)
+                        .unwrap_or(0)
+                });
+                if now_clicks == open_tick {
+                    clicks = now_clicks;
+                    misses = 0;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+                    continue;
+                }
+                // 只认**菜单自己那几扇窗**：设置页、编辑窗口也是本进程的窗口，
+                // 用 `cursor_over_self()` 判断的话，点它们会被当成「点在菜单里」，
+                // 菜单就赖着不走了
+                let over_menu = {
+                    let slots: Vec<isize> = cx.update(|app| all_menu_windows(app));
+                    slots.into_iter().any(crate::win32::cursor_over_hwnd)
+                };
+                let over_quick =
+                    crate::quick_menu::is_open() && crate::quick_menu::cursor_over();
                 if std::env::var_os("GPUI_MENU_DEBUG_WATCH").is_some() {
                     eprintln!(
-                        "[watch] click {} over_menu={over_menu} over_quick={over_quick} settled={settled} frozen={}",
-                        now_clicks,
+                        "[watch] click {now_clicks} open_tick={open_tick} over_menu={over_menu} over_quick={over_quick} frozen={}",
                         crate::popup::is_frozen()
                     );
                 }
@@ -4549,17 +4581,17 @@ fn spawn_watchdog(cx: &mut App) {
                     if crate::quick_menu::is_open() {
                         crate::quick_menu::close_raw();
                     }
-                    // 冻结状态（右键小窗开着）下也照样收 —— 以前这里被 `settled`
-                    // 和冻结挡着，表现成「点外面怎么点都不消失」
-                    if settled || crate::popup::is_frozen() {
-                        let _ = cx.update(|app| close_unpinned(app));
-                        if !still_any_open(cx) {
-                            return;
-                        }
-                        clicks = crate::win32::click_tick();
-                        misses = 0;
-                        continue;
+                    // 不再有「宽限期内不算」这一说：新点击一律算点外面
+                    let _ = cx.update(|app| close_unpinned(app));
+                    if !still_any_open(cx) {
+                        return;
                     }
+                    clicks = crate::win32::click_tick();
+                    misses = 0;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+                    continue;
                 }
             }
             clicks = now_clicks;
@@ -4583,6 +4615,9 @@ fn spawn_watchdog(cx: &mut App) {
                         return;
                     }
                     misses = 0;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
                     continue;
                 }
             } else {
