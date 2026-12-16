@@ -85,6 +85,17 @@ fn apply_autofill_mode(id: &str, mode: settings::AutoFillMode, cx: &mut App) {
     AUTOFILL_ARM.with(|slot| slot.set(None));
 }
 
+/// 图标缓存补建完 / 其他需要重画所有编辑窗口的时候调一下。
+pub fn refresh_all(cx: &mut App) {
+    let handles = cx
+        .try_global::<ItemEditorHandle>()
+        .map(|handle| handle.0.clone())
+        .unwrap_or_default();
+    for (_, _, handle) in handles {
+        let _ = handle.update(cx, |_, window, _| window.refresh());
+    }
+}
+
 pub fn window_alive(cx: &mut App) -> bool {
     let handles = cx
         .try_global::<ItemEditorHandle>()

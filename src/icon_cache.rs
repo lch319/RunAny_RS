@@ -117,10 +117,10 @@ fn badge_for_inner(value: &str, allow_build: bool) -> Option<String> {
         return hit;
     }
     let found = match lookup(&key) {
-        Some(icon) => icon,
+        Some(png) => Some(png),
         // **现算很贵**：解析程序路径（可能要问 Everything）+ 抠图标 + 存盘，
         // 实测一条 100~200ms。菜单里 20 多项就是 4 秒 —— 用户体感「按了没反应」。
-        // 这里直接放弃，让启动时的后台 `warm` 慢慢补；补完会重画设置页和菜单。
+        // 这里直接放弃，让后台 `warm` 慢慢补；补完会重画设置页和菜单。
         None if !allow_build => return None,
         None => build(&key),
     };
@@ -128,12 +128,24 @@ fn badge_for_inner(value: &str, allow_build: bool) -> Option<String> {
     found
 }
 
-/// `Some(None)` = 查过，这条路没有图标；`None` = 索引里没有，得现算。
-fn lookup(key: &str) -> Option<Option<String>> {
+/// 索引里查到的结果。
+///
+/// 只返回**拿到真文件**的情况：索引里有记录但 png 不在（用户清过图标目录、
+/// 或上次写到一半没落盘）必须返回 `None`，让调用方重新抠一张。
+/// 以前这里返回 `Some(None)`，外层当成「查过、这条路没有图标」就不再重建 ——
+/// 索引里的那一条就成了永久死记录（用户报的「明明有图标的程序比如
+/// WorkBuddy.exe 却一直显示不出图标」）。
+fn lookup(key: &str) -> Option<String> {
     let file = index().lock().unwrap().get(key)?.clone();
-    let path = dir()?.join(&file);
-    // png 被删了（用户清了 Icon 目录）就当没缓存，重新抠一张
-    Some(path.exists().then(|| path.to_string_lossy().into_owned()))
+    let dir = dir()?;
+    let path = dir.join(&file);
+    if path.exists() {
+        Some(path.to_string_lossy().into_owned())
+    } else {
+        // 顺带把死记录清掉：免得索引越写越大
+        index().lock().unwrap().remove(key);
+        None
+    }
 }
 
 fn build(key: &str) -> Option<String> {
@@ -231,4 +243,50 @@ mod tests {
     fn the_key_squeezes_whitespace() {
         assert_eq!(key_of("  a.exe   --flag "), "a.exe --flag");
     }
+}
+
+
+/// 菜单项改动之后，**防抖地在后台补图标**，补完让设置页 / 编辑窗口 / 菜单重画。
+///
+/// 以前图标只靠「启动时 / 导入后」那两轮 `warm` 来建 —— 在编辑窗口里新建一项、
+/// 选了「自动图标 → 用程序图标」，后台根本没人给它抠这张 png，所以肉眼看就是
+/// 「新建的项没有图标，一部分程序永远获取不到」（要重启才补）。
+///
+/// 多次改动只认最后一次：350ms 内再改就取代上一次（拖排序时不至于每挪一下就扫一遍）。
+static WARM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 当前有没有一条正在「等 350ms 后再跑」的任务：有就只更新它的取件处，不重复起。
+static WARM_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 取件处：只留最后一次请求（拖排序时连续几十次改动也只扫一遍）。
+static WARM_JOB: std::sync::Mutex<Option<(Vec<crate::settings::ItemSetting>, bool)>> =
+    std::sync::Mutex::new(None);
+
+pub fn request_warm(cx: &mut gpui::App, items: &[crate::settings::ItemSetting], auto_icons: bool) {
+    WARM_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut slot) = WARM_JOB.lock() {
+        *slot = Some((items.to_vec(), auto_icons));
+    }
+    if WARM_WAITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    cx.spawn(async move |cx| loop {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(350))
+            .await;
+        let job = WARM_JOB.lock().ok().and_then(|mut slot| slot.take());
+        let Some((items, auto_icons)) = job else {
+            WARM_WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
+            return;
+        };
+        let job = items;
+        cx.background_executor()
+            .spawn(async move {
+                warm(&job, auto_icons);
+            })
+            .await;
+        let _ = cx.update(|app| {
+            crate::settings_ui::repaint_trees(app);
+            crate::item_editor::refresh_all(app);
+        });
+    })
+    .detach();
 }

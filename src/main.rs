@@ -423,8 +423,11 @@ fn main() {
                         icon_cache::warm(&items, auto_icons);
                     })
                     .await;
-                // 补齐之后让设置页重画一次（菜单每次呼出都会重建，不用管）
-                let _ = cx.update(settings_ui::repaint_trees);
+                // 补齐之后让设置页 / 编辑窗口重画一次（菜单每次呼出都会重建，不用管）
+                let _ = cx.update(|app| {
+                    settings_ui::repaint_trees(app);
+                    item_editor::refresh_all(app);
+                });
             })
             .detach();
         }

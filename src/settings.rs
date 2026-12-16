@@ -6402,6 +6402,8 @@ pub fn update<R>(cx: &mut App, f: impl FnOnce(&mut MenuSettings) -> R) -> R {
         cx.notify();
         (result, store.value.clone(), before)
     });
+    // 菜单树变了（新建 / 改动作 / 改图标设置）：后面要补一次图标，也在下面记撤销步
+    let items_changed = before.items != snapshot.items;
     // 菜单树变了就记一步（撤销用）。配色 / 滑条那些不动菜单树的改动不记。
     if !SUPPRESS_UNDO.with(|flag| flag.get())
         && (before.items != snapshot.items || before.next_id != snapshot.next_id)
@@ -6418,6 +6420,12 @@ pub fn update<R>(cx: &mut App, f: impl FnOnce(&mut MenuSettings) -> R) -> R {
     apply_palette_of_current();
     bump_revision();
     save(&snapshot);
+    // 菜单项变了（新建 / 改动作 / 改图标设置）：后台补一次图标。
+    // 新项在编辑窗口里选了「自动图标 → 用程序图标」时，以前没有任何时机去抠
+    // 那张 png（只有启动 / 导入时 warm 一轮），所以新加的项永远没有图标。
+    if items_changed {
+        crate::icon_cache::request_warm(cx, &snapshot.items, snapshot.auto_icons);
+    }
     // 快捷键可能刚被改过：对齐一下系统注册表（幂等，没变就一个系统调用都不发）
     crate::hotkey::sync(cx);
     // 热字符串的短语 / 提示参数可能刚被改过：重新编译规则
