@@ -177,6 +177,17 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("显示分隔线", "Show separators");
         m.insert("关掉后会跳过所有分隔线", "Skips every separator when off");
         m.insert("自动取程序图标", "Auto program icons");
+        // 加速键自动分配
+        m.insert("自动加速键", "Auto accelerator keys");
+        m.insert("名称里的字母", "Letter in name");
+        m.insert("首字首拼", "Initial (pinyin)");
+        m.insert("智能组合", "Smart mix");
+        m.insert("顺序编号", "Sequential number");
+        m.insert("随机字母", "Random letter");
+        m.insert("首拼", "Initial");
+        m.insert("智能", "Smart");
+        m.insert("编号", "Number");
+        m.insert("随机", "Random");
         m.insert("图标位空着时，用第一个「运行程序」动作里那个 exe 的图标（单项可以在编辑窗口里关掉）", "When the icon slot is empty, use the exe icon from the first Run action");
         m.insert("图标大小", "Icon size");
         m.insert("菜单项左侧的小方块", "The small square on the left of each row");

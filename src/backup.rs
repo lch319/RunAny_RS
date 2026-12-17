@@ -260,6 +260,8 @@ pub fn restore(name: &str) -> Result<String, String> {
     if let Some(menus) = crate::menu_files::dir() {
         std::fs::create_dir_all(&menus).map_err(|err| err.to_string())?;
         if let Ok(entries) = std::fs::read_dir(source.join("menus")) {
+            // 先把备份里那几份配置原样拷回去，并记下它们的名字
+            let mut restored: Vec<String> = Vec::new();
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|ext| ext.to_str()) != Some(crate::menu_files::EXT) {
@@ -267,6 +269,26 @@ pub fn restore(name: &str) -> Result<String, String> {
                 }
                 if let Some(file) = path.file_name() {
                     std::fs::copy(&path, menus.join(file)).map_err(|err| err.to_string())?;
+                    restored.push(file.to_string_lossy().to_string());
+                }
+            }
+            // 备份之后新建的配置（备份里没有的 .runa）删掉：恢复是一份**完整快照**，
+            // 只盖掉同名文件的话，多出来的配置会让界面看着像「恢复了一半」。
+            // 备份里一份 .runa 都没有就不动（老备份 / 文件被清空的极端情况）。
+            if !restored.is_empty() {
+                if let Ok(current) = std::fs::read_dir(&menus) {
+                    for entry in current.flatten() {
+                        let path = entry.path();
+                        if path.extension().and_then(|ext| ext.to_str())
+                            != Some(crate::menu_files::EXT)
+                        {
+                            continue;
+                        }
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if !restored.iter().any(|keep| keep == &name) {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
                 }
             }
         }

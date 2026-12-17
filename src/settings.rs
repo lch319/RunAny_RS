@@ -1314,7 +1314,25 @@ impl ItemSetting {
     ///
     /// `show_badges` / `show_shortcuts` 传的是**全局**设置；
     /// 单项自己设了（`Some`）就按自己的来，优先级高于全局。
-    fn to_entry(&self, show_badges: bool, show_shortcuts: bool, auto_icons: bool) -> MenuEntry {
+    fn to_entry(
+        &self,
+        show_badges: bool,
+        show_shortcuts: bool,
+        auto_icons: bool,
+        auto_accel: AutoAccel,
+    ) -> MenuEntry {
+        self.to_entry_full(show_badges, show_shortcuts, auto_icons, auto_accel, None)
+    }
+
+    /// 同上，外加「这一项在同列里分到的自动加速键」（见 `assign_auto_accels`）。
+    fn to_entry_full(
+        &self,
+        show_badges: bool,
+        show_shortcuts: bool,
+        auto_icons: bool,
+        auto_accel: AutoAccel,
+        assigned: Option<char>,
+    ) -> MenuEntry {
         if self.kind == ItemKind::Label {
             return MenuEntry::Label(self.label.clone().into());
         }
@@ -1347,8 +1365,9 @@ impl ItemSetting {
         if !self.note.trim().is_empty() {
             item = item.note(self.note.trim().to_string());
         }
-        // 加速键不进「显示图标位」那个开关：它是键盘入口，不是一个装饰
-        if let Some(accel) = accel_char(&self.accel) {
+        // 加速键不进「显示图标位」那个开关：它是键盘入口，不是一个装饰。
+        // 自己填了就以自己填的为准，留空才用同列里自动分配到的那个。
+        if let Some(accel) = accel_char(&self.accel).or(assigned) {
             item = item.accel(accel.to_string());
         }
         // 右边那一列文字：设了真实快捷键就显示它（那个才是按下去会生效的），
@@ -1361,11 +1380,26 @@ impl ItemSetting {
         } else if shortcuts && !self.shortcut.trim().is_empty() {
             item = item.shortcut(self.shortcut.trim().to_string());
         }
+        // 子菜单的子项也按同一规则自动分配（同层之间不重复；只算显示得出来的项）
+        let child_refs: Vec<&ItemSetting> = self
+            .children
+            .iter()
+            .filter(|child| child.enabled)
+            .collect();
+        let child_accels = assign_auto_accels(&child_refs, auto_accel);
         let children: Vec<MenuEntry> = self
             .children
             .iter()
             .filter(|child| child.enabled)
-            .map(|child| child.to_entry(show_badges, show_shortcuts, auto_icons))
+            .map(|child| {
+                child.to_entry_full(
+                    show_badges,
+                    show_shortcuts,
+                    auto_icons,
+                    auto_accel,
+                    child_accels.get(child.id.as_str()).copied(),
+                )
+            })
             .collect();
         if !children.is_empty() {
             item = item.submenu(children);
@@ -1540,6 +1574,70 @@ pub enum QuickSearchMode {
     Recent,
 }
 
+/// 加速键留空时的自动分配规则。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoAccel {
+    /// 不自动分配（默认：和以前一样，只显示手填的）
+    #[default]
+    Off,
+    /// 名称里按顺序轮到的第一个还没被同列占用的字母（A–Z）
+    Letter,
+    /// 名称开头第一个字的首字母：字母直接用；汉字取拼音首字母
+    Initial,
+    /// 智能组合：首字母 → 名称里第一个空闲字母 → 顺序编号（1–9、0）
+    Smart,
+    /// 顺序编号：同列按顺序给 1、2、3…（满了用 0）
+    Number,
+    /// 随机：从 A–Z 里随机挑一个还没被占用的字母
+    Random,
+}
+
+impl AutoAccel {
+    pub const ALL: [AutoAccel; 6] = [
+        AutoAccel::Off,
+        AutoAccel::Letter,
+        AutoAccel::Initial,
+        AutoAccel::Smart,
+        AutoAccel::Number,
+        AutoAccel::Random,
+    ];
+
+    pub fn label(self) -> &'static str {
+        crate::i18n::t(match self {
+            AutoAccel::Off => "关闭",
+            AutoAccel::Letter => "名称里的字母",
+            AutoAccel::Initial => "首字首拼",
+            AutoAccel::Smart => "智能组合",
+            AutoAccel::Number => "顺序编号",
+            AutoAccel::Random => "随机字母",
+        })
+    }
+
+    /// 设置页那条分段按钮上的短名（宽度有限）
+    pub fn short_label(self) -> &'static str {
+        crate::i18n::t(match self {
+            AutoAccel::Off => "关",
+            AutoAccel::Letter => "字母",
+            AutoAccel::Initial => "首拼",
+            AutoAccel::Smart => "智能",
+            AutoAccel::Number => "编号",
+            AutoAccel::Random => "随机",
+        })
+    }
+
+    pub fn desc(self) -> &'static str {
+        crate::i18n::t(match self {
+            AutoAccel::Off => "不自动分配，只认你在菜单项里手填的加速键",
+            AutoAccel::Letter => "取名称里按顺序轮到的第一个还没被占用的字母（同列之间不重复）",
+            AutoAccel::Initial => "取名称第一个字的首字母：汉字用拼音首字母（如「设置」→ S），字母直接用它",
+            AutoAccel::Smart => "先试首字首拼，被占了就从名称里找空闲字母，再不行按顺序编号",
+            AutoAccel::Number => "同列里按顺序编号：1、2、3…（数字也能当加速键，按一下直接到）",
+            AutoAccel::Random => "从没被占用的字母里随机挑一个",
+        })
+    }
+}
+
 /// 所有可调项。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1685,6 +1783,10 @@ pub struct MenuSettings {
     pub show_shortcuts: bool,
     pub show_badges: bool,
     pub show_separators: bool,
+    /// 菜单项的加速键留空时，要不要自动分配、按什么规则分（只影响显示，
+    /// **不写进配置**：每次建菜单现算，改规则 / 改名称立刻跟着变）。
+    #[serde(default)]
+    pub auto_accel: AutoAccel,
     /// 弹出菜单前先抓一次「当前选中的内容」（注入复制键，抓完还原剪贴板）
     pub selection_enabled: bool,
     /// 抓取时注入的复制按键（终端里 Ctrl+C 是「中断」，可以改成 Ctrl+Insert）
@@ -2792,6 +2894,7 @@ impl MenuSettings {
             show_shortcuts: true,
             show_badges: true,
             show_separators: true,
+            auto_accel: AutoAccel::default(),
             selection_enabled: true,
             selection_copy_keys: "Ctrl+C".to_string(),
             selection_wait_ms: 120,
@@ -3308,7 +3411,7 @@ impl MenuSettings {
                 ActionKind::Builtin,
                 BuiltinAction::ToggleSuspend.key(),
             )];
-            let entry = item.to_entry(self.show_badges, self.show_shortcuts, self.auto_icons);
+            let entry = item.to_entry(self.show_badges, self.show_shortcuts, self.auto_icons, self.auto_accel);
             // 放在「设置…」后面，没有就放最前面
             let at = entries
                 .iter()
@@ -3354,7 +3457,7 @@ impl MenuSettings {
         } else {
             items
         };
-        let mut entries: Vec<MenuEntry> = items
+        let visible: Vec<&ItemSetting> = items
             .iter()
             .filter(|item| !is_hidden_branch(&item.id))
             .filter(|item| item.enabled)
@@ -3366,7 +3469,20 @@ impl MenuSettings {
             })
             // 「不显示分隔线」只藏装饰用的横线，多列符是排版，留着
             .filter(|item| self.show_separators || !item.is_plain_separator())
-            .map(|item| item.to_entry(self.show_badges, self.show_shortcuts, self.auto_icons))
+            .collect();
+        // 加速键留空的项，按设置里的规则在这**同一列**里自动分一个（不重复）
+        let accels = assign_auto_accels(&visible, self.auto_accel);
+        let mut entries: Vec<MenuEntry> = visible
+            .into_iter()
+            .map(|item| {
+                item.to_entry_full(
+                    self.show_badges,
+                    self.show_shortcuts,
+                    self.auto_icons,
+                    self.auto_accel,
+                    accels.get(item.id.as_str()).copied(),
+                )
+            })
             // 连续分隔线只留一根（关掉中间项之后很容易出现）
             .fold(Vec::new(), |mut acc: Vec<MenuEntry>, entry| {
                 let is_sep = matches!(entry, MenuEntry::Separator);
@@ -3639,6 +3755,7 @@ impl MenuSettings {
             self.show_badges,
             self.show_shortcuts,
             self.auto_icons,
+            self.auto_accel,
         ))
     }
 
@@ -4503,6 +4620,114 @@ pub fn accel_char(text: &str) -> Option<char> {
         .then(|| first.to_ascii_uppercase())
 }
 
+// ---------------------------------------------------------------------------
+// 加速键自动分配（`AutoAccel`）
+// ---------------------------------------------------------------------------
+
+/// 给**同一列**（同一个菜单容器里的可见项）按规则分派加速键，返回 `项 id → 字母`。
+///
+/// 规则：
+/// - 自己填了加速键的项先占位（`used`），自动分配不会抢它的字母；
+/// - 分隔线 / 分隔标记不参与；
+/// - 只补「留空」的项；分不到的留空（不会覆盖手填的）。
+fn assign_auto_accels(list: &[&ItemSetting], rule: AutoAccel) -> std::collections::HashMap<String, char> {
+    let mut out = std::collections::HashMap::new();
+    if rule == AutoAccel::Off {
+        return out;
+    }
+    let mut used: std::collections::HashSet<char> = std::collections::HashSet::new();
+    for item in list {
+        if let Some(ch) = accel_char(&item.accel) {
+            used.insert(ch);
+        }
+    }
+    for item in list {
+        if accel_char(&item.accel).is_some() {
+            continue;
+        }
+        if !matches!(item.kind, ItemKind::Item | ItemKind::Submenu) {
+            continue;
+        }
+        if let Some(ch) = pick_auto_accel(&item.label, rule, &used, &item.id) {
+            used.insert(ch);
+            out.insert(item.id.clone(), ch);
+        }
+    }
+    out
+}
+
+/// 名称里第一个「像样的」字符：跳过空白和装饰性符号（emoji、引号、箭头之类）。
+fn first_meaningful_char(label: &str) -> Option<char> {
+    label
+        .trim()
+        .chars()
+        .find(|ch| ch.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(ch))
+}
+
+fn pick_letter_in_label(label: &str, used: &std::collections::HashSet<char>) -> Option<char> {
+    for ch in label.chars() {
+        if ch.is_ascii_alphabetic() {
+            let upper = ch.to_ascii_uppercase();
+            if !used.contains(&upper) {
+                return Some(upper);
+            }
+        }
+    }
+    None
+}
+
+fn pick_initial(label: &str, used: &std::collections::HashSet<char>) -> Option<char> {
+    let first = first_meaningful_char(label)?;
+    let initial = if first.is_ascii_alphanumeric() {
+        Some(first.to_ascii_uppercase())
+    } else {
+        crate::win32::pinyin_initial(first)
+    }?;
+    (!used.contains(&initial)).then_some(initial)
+}
+
+fn pick_number(used: &std::collections::HashSet<char>) -> Option<char> {
+    ('1'..='9')
+        .chain(std::iter::once('0'))
+        .find(|ch| !used.contains(ch))
+}
+
+fn pick_random(used: &std::collections::HashSet<char>, seed: &str) -> Option<char> {
+    // 不引 rand：用 id 的 FNV 哈希选个起点，从那儿往后找第一个没被占用的字母
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in seed.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let start = (hash % 26) as u8;
+    for step in 0..26u8 {
+        let letter = b'A' + (start + step) % 26;
+        let ch = letter as char;
+        if !used.contains(&ch) {
+            return Some(ch);
+        }
+    }
+    None
+}
+
+fn pick_auto_accel(
+    label: &str,
+    rule: AutoAccel,
+    used: &std::collections::HashSet<char>,
+    seed: &str,
+) -> Option<char> {
+    match rule {
+        AutoAccel::Off => None,
+        AutoAccel::Letter => pick_letter_in_label(label, used),
+        AutoAccel::Initial => pick_initial(label, used),
+        AutoAccel::Smart => pick_initial(label, used)
+            .or_else(|| pick_letter_in_label(label, used))
+            .or_else(|| pick_number(used)),
+        AutoAccel::Number => pick_number(used),
+        AutoAccel::Random => pick_random(used, seed),
+    }
+}
+
 /// 内置默认菜单：三级级联 + 几种动作示例。
 ///
 /// 顶层里 `最近打开 / 编辑 / 视图` 是子菜单（不配动作），其余是普通项。
@@ -5330,7 +5555,9 @@ fn fallback_after_delete(remaining: &[String]) -> String {
 /// - 删的是已提交的那份：换一份还在的（优先「默认」），顺手清掉指向它的预览；
 /// - 删的是别的：什么都不动。
 pub fn delete_profile(cx: &mut App, name: &str) -> Result<(), String> {
-    let (current, pending) = read(|settings| (settings.effective_profile(), settings.pending_profile.clone()));
+    let (current, pending) = read(|settings| {
+        (settings.effective_profile(), settings.pending_profile.clone())
+    });
     // 最后一份不给删：删完这个目录就空了，用户连「切回去」都没得切
     if crate::menu_files::list().len() <= 1 {
         return Err(crate::i18n::either(
@@ -5339,56 +5566,59 @@ pub fn delete_profile(cx: &mut App, name: &str) -> Result<(), String> {
         )
         .to_string());
     }
-    crate::menu_files::delete(name).map_err(|err| err.to_string())?;
-
     let deleted_current = name == current;
     let deleted_pending = pending.as_deref() == Some(name);
     if !deleted_current && !deleted_pending {
+        crate::menu_files::delete(name).map_err(|err| err.to_string())?;
         return Ok(());
     }
 
-    // 已提交的那份被删了：换一份还在的顶上
-    let fallback = if deleted_current {
-        Some(fallback_after_delete(&crate::menu_files::list()))
+    // 删文件之前先想清楚「删完之后，界面该显示哪一份、内存里该装哪一套菜单项」。
+    //
+    // **以前这里顺序反了**：先 `update(menu_profile = fallback)`（内部 save 会把
+    // 内存里那份 — 也就是刚被删掉的配置的 items — 写进 `menus/<fallback>.runa`），
+    // 然后再去 load(fallback)。结果 fallback 那份文件被刚删掉的内容盖掉了：
+    // 用户看到的就是「删了『默认』，留下的副本名字还在、内容却变成了另一套 /
+    // 另一套的内容丢了」（群友报的删除配置错乱）。
+    // 现在：先把目标那份的内容读出来，**在同一次 update 里**把
+    // menu_profile 和菜单项一起换好，save 写去的正好是它自己的内容。
+    crate::menu_files::delete(name).map_err(|err| err.to_string())?;
+
+    // 已提交的那份被删了：换一份还在的顶上（「默认」优先）
+    let fallback = deleted_current.then(|| fallback_after_delete(&crate::menu_files::list()));
+    // 预览状态：预览的正好被删了 → 丢掉预览；否则保留（但若正好等于新的 menu_profile 就不算预览了）
+    let mut pending_after: Option<String> = if deleted_pending { None } else { pending };
+    if let (Some(fallback), Some(preview)) = (&fallback, &pending_after) {
+        if preview == fallback {
+            pending_after = None;
+        }
+    }
+    // 最终界面显示的那份 = 还有效的预览，否则 fallback / 当前那份
+    let shown_after = pending_after
+        .clone()
+        .unwrap_or_else(|| fallback.clone().unwrap_or_else(|| current.clone()));
+    // 没有预览时，内存里换成「要显示的那份」的内容（有预览就保留预览的 items）
+    let loaded = if pending_after.is_none() {
+        crate::menu_files::load(&shown_after).map(|file| (file.items, file.next_id))
     } else {
         None
     };
-    let reload = if deleted_pending {
-        // 预览的那份没了：菜单树换回「提交的那份」（它自己也刚被删就换成 fallback）
-        Some(
-            fallback
-                .clone()
-                .unwrap_or_else(|| read(|settings| settings.effective_profile())),
-        )
-    } else {
-        None
-    };
+
     without_undo(|| {
         update(cx, |settings| {
             if let Some(fallback) = fallback.clone() {
                 settings.menu_profile = fallback;
             }
-            if deleted_pending {
-                settings.pending_profile = None;
-            }
-            // 预览正好落在「刚顶上来的那份」上：那已经不算预览了，
-            // 留着会让「应用」一直亮着、撤销还会去读同一份
-            if settings.pending_profile.as_deref() == Some(settings.menu_profile.as_str()) {
-                settings.pending_profile = None;
+            settings.pending_profile = pending_after.clone();
+            if pending_after.is_none() {
+                match loaded.clone() {
+                    // 托盘那一支不跟着走：换配置不该改掉右键图标里的菜单
+                    Some((items, next_id)) => settings.adopt_profile_items(items, next_id),
+                    None => settings.reset_items(),
+                }
             }
         });
     });
-    if let Some(target) = reload {
-        match crate::menu_files::load(&target) {
-            // 托盘那一支不跟着走：换配置不该改掉右键图标里的菜单
-            Some(file) => without_undo(|| {
-                update(cx, |settings| {
-                    settings.adopt_profile_items(file.items, file.next_id);
-                })
-            }),
-            None => without_undo(|| update(cx, |settings| settings.reset_items())),
-        }
-    }
     Ok(())
 }
 
@@ -5956,6 +6186,7 @@ pub fn append_favorites(entries: &mut Vec<MenuEntry>) {
                 settings.show_badges,
                 settings.show_shortcuts,
                 settings.auto_icons,
+                settings.auto_accel,
             ));
         }
         list
@@ -5998,6 +6229,7 @@ pub fn append_recent(entries: &mut Vec<MenuEntry>) {
                     settings.show_badges,
                     settings.show_shortcuts,
                     settings.auto_icons,
+                    settings.auto_accel,
                 ));
             }
         }
@@ -6492,6 +6724,19 @@ pub fn reload(cx: &mut App) -> bool {
         return false;
     };
     loaded.migrate();
+    // **菜单项的真身在 `menus/<配置>.runa`**：只读 settings.json 的话，
+    // `items` 里只有托盘 / 一键直达那些隐藏分支（真正的菜单项保存时不进它），
+    // 恢复备份之后菜单就全空了、随后的保存还会把刚恢复的 .runa 冲洗掉。
+    // `hydrate_profile` 按 menu_profile 把 `.runa` 的内容装回内存。
+    hydrate_profile(&mut loaded);
+    adopt_fixes(&mut loaded);
+    // 恢复的 settings.json 里可能带着「预览中」的配置：文件还在就按它的内容来，不在就清掉
+    if let Some(preview) = loaded.pending_profile.clone() {
+        match crate::menu_files::load(&preview) {
+            Some(file) => loaded.adopt_profile_items(file.items, file.next_id),
+            None => loaded.pending_profile = None,
+        }
+    }
     crate::i18n::set_english(loaded.language == Language::English);
     CURRENT.with(|slot| *slot.borrow_mut() = loaded.clone());
     refresh_block_rules();
@@ -6703,6 +6948,67 @@ mod tests {
     }
 
     use super::*;
+
+    /// 自动加速键：名字里的字母、首字首拼、智能回退、编号、随机。
+    #[test]
+    fn auto_accel_rules_pick_expected_letters() {
+        use std::collections::HashSet;
+        let empty: HashSet<char> = HashSet::new();
+
+        // ① 名称里按顺序轮到的字母：跳过被占用的
+        assert_eq!(pick_letter_in_label("Settings 设置", &empty), Some('S'));
+        let mut used: HashSet<char> = HashSet::new();
+        used.insert('S');
+        assert_eq!(pick_letter_in_label("Settings 设置", &used), Some('E'));
+        assert_eq!(pick_letter_in_label("纯中文没有字母", &used), None);
+
+        // ② 首字首拼：汉字取拼音首字母、字母直接用
+        assert_eq!(pick_initial("设置", &empty), Some('S'));
+        assert_eq!(pick_initial("打开文件夹", &empty), Some('D'));
+        assert_eq!(pick_initial("  编辑器", &empty), Some('B'));
+        assert_eq!(pick_initial("WeChat", &empty), Some('W'));
+        assert_eq!(pick_initial("7-Zip", &empty), Some('7'));
+        let mut used: HashSet<char> = HashSet::new();
+        used.insert('S');
+        assert_eq!(pick_initial("设置", &used), None);
+
+        // ③ 智能组合：首拼被占 → 名称里的字符；都被占 → 顺序编号
+        assert_eq!(pick_auto_accel("设置", AutoAccel::Initial, &used, "id1"), None);
+        assert_eq!(
+            pick_auto_accel("Settings", AutoAccel::Smart, &used, "id1"),
+            Some('E')
+        );
+        let mut used: HashSet<char> = HashSet::new();
+        used.extend(['A', 'B', 'C']);
+        assert_eq!(
+            pick_auto_accel("测试", AutoAccel::Smart, &used, "id2"),
+            Some('1'), // 测 → C 被占、中文里又没有字母 → 落到编号
+        );
+        assert_eq!(pick_number(&used), Some('1'));
+
+        // ④ 顺序编号 + 随机
+        assert_eq!(pick_auto_accel("x", AutoAccel::Number, &empty, "id3"), Some('1'));
+        let r = pick_auto_accel("x", AutoAccel::Random, &used, "id3").unwrap();
+        assert!(r.is_ascii_uppercase() && !used.contains(&r));
+    }
+
+    /// 同列里手填的优先占位；自动分配的项互不重复；留空规则关闭时什么都不分。
+    #[test]
+    fn auto_accel_assigns_unique_keys_per_column() {
+        let a = ItemSetting::item("a", "设置");
+        let mut b = ItemSetting::item("b", "开机启动");
+        b.accel = "S".to_string(); // 手填占了 S
+        let c = ItemSetting::item("c", "关闭程序");
+
+        let refs = vec![&a, &b, &c];
+        let got = assign_auto_accels(&refs, AutoAccel::Initial);
+        // a 的首拼 S 被 b 手填占了 → 让开；c 的首拼 G 没人占
+        assert!(!got.contains_key("a"));
+        assert_eq!(got.get("c"), Some(&'G'));
+        assert!(!got.contains_key("b"), "手填的不动");
+
+        assert!(assign_auto_accels(&refs, AutoAccel::Off).is_empty());
+    }
 
     fn collect_ids(items: &[ItemSetting], out: &mut Vec<String>) {
         for item in items {

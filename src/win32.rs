@@ -5925,6 +5925,57 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         }
     }
 
+    /// 一个汉字的拼音首字母（`A`–`Z`）；不是汉字 / 查不到给 `None`。
+    ///
+    /// 用 GB2312 一级汉字**按拼音排序**这个特性：把字转成 GBK 码，再和 23 个
+    /// 声母段的起始码比一下（经典的拼音首字母边界表；实测「安吧才的而发个和就
+    /// 可了吗你哦批去人是他我想有在」全对）。只处理一级汉字区，二级汉字
+    /// （0xD8A1 起，按部首排）没有拼音序，返回 `None` 交给后面的回退规则。
+    pub fn pinyin_initial(ch: char) -> Option<char> {
+        use windows_sys::Win32::Globalization::WideCharToMultiByte;
+        if !('\u{4e00}'..='\u{9fff}').contains(&ch) {
+            return None;
+        }
+        let mut wide = [0u16; 2];
+        let wide_len = ch.encode_utf16(&mut wide).len() as i32;
+        let mut bytes = [0u8; 4];
+        let n = unsafe {
+            WideCharToMultiByte(
+                936,
+                0,
+                wide.as_ptr(),
+                wide_len,
+                bytes.as_mut_ptr(),
+                4,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        };
+        if n != 2 {
+            return None;
+        }
+        let code = ((bytes[0] as u16) << 8) | bytes[1] as u16;
+        const BOUNDS: [u16; 23] = [
+            0xB0A1, 0xB0C5, 0xB2C1, 0xB4EE, 0xB6EA, 0xB7A2, 0xB8C1, 0xB9FE,
+            0xBBF7, 0xBFA6, 0xC0AC, 0xC2E8, 0xC4C3, 0xC5B6, 0xC5BE, 0xC6DA,
+            0xC8BB, 0xC8F6, 0xCBFA, 0xCDDA, 0xCEF4, 0xD1B9, 0xD4D1,
+        ];
+        // 没有 I / U / V 开头的拼音
+        const LETTERS: &[u8] = b"ABCDEFGHJKLMNOPQRSTWXYZ";
+        if code < BOUNDS[0] || code > 0xD7F9 {
+            return None;
+        }
+        let mut index = 0usize;
+        for (i, bound) in BOUNDS.iter().enumerate() {
+            if code >= *bound {
+                index = i;
+            } else {
+                break;
+            }
+        }
+        LETTERS.get(index).map(|byte| *byte as char)
+    }
+
     /// 本地时间（占位符 `{date}` / `{time}` 用；不引入 chrono，直接问系统）。
     pub fn local_time() -> super::LocalTime {
         let mut time = SYSTEMTIME {
@@ -5953,7 +6004,7 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
 pub use imp::{
     clipboard_has_files, clipboard_has_image, clipboard_image_size,
     clipboard_sequence, cursor_position, font_families, foreground_window, hide_window,
-    icon_pixels, is_desktop_window, is_maximized, left_button_down, local_time, move_window, native_round_corners,
+    icon_pixels, is_desktop_window, is_maximized, left_button_down, local_time, move_window, native_round_corners, pinyin_initial,
     pick_image_file, pick_program_file, pick_ini_file, pick_script_file, decode_ansi, raise_above, raise_window, read_clipboard_files, read_clipboard_text,
     bring_to_front, restore_clipboard, client_size,
     restore_window, screen_color_at_cursor, send_keys, send_text, set_foreground,
@@ -6153,6 +6204,11 @@ pub fn decode_ansi(_bytes: &[u8]) -> Option<String> {
 #[cfg(not(windows))]
 pub fn window_is_self(_hwnd: isize) -> bool {
     false
+}
+
+#[cfg(not(windows))]
+pub fn pinyin_initial(_ch: char) -> Option<char> {
+    None
 }
 
 #[cfg(not(windows))]

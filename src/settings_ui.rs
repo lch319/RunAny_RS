@@ -37,8 +37,8 @@ use crate::chrome::{self, Chrome};
 use crate::popup;
 use crate::selection::MultiFileRule;
 use crate::settings::{
-    self, EdgePlacement, ItemKind, ItemSetting, MenuSettings, PanelWidthMode, SearchPlace,
-    SubmenuAnchor, ThemeMode, TrayLeftClick,
+    self, AutoAccel, EdgePlacement, ItemKind, ItemSetting, MenuSettings, PanelWidthMode,
+    SearchPlace, SubmenuAnchor, ThemeMode, TrayLeftClick,
 };
 use crate::text_input::TextInput;
 use crate::theme::{self, Field, ThemeColors};
@@ -3749,6 +3749,34 @@ impl SettingsView {
                             window.refresh();
                             cx.notify();
                         }),
+                    ),
+                    row_with_control(
+                        "自动加速键",
+                        "菜单项的加速键留空时，按所选规则自动分一个（只在显示时生效，不写进配置；自己填了的不动）。规则：字母=名称里轮的字母；首拼=首字首字母（汉字取拼音）；智能=首拼→名称里的字母→编号；编号=1、2、3…；随机=A–Z 随机",
+                        segmented(
+                            "auto-accel",
+                            &[
+                                (0, AutoAccel::Off.short_label()),
+                                (1, AutoAccel::Letter.short_label()),
+                                (2, AutoAccel::Initial.short_label()),
+                                (3, AutoAccel::Smart.short_label()),
+                                (4, AutoAccel::Number.short_label()),
+                                (5, AutoAccel::Random.short_label()),
+                            ],
+                            AutoAccel::ALL
+                                .iter()
+                                .position(|rule| *rule == settings.auto_accel)
+                                .unwrap_or(0) as u32,
+                            cx.listener(|_this, value: &u32, window, cx| {
+                                let picked = AutoAccel::ALL
+                                    .get(*value as usize)
+                                    .copied()
+                                    .unwrap_or_default();
+                                settings::update(cx, |settings| settings.auto_accel = picked);
+                                window.refresh();
+                                cx.notify();
+                            }),
+                        ),
                     ),
                     row_with_control(
                         "菜单里的搜索框",
