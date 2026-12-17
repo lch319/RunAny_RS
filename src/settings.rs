@@ -1320,8 +1320,9 @@ impl ItemSetting {
         show_shortcuts: bool,
         auto_icons: bool,
         auto_accel: AutoAccel,
+        auto_dup: bool,
     ) -> MenuEntry {
-        self.to_entry_full(show_badges, show_shortcuts, auto_icons, auto_accel, None)
+        self.to_entry_full(show_badges, show_shortcuts, auto_icons, auto_accel, auto_dup, None)
     }
 
     /// 同上，外加「这一项在同列里分到的自动加速键」（见 `assign_auto_accels`）。
@@ -1331,6 +1332,7 @@ impl ItemSetting {
         show_shortcuts: bool,
         auto_icons: bool,
         auto_accel: AutoAccel,
+        auto_dup: bool,
         assigned: Option<char>,
     ) -> MenuEntry {
         if self.kind == ItemKind::Label {
@@ -1386,7 +1388,7 @@ impl ItemSetting {
             .iter()
             .filter(|child| child.enabled)
             .collect();
-        let child_accels = assign_auto_accels(&child_refs, auto_accel);
+        let child_accels = assign_auto_accels(&child_refs, auto_accel, auto_dup);
         let children: Vec<MenuEntry> = self
             .children
             .iter()
@@ -1397,6 +1399,7 @@ impl ItemSetting {
                     show_shortcuts,
                     auto_icons,
                     auto_accel,
+                    auto_dup,
                     child_accels.get(child.id.as_str()).copied(),
                 )
             })
@@ -1787,6 +1790,11 @@ pub struct MenuSettings {
     /// **不写进配置**：每次建菜单现算，改规则 / 改名称立刻跟着变）。
     #[serde(default)]
     pub auto_accel: AutoAccel,
+    /// 自动加速键**允许重复**：开启后（首字首拼 / 智能组合 / 随机，以及字母、
+    /// 编号用尽时）每个留空的项都一定分到加速键 —— 宁可和同列其它项撞字母，
+    /// 也不留空。关闭时冲突就空着（原来那样）。
+    #[serde(default)]
+    pub auto_accel_dup: bool,
     /// 弹出菜单前先抓一次「当前选中的内容」（注入复制键，抓完还原剪贴板）
     pub selection_enabled: bool,
     /// 抓取时注入的复制按键（终端里 Ctrl+C 是「中断」，可以改成 Ctrl+Insert）
@@ -2895,6 +2903,7 @@ impl MenuSettings {
             show_badges: true,
             show_separators: true,
             auto_accel: AutoAccel::default(),
+            auto_accel_dup: false,
             selection_enabled: true,
             selection_copy_keys: "Ctrl+C".to_string(),
             selection_wait_ms: 120,
@@ -3411,7 +3420,7 @@ impl MenuSettings {
                 ActionKind::Builtin,
                 BuiltinAction::ToggleSuspend.key(),
             )];
-            let entry = item.to_entry(self.show_badges, self.show_shortcuts, self.auto_icons, self.auto_accel);
+            let entry = item.to_entry(self.show_badges, self.show_shortcuts, self.auto_icons, self.auto_accel, self.auto_accel_dup);
             // 放在「设置…」后面，没有就放最前面
             let at = entries
                 .iter()
@@ -3471,7 +3480,7 @@ impl MenuSettings {
             .filter(|item| self.show_separators || !item.is_plain_separator())
             .collect();
         // 加速键留空的项，按设置里的规则在这**同一列**里自动分一个（不重复）
-        let accels = assign_auto_accels(&visible, self.auto_accel);
+        let accels = assign_auto_accels(&visible, self.auto_accel, self.auto_accel_dup);
         let mut entries: Vec<MenuEntry> = visible
             .into_iter()
             .map(|item| {
@@ -3480,6 +3489,7 @@ impl MenuSettings {
                     self.show_shortcuts,
                     self.auto_icons,
                     self.auto_accel,
+                    self.auto_accel_dup,
                     accels.get(item.id.as_str()).copied(),
                 )
             })
@@ -3756,6 +3766,7 @@ impl MenuSettings {
             self.show_shortcuts,
             self.auto_icons,
             self.auto_accel,
+            self.auto_accel_dup,
         ))
     }
 
@@ -4630,7 +4641,11 @@ pub fn accel_char(text: &str) -> Option<char> {
 /// - 自己填了加速键的项先占位（`used`），自动分配不会抢它的字母；
 /// - 分隔线 / 分隔标记不参与；
 /// - 只补「留空」的项；分不到的留空（不会覆盖手填的）。
-fn assign_auto_accels(list: &[&ItemSetting], rule: AutoAccel) -> std::collections::HashMap<String, char> {
+fn assign_auto_accels(
+    list: &[&ItemSetting],
+    rule: AutoAccel,
+    allow_dup: bool,
+) -> std::collections::HashMap<String, char> {
     let mut out = std::collections::HashMap::new();
     if rule == AutoAccel::Off {
         return out;
@@ -4641,14 +4656,14 @@ fn assign_auto_accels(list: &[&ItemSetting], rule: AutoAccel) -> std::collection
             used.insert(ch);
         }
     }
-    for item in list {
+    for (index, item) in list.iter().enumerate() {
         if accel_char(&item.accel).is_some() {
             continue;
         }
         if !matches!(item.kind, ItemKind::Item | ItemKind::Submenu) {
             continue;
         }
-        if let Some(ch) = pick_auto_accel(&item.label, rule, &used, &item.id) {
+        if let Some(ch) = pick_auto_accel(&item.label, rule, &used, &item.id, allow_dup, index) {
             used.insert(ch);
             out.insert(item.id.clone(), ch);
         }
@@ -4664,36 +4679,65 @@ fn first_meaningful_char(label: &str) -> Option<char> {
         .find(|ch| ch.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(ch))
 }
 
-fn pick_letter_in_label(label: &str, used: &std::collections::HashSet<char>) -> Option<char> {
+/// 名称里第一个字母。`allow_dup` 时就算被占了也拿它（不留空）。
+fn pick_letter_in_label(
+    label: &str,
+    used: &std::collections::HashSet<char>,
+    allow_dup: bool,
+) -> Option<char> {
+    let mut first_any: Option<char> = None;
     for ch in label.chars() {
         if ch.is_ascii_alphabetic() {
             let upper = ch.to_ascii_uppercase();
             if !used.contains(&upper) {
                 return Some(upper);
             }
+            if first_any.is_none() {
+                first_any = Some(upper);
+            }
         }
     }
-    None
+    if allow_dup {
+        first_any
+    } else {
+        None
+    }
 }
 
-fn pick_initial(label: &str, used: &std::collections::HashSet<char>) -> Option<char> {
+fn pick_initial(
+    label: &str,
+    used: &std::collections::HashSet<char>,
+    allow_dup: bool,
+) -> Option<char> {
     let first = first_meaningful_char(label)?;
     let initial = if first.is_ascii_alphanumeric() {
         Some(first.to_ascii_uppercase())
     } else {
         crate::win32::pinyin_initial(first)
     }?;
-    (!used.contains(&initial)).then_some(initial)
+    (allow_dup || !used.contains(&initial)).then_some(initial)
 }
 
-fn pick_number(used: &std::collections::HashSet<char>) -> Option<char> {
-    ('1'..='9')
-        .chain(std::iter::once('0'))
-        .find(|ch| !used.contains(ch))
+/// 顺序编号：先找空闲的 1–9、0；`allow_dup` 时用尽也按位置轮一个数字。
+fn pick_number(
+    used: &std::collections::HashSet<char>,
+    allow_dup: bool,
+    index: usize,
+) -> Option<char> {
+    const DIGITS: &[char] = &['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+    if let Some(free) = DIGITS.iter().find(|ch| !used.contains(ch)) {
+        return Some(*free);
+    }
+    allow_dup.then(|| DIGITS[index % DIGITS.len()])
 }
 
-fn pick_random(used: &std::collections::HashSet<char>, seed: &str) -> Option<char> {
-    // 不引 rand：用 id 的 FNV 哈希选个起点，从那儿往后找第一个没被占用的字母
+/// 随机字母：按 id 哈希选起点，找第一个没被占用的；`allow_dup` 时全被占也给起点那个。
+fn pick_random(
+    used: &std::collections::HashSet<char>,
+    seed: &str,
+    allow_dup: bool,
+) -> Option<char> {
+    // 不引 rand：用 id 的 FNV 哈希选个起点
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in seed.bytes() {
         hash ^= u64::from(byte);
@@ -4707,7 +4751,7 @@ fn pick_random(used: &std::collections::HashSet<char>, seed: &str) -> Option<cha
             return Some(ch);
         }
     }
-    None
+    allow_dup.then(|| (b'A' + start) as char)
 }
 
 fn pick_auto_accel(
@@ -4715,17 +4759,26 @@ fn pick_auto_accel(
     rule: AutoAccel,
     used: &std::collections::HashSet<char>,
     seed: &str,
+    allow_dup: bool,
+    index: usize,
 ) -> Option<char> {
-    match rule {
-        AutoAccel::Off => None,
-        AutoAccel::Letter => pick_letter_in_label(label, used),
-        AutoAccel::Initial => pick_initial(label, used),
-        AutoAccel::Smart => pick_initial(label, used)
-            .or_else(|| pick_letter_in_label(label, used))
-            .or_else(|| pick_number(used)),
-        AutoAccel::Number => pick_number(used),
-        AutoAccel::Random => pick_random(used, seed),
-    }
+    let picked = match rule {
+        AutoAccel::Off => return None,
+        AutoAccel::Letter => pick_letter_in_label(label, used, allow_dup),
+        AutoAccel::Initial => pick_initial(label, used, allow_dup),
+        AutoAccel::Smart => pick_initial(label, used, allow_dup)
+            .or_else(|| pick_letter_in_label(label, used, allow_dup))
+            .or_else(|| pick_number(used, allow_dup, index)),
+        AutoAccel::Number => pick_number(used, allow_dup, index),
+        AutoAccel::Random => pick_random(used, seed, allow_dup),
+    };
+    // 「允许重复」= 这些项**一定**要分到：首字首拼 / 智能组合 / 随机下连首字都
+    // 取不到（空名、纯符号）时，退成随机字母，不把它空着。
+    picked.or_else(|| {
+        (allow_dup && matches!(rule, AutoAccel::Initial | AutoAccel::Smart | AutoAccel::Random))
+            .then(|| pick_random(used, seed, true))
+            .flatten()
+    })
 }
 
 /// 内置默认菜单：三级级联 + 几种动作示例。
@@ -6187,6 +6240,7 @@ pub fn append_favorites(entries: &mut Vec<MenuEntry>) {
                 settings.show_shortcuts,
                 settings.auto_icons,
                 settings.auto_accel,
+                settings.auto_accel_dup,
             ));
         }
         list
@@ -6230,6 +6284,7 @@ pub fn append_recent(entries: &mut Vec<MenuEntry>) {
                     settings.show_shortcuts,
                     settings.auto_icons,
                     settings.auto_accel,
+                    settings.auto_accel_dup,
                 ));
             }
         }
@@ -6956,40 +7011,61 @@ mod tests {
         let empty: HashSet<char> = HashSet::new();
 
         // ① 名称里按顺序轮到的字母：跳过被占用的
-        assert_eq!(pick_letter_in_label("Settings 设置", &empty), Some('S'));
+        assert_eq!(pick_letter_in_label("Settings 设置", &empty, false), Some('S'));
         let mut used: HashSet<char> = HashSet::new();
         used.insert('S');
-        assert_eq!(pick_letter_in_label("Settings 设置", &used), Some('E'));
-        assert_eq!(pick_letter_in_label("纯中文没有字母", &used), None);
+        assert_eq!(pick_letter_in_label("Settings 设置", &used, false), Some('E'));
+        assert_eq!(pick_letter_in_label("纯中文没有字母", &used, false), None);
+        // 允许重复：有没被占的先拿空闲的；全被占才退回首字母
+        assert_eq!(pick_letter_in_label("Settings 设置", &used, true), Some('E'));
+        let mut all_used: HashSet<char> = "SETING".chars().collect();
+        all_used.extend(['S']);
+        assert_eq!(pick_letter_in_label("Settings 设置", &all_used, true), Some('S'));
 
         // ② 首字首拼：汉字取拼音首字母、字母直接用
-        assert_eq!(pick_initial("设置", &empty), Some('S'));
-        assert_eq!(pick_initial("打开文件夹", &empty), Some('D'));
-        assert_eq!(pick_initial("  编辑器", &empty), Some('B'));
-        assert_eq!(pick_initial("WeChat", &empty), Some('W'));
-        assert_eq!(pick_initial("7-Zip", &empty), Some('7'));
+        assert_eq!(pick_initial("设置", &empty, false), Some('S'));
+        assert_eq!(pick_initial("打开文件夹", &empty, false), Some('D'));
+        assert_eq!(pick_initial("  编辑器", &empty, false), Some('B'));
+        assert_eq!(pick_initial("WeChat", &empty, false), Some('W'));
+        assert_eq!(pick_initial("7-Zip", &empty, false), Some('7'));
         let mut used: HashSet<char> = HashSet::new();
         used.insert('S');
-        assert_eq!(pick_initial("设置", &used), None);
+        assert_eq!(pick_initial("设置", &used, false), None);
 
         // ③ 智能组合：首拼被占 → 名称里的字符；都被占 → 顺序编号
-        assert_eq!(pick_auto_accel("设置", AutoAccel::Initial, &used, "id1"), None);
+        assert_eq!(pick_auto_accel("设置", AutoAccel::Initial, &used, "id1", false, 0), None);
         assert_eq!(
-            pick_auto_accel("Settings", AutoAccel::Smart, &used, "id1"),
+            pick_auto_accel("Settings", AutoAccel::Smart, &used, "id1", false, 0),
             Some('E')
         );
+        // 允许重复：被占了也给
+        assert_eq!(
+            pick_auto_accel("设置", AutoAccel::Initial, &used, "id1", true, 0),
+            Some('S')
+        );
+        // 空名称 + 允许重复：随机兜底，一定分到
+        assert!(pick_auto_accel("", AutoAccel::Initial, &used, "id1", true, 0).is_some());
         let mut used: HashSet<char> = HashSet::new();
         used.extend(['A', 'B', 'C']);
         assert_eq!(
-            pick_auto_accel("测试", AutoAccel::Smart, &used, "id2"),
+            pick_auto_accel("测试", AutoAccel::Smart, &used, "id2", false, 0),
             Some('1'), // 测 → C 被占、中文里又没有字母 → 落到编号
         );
-        assert_eq!(pick_number(&used), Some('1'));
+        assert_eq!(pick_number(&used, false, 0), Some('1'));
+        // 编号用尽（1-9、0 全占）+ 允许重复：仍然按位置给一个
+        let mut all_digits: HashSet<char> = "1234567890".chars().collect();
+        assert_eq!(pick_number(&all_digits, false, 0), None);
+        assert_eq!(pick_number(&all_digits, true, 3), Some('4'));
+        all_digits.extend("ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars());
 
         // ④ 顺序编号 + 随机
-        assert_eq!(pick_auto_accel("x", AutoAccel::Number, &empty, "id3"), Some('1'));
-        let r = pick_auto_accel("x", AutoAccel::Random, &used, "id3").unwrap();
+        assert_eq!(pick_auto_accel("x", AutoAccel::Number, &empty, "id3", false, 0), Some('1'));
+        let r = pick_auto_accel("x", AutoAccel::Random, &used, "id3", false, 0).unwrap();
         assert!(r.is_ascii_uppercase() && !used.contains(&r));
+        // 26 个字母全被占：不重复时随机给不出，允许重复时一定给一个
+        let all: HashSet<char> = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars().collect();
+        assert_eq!(pick_auto_accel("x", AutoAccel::Random, &all, "id3", false, 0), None);
+        assert!(pick_auto_accel("x", AutoAccel::Random, &all, "id3", true, 0).is_some());
     }
 
     /// 同列里手填的优先占位；自动分配的项互不重复；留空规则关闭时什么都不分。
@@ -7001,13 +7077,16 @@ mod tests {
         let c = ItemSetting::item("c", "关闭程序");
 
         let refs = vec![&a, &b, &c];
-        let got = assign_auto_accels(&refs, AutoAccel::Initial);
+        let got = assign_auto_accels(&refs, AutoAccel::Initial, false);
         // a 的首拼 S 被 b 手填占了 → 让开；c 的首拼 G 没人占
         assert!(!got.contains_key("a"));
         assert_eq!(got.get("c"), Some(&'G'));
         assert!(!got.contains_key("b"), "手填的不动");
 
-        assert!(assign_auto_accels(&refs, AutoAccel::Off).is_empty());
+        assert!(assign_auto_accels(&refs, AutoAccel::Off, false).is_empty());
+        // 允许重复：除了手填的 b，a / c 都一定分到
+        let got_dup = assign_auto_accels(&refs, AutoAccel::Initial, true);
+        assert!(got_dup.contains_key("a") && got_dup.contains_key("c"));
     }
 
     fn collect_ids(items: &[ItemSetting], out: &mut Vec<String>) {

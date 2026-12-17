@@ -184,6 +184,11 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("智能组合", "Smart mix");
         m.insert("顺序编号", "Sequential number");
         m.insert("随机字母", "Random letter");
+        m.insert("自动加速键允许重复", "Allow duplicate auto accelerators");
+        m.insert(
+            "开启后：首字首拼 / 智能组合 / 随机（以及字母、编号用尽时）下，加速键留空的项一定都能分到——宁可和同列其它项用同一个键，也不留空；关闭时冲突就空着",
+            "When on: Initial / Smart / Random (and when letters or numbers run out) always assign a key to every empty-accel item, even if a duplicate within the same column is needed; when off, conflicts stay blank",
+        );
         m.insert("首拼", "Initial");
         m.insert("智能", "Smart");
         m.insert("编号", "Number");

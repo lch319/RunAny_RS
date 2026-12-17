@@ -3778,6 +3778,18 @@ impl SettingsView {
                             }),
                         ),
                     ),
+                    toggle_row(
+                        "自动加速键允许重复",
+                        "开启后：首字首拼 / 智能组合 / 随机（以及字母、编号用尽时）下，加速键留空的项一定都能分到——宁可和同列其它项用同一个键，也不留空；关闭时冲突就空着",
+                        settings.auto_accel_dup,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.auto_accel_dup = !settings.auto_accel_dup
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
                     row_with_control(
                         "菜单里的搜索框",
                         "第一列顶上或底上放一条：打字就筛菜单项 / 子菜单（和「菜单项」页那套搜索一样）",
