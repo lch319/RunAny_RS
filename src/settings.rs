@@ -1790,10 +1790,10 @@ pub struct MenuSettings {
     /// **不写进配置**：每次建菜单现算，改规则 / 改名称立刻跟着变）。
     #[serde(default)]
     pub auto_accel: AutoAccel,
-    /// 自动加速键**允许重复**：开启后（首字首拼 / 智能组合 / 随机，以及字母、
-    /// 编号用尽时）每个留空的项都一定分到加速键 —— 宁可和同列其它项撞字母，
-    /// 也不留空。关闭时冲突就空着（原来那样）。
-    #[serde(default)]
+    /// 自动加速键**允许重复**（默认开）：开启后（首字首拼 / 智能组合 / 随机，
+    /// 以及字母、编号用尽时）每个留空的项都一定分到加速键 —— 宁可和同列其它项
+    /// 撞字母，也不留空。关闭时冲突就空着（老行为）。
+    #[serde(default = "default_true")]
     pub auto_accel_dup: bool,
     /// 弹出菜单前先抓一次「当前选中的内容」（注入复制键，抓完还原剪贴板）
     pub selection_enabled: bool,
@@ -2903,7 +2903,7 @@ impl MenuSettings {
             show_badges: true,
             show_separators: true,
             auto_accel: AutoAccel::default(),
-            auto_accel_dup: false,
+            auto_accel_dup: true,
             selection_enabled: true,
             selection_copy_keys: "Ctrl+C".to_string(),
             selection_wait_ms: 120,
