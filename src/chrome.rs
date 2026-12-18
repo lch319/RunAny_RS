@@ -43,6 +43,9 @@ pub fn titlebar(title: &'static str) -> TitlebarOptions {
 /// 窗口一建好就调用：Win11 让 DWM 裁系统圆角，Win10 什么都不做（直角）。
 pub fn apply(hwnd: isize) {
     crate::win32::native_round_corners(hwnd);
+    // 这些自建窗口（设置 / 编辑菜单项 / 自动规则等）建窗时没设过图标：
+    // 任务栏里就是一块白板。统一从 exe 图标资源挂上大小两枚。
+    crate::win32::set_window_icon(hwnd);
 }
 
 /// 两个窗口都要记住的几样东西。

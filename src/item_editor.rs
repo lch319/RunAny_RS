@@ -373,6 +373,10 @@ pub struct ItemEditor {
     /// 「只对哪些后缀出现」的输入框（只有勾了「文件」的项才看得到）
     ext: Entity<TextInput>,
     rows: Vec<ActionRow>,
+    /// 动作值输入框的防抖写回：`动作下标 → 最新文本`（还没写进设置的）
+    pending_values: std::collections::HashMap<usize, String>,
+    /// 防抖任务：新输入会替换它（GPUI 里 drop 旧 Task = 取消计时）
+    value_task: Option<gpui::Task<()>>,
     /// 内置动作的文本参数输入框：`(第几条动作, 参数 key)`
     param_inputs: std::collections::HashMap<(usize, String), Entity<TextInput>>,
     /// 脚本动作的多行编辑框（按动作下标）
@@ -663,6 +667,8 @@ impl ItemEditor {
             hotstring: hotstring_input,
             ext: ext_input,
             rows: Vec::new(),
+            pending_values: std::collections::HashMap::new(),
+            value_task: None,
             rows_key: (String::new(), usize::MAX),
             param_inputs: std::collections::HashMap::new(),
             script_areas: std::collections::HashMap::new(),
@@ -703,6 +709,8 @@ impl ItemEditor {
         if self.id == id {
             return;
         }
+        // 切到别的条目之前，把上一条还没写回的动作值落下（落在旧 id 上）
+        self.flush_action_values(cx);
         self.id = id;
         let (label, badge, accel, shortcut, hotkey) = read_fields(&self.id);
         self.label.update(cx, |input, cx| input.set_text(label, cx));
@@ -838,7 +846,7 @@ impl ItemEditor {
                     if seen.replace(Some(text.clone())).as_deref() == Some(text.as_str()) {
                         return;
                     }
-                    view.set_action_value(index_now, text, cx);
+                    view.set_action_value_debounced(index_now, text, cx);
                 }));
                 self.paste_areas.insert(index, area);
 
@@ -887,7 +895,7 @@ impl ItemEditor {
                     if seen.replace(Some(text.clone())).as_deref() == Some(text.as_str()) {
                         return;
                     }
-                    view.set_action_value(index, text, cx);
+                    view.set_action_value_debounced(index, text, cx);
                 }));
             }
             {
@@ -961,7 +969,7 @@ impl ItemEditor {
                         if seen.replace(Some(text.clone())).as_deref() == Some(text.as_str()) {
                             return;
                         }
-                        view.set_action_value(index, text, cx);
+                        view.set_action_value_debounced(index, text, cx);
                     }));
                 }
                 self.script_areas.insert(index, area);
@@ -977,6 +985,14 @@ impl ItemEditor {
     /// 显式提交：强制写盘、刷新所有窗口，并把回滚点推到当前状态。
     /// 关窗：外来编辑的窗先把改动写进目标 `.runa`（或放弃），再关。
     fn close_window(&mut self, write: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if write {
+            // 关窗（确定 / 删除）前把防抖里攒着的值落下
+            self.flush_action_values(cx);
+        } else {
+            // 取消：防抖里没写回的也不要了
+            self.pending_values.clear();
+            self.value_task = None;
+        }
         if self.profile.is_some() {
             crate::settings::end_foreign_edit(cx, write);
         }
@@ -984,6 +1000,8 @@ impl ItemEditor {
     }
 
     fn apply_changes(&mut self, cx: &mut Context<Self>) {
+        // 防抖里还没写回的字先落下（否则刚敲完立刻点「确定 / 应用」会丢字）
+        self.flush_action_values(cx);
         settings::update(cx, |_| {});
         self.committed = settings::current();
         arm_close_guard(&self.committed);
@@ -992,6 +1010,8 @@ impl ItemEditor {
 
     /// 取消：整份配置回滚到打开窗口（或上次应用）时的快照。
     fn cancel_changes(&mut self, cx: &mut Context<Self>) {
+        self.pending_values.clear();
+        self.value_task = None;
         let snapshot = self.committed.clone();
         settings::update(cx, |settings| *settings = snapshot);
         arm_close_guard(&self.committed);
@@ -1032,6 +1052,43 @@ impl ItemEditor {
         );
     }
 
+    /// 动作值输入框（「运行程序」的框）每敲一个字都触发这里：**输入框自己立刻
+    /// 显示**，写回设置 / 预览 / 存盘防抖 240ms。
+    ///
+    /// 以前每键一次 `settings::update`：重新序列化整份菜单存盘、重注册所有热键、
+    /// 刷新所有窗口、还要克隆整棵菜单树给图标预热 —— 打字就「一个字母一个字母
+    /// 卡出来」（用户反馈）。连续输入只会在停下来 240ms 后提交一次。
+    fn set_action_value_debounced(&mut self, index: usize, text: String, cx: &mut Context<Self>) {
+        self.pending_values.insert(index, text);
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(240))
+                .await;
+            let _ = this.update(cx, |this, cx| this.flush_action_values(cx));
+        });
+        self.value_task = Some(task);
+    }
+
+    /// 把攒着的动作值一次写回设置（防抖到点 / 点「应用」「确定」/ 关窗前 / 换条目）。
+    fn flush_action_values(&mut self, cx: &mut Context<Self>) {
+        self.value_task = None;
+        if self.pending_values.is_empty() {
+            return;
+        }
+        let pending: Vec<(usize, String)> = self.pending_values.drain().collect();
+        self.apply_field(
+            move |item| {
+                for (index, text) in pending {
+                    if let Some(step) = item.actions.get_mut(index) {
+                        step.value = text;
+                    }
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
     fn set_action_value(&mut self, index: usize, text: String, cx: &mut App) {
         self.apply_field(
             move |item| {
@@ -1061,6 +1118,7 @@ impl ItemEditor {
         let Some(def) = crate::actions::find(id) else {
             return;
         };
+        self.flush_action_values(cx);
         let id = def.id.to_string();
         let params = crate::actions::defaults(def);
         self.apply_field(
@@ -1106,6 +1164,7 @@ impl ItemEditor {
     }
 
     fn set_action_kind(&mut self, index: usize, kind: ActionKind, cx: &mut Context<Self>) {
+        self.flush_action_values(cx);
         self.apply_field(
             move |item| {
                 if let Some(step) = item.actions.get_mut(index) {
@@ -2474,6 +2533,7 @@ impl ItemEditor {
     }
 
     fn add_action(&mut self, cx: &mut Context<Self>) {
+        self.flush_action_values(cx);
         self.apply_field(
             |item| {
                 item.actions.push(ActionStep::default());
@@ -2486,6 +2546,7 @@ impl ItemEditor {
     }
 
     fn remove_action(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.flush_action_values(cx);
         self.apply_field(
             move |item| {
                 if index < item.actions.len() {
@@ -2500,6 +2561,7 @@ impl ItemEditor {
     }
 
     fn move_action(&mut self, index: usize, delta: i32, cx: &mut Context<Self>) {
+        self.flush_action_values(cx);
         self.apply_field(
             move |item| {
                 let target = index as i32 + delta;
@@ -3990,18 +4052,36 @@ impl ItemEditor {
 
     fn action_preview_text(
         &self,
-        index: usize,
+        _index: usize,
         action: &settings::ActionStep,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Option<(String, gpui::Rgba)> {
-        // 用**输入框里的实时值**：`action` 是上一次落盘的快照
-        let live = self
-            .rows
-            .get(index)
-            .map(|row| row.value.read(cx).text().trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| action.value.trim().to_string());
-        let value = live.trim_matches('"').trim();
+        // **用设置里的值（输入框防抖 240ms 后写回的那个）**，并且按 (kind, value) 缓存。
+        //
+        // 以前这里读输入框的实时文本：每敲一个字都会触发一次渲染 → 这里的
+        // `progindex::resolve`（Everything IPC 查询）就跟着跑一遍，再加每键一次
+        // settings::update 存盘 —— 这就是「输入运行的程序名称时一个字母一个字母
+        // 卡出来」的另一半原因（只防抖写盘还不够，渲染这一关每帧还在查）。
+        let key = format!("{:?}\u{1f}{}", action.kind, action.value);
+        if let Some(hit) = PREVIEW_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+            return hit;
+        }
+        let computed = self.action_preview_text_uncached(action);
+        PREVIEW_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() > 256 {
+                cache.clear();
+            }
+            cache.insert(key, computed.clone());
+        });
+        computed
+    }
+
+    fn action_preview_text_uncached(
+        &self,
+        action: &settings::ActionStep,
+    ) -> Option<(String, gpui::Rgba)> {
+        let value = action.value.trim().trim_matches('"').trim();
         if value.is_empty() {
             return None;
         }
@@ -5116,6 +5196,14 @@ impl ItemEditor {
             ))
             .into_any_element()
     }
+}
+
+thread_local! {
+    /// `action_preview_text` 的结果缓存：键是 `Debug(kind) + 0x1f + value`。
+    /// 渲染每帧都会问预览，同一个值只查一次 Everything。
+    static PREVIEW_CACHE: std::cell::RefCell<
+        std::collections::HashMap<String, Option<(String, gpui::Rgba)>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 fn section_title(title: &'static str, hint: &'static str) -> AnyElement {

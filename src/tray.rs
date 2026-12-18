@@ -93,6 +93,13 @@ fn dispatch(event: TrayEvent, cx: &mut App) {
 // Windows 实现
 // ---------------------------------------------------------------------------
 
+/// 给普通窗口（设置 / 编辑菜单项等）挂任务栏图标用：
+/// exe 本身没嵌 RT_GROUP_ICON（`ExtractIconExW` 拿不到，任务栏就是白板），
+/// 这里用托盘那枚内置图标（`assets/icon.ico`）现做一个 HICON。
+pub fn window_hicon(size: u32) -> isize {
+    imp::window_hicon(size)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
@@ -126,6 +133,10 @@ mod imp {
     static CURRENT_ICON: AtomicIsize = AtomicIsize::new(0);
 
     /// 起线程：建隐藏窗口 + 注册托盘 + 跑消息循环。
+    pub fn window_hicon(size: u32) -> isize {
+        unsafe { builtin_icon(size) as isize }
+    }
+
     pub fn spawn(sender: async_channel::Sender<super::TrayEvent>) {
         let _ = sender; // 事件统一走 `super::SENDER`，这里只是保证 install 里那个 sender 有人持有
         std::thread::spawn(|| unsafe {
@@ -430,6 +441,10 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    pub fn window_hicon(_size: u32) -> isize {
+        0
+    }
+
     pub fn spawn(_sender: async_channel::Sender<super::TrayEvent>) {}
 
     pub fn apply(_config: super::TrayConfig) {}

@@ -857,7 +857,7 @@ impl SettingsView {
         };
         // 「复制后最多等待」：毫秒数，输个非法值就不写回（保持上一个有效值）
         let wait_text = settings::read(|settings| settings.selection_wait_ms.to_string());
-        let selection_wait = cx.new(|cx| TextInput::new(wait_text, "120", 11.5, cx));
+        let selection_wait = cx.new(|cx| TextInput::new(wait_text, "100", 11.5, cx));
         // 「保持最前的间隔」：自由填数字（以前是 100 一档的滑块，调不到 250 这种值）
         let topmost_text = settings::read(|settings| settings.floating_topmost_ms.to_string());
         let float_topmost = cx.new(|cx| TextInput::new(topmost_text, "300", 11.5, cx));

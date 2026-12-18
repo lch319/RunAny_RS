@@ -3792,9 +3792,19 @@ fn place(
             slot.handle
                 .update(cx, |view, window, cx| {
                     if let Ok(entity) = view.downcast::<ColumnView>() {
-                        entity.update(cx, |view, cx| {
-                            view.cancel_drag();
-                            cx.notify();
+                        // **不能在这里同步再 update 同一个 ColumnView**：外层
+                        // `slot.handle.update` 已经把这扇窗的根视图（就是
+                        // ColumnView）的 update 锁住了，再进 `entity.update`
+                        // 直接 panic（"cannot update ... while it is already
+                        // being updated"），panic=abort 整个进程闪退
+                        // （群友副屏呼出菜单 / 托盘右键的崩溃就是这个；
+                        // 主因是 scale_factor_of_hwnd 报错比例导致 resized 恒真，
+                        // 每轮 sync 都走到这里）。延后到本轮 update 结束再做。
+                        cx.defer(move |cx| {
+                            let _ = entity.update(cx, |view, cx| {
+                                view.cancel_drag();
+                                cx.notify();
+                            });
                         });
                     }
                     window.refresh();

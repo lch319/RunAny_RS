@@ -722,6 +722,34 @@ mod imp {
         }
     }
 
+    /// 给窗口挂上程序图标（任务栏按钮 / Alt+Tab / 窗口左上角都用它）。
+    ///
+    /// 设置窗口、编辑窗口这些自建窗口没有设过图标：GPUI 建的是普通顶层窗口，
+    /// 类图标是空的 —— 任务栏里就是一块白板（用户截图里那种）。
+    ///
+    /// **exe 本身没有嵌图标资源**（`ExtractIconExW` 拿不到）：直接用托盘那枚
+    /// 内置图标（`assets/icon.ico`）现做 HICON 设上去（`WM_SETICON`）：
+    /// 大图标按窗口所在屏 DPI 给 32~96，小图标 16。
+    pub fn set_window_icon(hwnd: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SendMessageW, ICON_BIG, ICON_SMALL, WM_SETICON,
+        };
+        if hwnd == 0 {
+            return;
+        }
+        let scale = window_scale(hwnd).unwrap_or(1.0).clamp(1.0, 3.0);
+        let big = crate::tray::window_hicon((32.0 * scale).round() as u32);
+        let small = crate::tray::window_hicon(16);
+        unsafe {
+            if big != 0 {
+                SendMessageW(hwnd as HWND, WM_SETICON, ICON_BIG as usize, big);
+            }
+            if small != 0 {
+                SendMessageW(hwnd as HWND, WM_SETICON, ICON_SMALL as usize, small);
+            }
+        }
+    }
+
     /// 用**窗口区域**把四角硬裁掉（无抗锯齿，但保证圆角外不露白）。
     ///
     /// DWM 的圆角只对带系统边框的窗口生效；悬浮按钮是 `WS_POPUP + TOOLWINDOW`，
@@ -892,12 +920,24 @@ mod imp {
 
     /// 某个窗口所在显示器的缩放比例（找不到就 None）。
     pub fn scale_factor_of_hwnd(hwnd: isize) -> Option<f32> {
-        use windows_sys::Win32::Graphics::Gdi::{
-            GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX,
-        };
         if hwnd == 0 {
             return None;
         }
+        // **先问窗口自己的 Per-Monitor DPI（GetDpiForWindow）**。
+        //
+        // 以前直接 `GetDC(hwnd) + GetDeviceCaps(LOGPIXELSX)`：那只反映「系统 / 主屏」
+        // 的 DPI。主屏 150%、副屏 100% 的机器上，副屏的菜单窗口会被报成 1.5，
+        // `sync_with` 的跨屏校正就把 live.scale 从 1.0 改成 1.5 —— 窗口实际按
+        // 1.0 摆，client_size/scale 和 width 永远对不上 → resized 恒 true →
+        // 每轮 sync 都进 place 的重绘分支 → 重入 update 直接闪退（群友报的
+        // 「副屏呼出菜单 / 托盘右键闪退，主屏正常」）。
+        if let Some(scale) = window_scale(hwnd) {
+            return Some(scale);
+        }
+        // 老系统没有 GetDpiForWindow 才退回 GDI（主屏口径，聊胜于无）
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX,
+        };
         unsafe {
             let dc = GetDC(hwnd as HWND);
             if dc.is_null() {
@@ -6023,7 +6063,7 @@ pub use imp::{
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
-    install_input_hooks, set_key_gate, set_mouse_gate, numlock_on, press_numlock,
+    install_input_hooks, set_key_gate, set_mouse_gate, numlock_on, press_numlock, set_window_icon,
     modifier_state, click_tick, send_backspaces, send_virtual_key,
     ime_composing, caret_rect,
     window_is_self, cursor_over_self, input_target, caret_index,
