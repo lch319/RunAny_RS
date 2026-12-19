@@ -282,10 +282,11 @@ fn apply_percent(percent: f32) {
 fn apply_brightness_handle(handle: isize, percent: u32) -> bool {
     #[cfg(windows)]
     {
-        crate::audiovol::set_brightness(
+        crate::audiovol::brightness_set(
             windows::Win32::Graphics::Gdi::HMONITOR(handle as *mut core::ffi::c_void),
-            percent,
+            percent as f32,
         )
+        .is_some()
     }
     #[cfg(not(windows))]
     {

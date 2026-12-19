@@ -191,6 +191,11 @@ impl Render for FloatingView {
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 let Some(start) = this.pressed_at else {
+                    // 启动时指针就压在按钮上：窗口刚出现那一下的悬停被启动保护
+                    // 压掉了，鼠标真的动了之后按正常悬停补上提示
+                    if crate::tooltip::startup_pending() {
+                        crate::tooltip::schedule(cx, &this.item_id);
+                    }
                     return;
                 };
                 if this.dragging_window {

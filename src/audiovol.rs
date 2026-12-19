@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::{mpsc, Mutex, OnceLock};
 
 use windows::core::Interface;
 use windows::Win32::Devices::Display::{
@@ -449,6 +450,251 @@ pub fn set_brightness(monitor: HMONITOR, percent: u32) -> bool {
         let _ = DestroyPhysicalMonitors(&physical);
         ok
     }
+}
+
+// ---------------------------------------------------------------------------
+// 亮度的异步 / 缓存路径（长按连续调亮度不卡主线程）
+// ---------------------------------------------------------------------------
+
+/// 每台显示器最近一次知道的亮度（0..100 浮点）和 VCP 最大值（100 或 255）。
+///
+/// 第一次碰到某台屏时同步读一次 VCP（几十毫秒，只此一次），之后长按连发
+/// 直接在这上面加减，不再反复 `GetVCPFeatureAndVCPFeatureReply`。
+static BRIGHT_STATE: Mutex<Option<HashMap<isize, (f32, u32)>>> = Mutex::new(None);
+
+struct BrightJob {
+    monitor: isize,
+    raw: u32,
+}
+
+static BRIGHT_TX: OnceLock<mpsc::Sender<BrightJob>> = OnceLock::new();
+
+/// 一次亮度调整的目标（首次同步写、之后异步写都用它算目标百分比）。
+#[derive(Clone, Copy)]
+enum BrightAdjust {
+    Step { relative: bool, amount: i32 },
+    Set(f32),
+}
+
+fn bright_target(current: f32, adjust: BrightAdjust) -> f32 {
+    match adjust {
+        BrightAdjust::Step {
+            relative: true,
+            amount,
+        } => (current + amount as f32).clamp(0.0, 100.0),
+        BrightAdjust::Step {
+            relative: false,
+            amount,
+        } => (amount as f32).clamp(0.0, 100.0),
+        BrightAdjust::Set(percent) => percent.clamp(0.0, 100.0),
+    }
+}
+
+/// 首次调整某台屏：同步读当前亮度/VCP 上限（读不到就按 50% / 100 兜底），
+/// 然后**同步写一次**确认这台屏的 DDC/CI 真的能写。
+///
+/// 写成功 → 返回 (目标百分比, VCP 最大值) 并让调用方缓存；
+/// 写失败 → 返回 None（笔记本内屏这类 DDC 不通的，调用方回退 WMI）。
+fn brightness_first(monitor: HMONITOR, adjust: BrightAdjust) -> Option<(f32, u32)> {
+    unsafe {
+        let mut count = 0u32;
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count).is_err() || count == 0 {
+            return None;
+        }
+        let mut physical = vec![PHYSICAL_MONITOR::default(); count as usize];
+        if GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical).is_err() {
+            return None;
+        }
+        let handle = physical[0].hPhysicalMonitor;
+        let mut current = 0u32;
+        let mut maximum = 0u32;
+        let read = GetVCPFeatureAndVCPFeatureReply(
+            handle,
+            0x10,
+            None,
+            &mut current,
+            Some(&mut maximum),
+        );
+        let (current_percent, max) = if read != 0 && maximum > 0 {
+            (
+                (current.min(maximum) as f32 * 100.0 / maximum as f32).clamp(0.0, 100.0),
+                maximum,
+            )
+        } else {
+            (50.0, 100u32)
+        };
+        let target = bright_target(current_percent, adjust);
+        let raw = (target / 100.0 * max as f32).round().clamp(0.0, max as f32) as u32;
+        let ok = SetVCPFeature(handle, 0x10, raw) != 0;
+        let _ = DestroyPhysicalMonitors(&physical);
+        if ok {
+            Some((target, max))
+        } else {
+            None
+        }
+    }
+}
+
+fn bright_raw(percent: f32, max: u32) -> u32 {
+    (percent.clamp(0.0, 100.0) / 100.0 * max as f32)
+        .round()
+        .clamp(0.0, max as f32) as u32
+}
+
+/// 后台线程：DDC/CI 写亮度。每次醒来把队列里积压的同屏任务合并成最后一个目标值，
+/// 再用常驻的物理显示器句柄写一次 —— 主线程永远不等 DDC 的几十毫秒。
+fn bright_send(job: BrightJob) {
+    let tx = BRIGHT_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<BrightJob>();
+        let _ = std::thread::Builder::new()
+            .name("runany-brightness".into())
+            .spawn(move || {
+                let mut sessions: HashMap<isize, Vec<PHYSICAL_MONITOR>> = HashMap::new();
+                let mut pending: Vec<BrightJob> = Vec::new();
+                while let Ok(first) = rx.recv() {
+                    pending.push(first);
+                    while let Ok(job) = rx.try_recv() {
+                        pending.push(job);
+                    }
+                    let mut latest: Vec<BrightJob> = Vec::new();
+                    for job in pending.drain(..) {
+                        if let Some(slot) = latest.iter_mut().find(|j| j.monitor == job.monitor) {
+                            slot.raw = job.raw;
+                        } else {
+                            latest.push(job);
+                        }
+                    }
+                    for job in latest {
+                        if !bright_write(job.monitor, job.raw, &mut sessions) {
+                            // 写失败（句柄失效 / 屏不支持）：丢掉缓存，下次重新探测
+                            {
+                                let mut guard = BRIGHT_STATE
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if let Some(map) = guard.as_mut() {
+                                    map.remove(&job.monitor);
+                                }
+                            }
+                            crate::runlog::note(&format!(
+                                "[bright] DDC 写入失败 mon={} raw={}",
+                                job.monitor, job.raw
+                            ));
+                        }
+                    }
+                }
+            });
+        tx
+    });
+    let _ = tx.send(job);
+}
+
+fn bright_write(
+    monitor_key: isize,
+    raw: u32,
+    sessions: &mut HashMap<isize, Vec<PHYSICAL_MONITOR>>,
+) -> bool {
+    unsafe {
+        if !sessions.contains_key(&monitor_key) {
+            let monitor = HMONITOR(monitor_key as *mut core::ffi::c_void);
+            let mut count = 0u32;
+            if GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count).is_err() || count == 0
+            {
+                return false;
+            }
+            let mut physical = vec![PHYSICAL_MONITOR::default(); count as usize];
+            if GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical).is_err() {
+                return false;
+            }
+            sessions.insert(monitor_key, physical);
+        }
+        let handle = match sessions.get(&monitor_key) {
+            Some(list) => list[0].hPhysicalMonitor,
+            None => return false,
+        };
+        if SetVCPFeature(handle, 0x10, raw) != 0 {
+            return true;
+        }
+        if let Some(old) = sessions.remove(&monitor_key) {
+            let _ = DestroyPhysicalMonitors(&old);
+        }
+        false
+    }
+}
+
+/// 把亮度设成百分比（0-100）。
+///
+/// 每台屏第一次同步写一次（顺便确认 DDC 能写、读上限/当前值），之后主线程
+/// 只更新缓存并把目标值丢给后台合并线程 —— 不再等 DDC 那几十毫秒。
+/// 返回 `None` = 这台屏 DDC/CI 写不通（调用方可以回退 WMI）。
+pub fn brightness_set(monitor: HMONITOR, percent: f32) -> Option<f32> {
+    let key = monitor.0 as isize;
+    let percent = percent.clamp(0.0, 100.0);
+    let cached = {
+        let mut guard = BRIGHT_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        if let Some((_, max)) = map.get(&key).copied() {
+            map.insert(key, (percent, max));
+            Some(max)
+        } else {
+            None
+        }
+    };
+    if let Some(max) = cached {
+        bright_send(BrightJob {
+            monitor: key,
+            raw: bright_raw(percent, max),
+        });
+        return Some(percent);
+    }
+    let (target, max) = brightness_first(monitor, BrightAdjust::Set(percent))?;
+    {
+        let mut guard = BRIGHT_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        map.insert(key, (target, max));
+    }
+    Some(target)
+}
+
+/// 按 `+5` / `-5` / `50` 调亮度：相对值在缓存的当前亮度上加减。
+///
+/// 长按连发走这里 —— 命中缓存后只是 O(1) 计算 + 入队，不碰 DDC 读，
+/// 也不等 DDC 写；显示器那边由后台线程合并追到最新目标值。
+pub fn brightness_step(monitor: HMONITOR, relative: bool, amount: i32) -> Option<f32> {
+    let key = monitor.0 as isize;
+    let adjust = BrightAdjust::Step { relative, amount };
+    let cached = {
+        let mut guard = BRIGHT_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        if let Some((current, max)) = map.get(&key).copied() {
+            let target = bright_target(current, adjust);
+            map.insert(key, (target, max));
+            Some((target, max))
+        } else {
+            None
+        }
+    };
+    if let Some((target, max)) = cached {
+        bright_send(BrightJob {
+            monitor: key,
+            raw: bright_raw(target, max),
+        });
+        return Some(target);
+    }
+    let (target, max) = brightness_first(monitor, adjust)?;
+    {
+        let mut guard = BRIGHT_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        map.insert(key, (target, max));
+    }
+    Some(target)
 }
 
 /// 解析亮度指令：`+10` / `-10` / `50` / `50%`。

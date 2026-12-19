@@ -275,6 +275,42 @@ static SUPPRESSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static KEY_POS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static KEY_POS_Y: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+/// 启动时先压住悬停提示：指针不动就不弹。
+///
+/// 悬浮按钮等窗口是在上次保存的位置直接显示出来的；如果启动那一刻指针
+/// 正好压在它上面，系统/GPUI 会把这当成一次悬停 —— 程序刚起来就莫名其妙
+/// 冒出一张菜单项提示卡。这里记下启动时的指针位置，真有位移了才放行。
+static STARTUP_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STARTUP_X: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static STARTUP_Y: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 启动时调一次：在鼠标真的移动之前，不弹悬停提示。
+pub fn suppress_until_move() {
+    let (x, y) = crate::win32::cursor_position();
+    STARTUP_X.store(x as isize, std::sync::atomic::Ordering::Relaxed);
+    STARTUP_Y.store(y as isize, std::sync::atomic::Ordering::Relaxed);
+    STARTUP_ARMED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 启动时的「指针还没动」保护还挂着吗（悬浮按钮的 mouse_move 用它决定要不要补排提示）。
+pub fn startup_pending() -> bool {
+    STARTUP_ARMED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn startup_blocked() -> bool {
+    if !STARTUP_ARMED.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let (x, y) = crate::win32::cursor_position();
+    if x as isize == STARTUP_X.load(std::sync::atomic::Ordering::Relaxed)
+        && y as isize == STARTUP_Y.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return true;
+    }
+    STARTUP_ARMED.store(false, std::sync::atomic::Ordering::Relaxed);
+    false
+}
+
 /// 按了任意键：立刻收起当前提示，并压住后面的。
 pub fn suppress_on_key(cx: &mut App) {
     SUPPRESSED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -327,6 +363,10 @@ fn hide_current(cx: &mut App) {
 }
 
 pub fn schedule(cx: &mut App, id: &str) {
+    // 刚启动、指针还没动过：窗口恰好出现在指针下面不算悬停
+    if startup_blocked() {
+        return;
+    }
     // 菜单里刚按过键：先不弹（鼠标一动就恢复）
     if is_suppressed() {
         return;

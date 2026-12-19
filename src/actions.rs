@@ -1242,17 +1242,15 @@ pub fn execute(cx: &mut gpui::App, id: &str, params: &BTreeMap<String, String>) 
             let mut worked: Vec<isize> = Vec::new();
             let mut shown: Option<f32> = None;
             for monitor in targets {
-                let current = crate::audiovol::brightness_of(monitor.handle).unwrap_or(50) as i32;
-                let next = if relative {
-                    (current + amount).clamp(0, 100) as u32
-                } else {
-                    amount.clamp(0, 100) as u32
-                };
-                if crate::audiovol::set_brightness(monitor.handle, next) {
+                // 走缓存 + 后台 DDC 写入：主线程只算目标值、入队，不等显示器
+                // 那几十毫秒的 DDC 读写（长按连发才能像音量一样顺）。
+                if let Some(percent) =
+                    crate::audiovol::brightness_step(monitor.handle, relative, amount)
+                {
                     changed += 1;
                     worked.push(monitor.handle.0 as isize);
                     if shown.is_none() {
-                        shown = Some(next as f32);
+                        shown = Some(percent);
                     }
                 }
             }
