@@ -1950,6 +1950,8 @@ pub struct OsdSettings {
     pub enabled: bool,
     /// 提示条摆在哪（默认屏幕中央下侧，和 Win11 一样）
     pub position: OsdPosition,
+    /// 提示条大小（百分比，基准 100% 是 336×56 逻辑像素）
+    pub size_pct: u32,
     /// 完全显示后停留多久开始淡出（毫秒）
     pub stay_ms: u32,
     /// 鼠标停在提示条上时不消失
@@ -1965,6 +1967,7 @@ impl Default for OsdSettings {
         Self {
             enabled: true,
             position: OsdPosition::BottomCenter,
+            size_pct: 85,
             stay_ms: 1800,
             hover_pause: true,
             interactive: true,
@@ -1976,6 +1979,10 @@ impl Default for OsdSettings {
 impl OsdSettings {
     pub fn limits_stay() -> (f32, f32) {
         (300.0, 6000.0)
+    }
+
+    pub fn limits_size() -> (f32, f32) {
+        (65.0, 130.0)
     }
 }
 
@@ -5796,7 +5803,7 @@ pub fn record_recent(cx: &mut App, id: &str) {
     if id.is_empty() || id.starts_with("__") {
         return;
     }
-    let (enabled, valid) = read(|settings| {
+    let (enabled, valid, already_head) = read(|settings| {
         let valid = settings
             .item_by_id(id)
             .map(|item| item.kind == ItemKind::Item && !item.actions.is_empty())
@@ -5804,9 +5811,17 @@ pub fn record_recent(cx: &mut App, id: &str) {
         // 托盘菜单（托盘图标右键弹出的那份）里点的项：默认不记，
         // 免得临时翻一下托盘就把最近列表顶掉。设置里可以打开。
         let record = settings.recent.record_tray || !settings.in_tray_branch(id);
-        (settings.recent.enabled && record, valid)
+        // 已经在最前面：顺序不会变，不用再走一遍 settings::update（整份落盘 +
+        // 刷新所有窗口 + 重注册热键）。长按快捷键连发时每一下都改「最近运行」
+        // 会把主线程拖到明显卡顿。
+        let already_head = settings
+            .recent_items
+            .first()
+            .map(|track| track.id == id)
+            .unwrap_or(false);
+        (settings.recent.enabled && record, valid, already_head)
     });
-    if !enabled || !valid {
+    if !enabled || !valid || already_head {
         return;
     }
     let at = now_secs();
@@ -8697,6 +8712,7 @@ mod osd_settings_tests {
         let osd = OsdSettings::default();
         assert!(osd.enabled);
         assert_eq!(osd.position, OsdPosition::BottomCenter);
+        assert_eq!(osd.size_pct, 85);
         assert_eq!(osd.stay_ms, 1800);
         assert!(osd.hover_pause);
         assert!(osd.interactive);
@@ -8708,6 +8724,7 @@ mod osd_settings_tests {
         let parsed: MenuSettings = serde_json::from_str("{}").unwrap();
         assert!(parsed.osd.enabled);
         assert_eq!(parsed.osd.position, OsdPosition::BottomCenter);
+        assert_eq!(parsed.osd.size_pct, 85);
         assert_eq!(parsed.osd.stay_ms, 1800);
     }
 
@@ -8719,11 +8736,12 @@ mod osd_settings_tests {
             assert_eq!(back, place);
         }
         let custom: OsdSettings = serde_json::from_str(
-            r#"{"enabled":false,"position":"bottom_right","stay_ms":900,"hover_pause":false,"interactive":false,"wheel_scroll":false}"#,
+            r#"{"enabled":false,"position":"bottom_right","size_pct":120,"stay_ms":900,"hover_pause":false,"interactive":false,"wheel_scroll":false}"#,
         )
         .unwrap();
         assert!(!custom.enabled);
         assert_eq!(custom.position, OsdPosition::BottomRight);
+        assert_eq!(custom.size_pct, 120);
         assert_eq!(custom.stay_ms, 900);
         assert!(!custom.hover_pause && !custom.interactive && !custom.wheel_scroll);
     }

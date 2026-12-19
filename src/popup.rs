@@ -1696,7 +1696,12 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
     // 只关**执行的那一张**（置顶的其它菜单不该被它带走）
     let stay_open = is_pinned(cx) && crate::settings::read(|settings| settings.pin_stays_open);
     if !stay_open {
-        close_active_menu(cx);
+        // 快捷键直接执行时菜单本来就没开：没必要走一遍 close_active_menu
+        // （它会写日志、清空搜索框、重置菜单状态并 notify，长按连发时白做几十次）。
+        // 只有主菜单或右键小窗真开着才收。
+        if is_open(cx) || crate::quick_menu::is_open() {
+            close_active_menu(cx);
+        }
     }
     let append = crate::settings::appends_selection(&id);
     // 要现场抓的话，先把前台还给别人：置顶菜单 + 「不抢焦点」关闭时，

@@ -6033,101 +6033,6 @@ impl SettingsView {
 
         let page = vec![
             section(
-                "音量 / 亮度提示条（OSD）",
-                "调节音量或亮度时，在屏幕上弹出一条 Win11 风格的提示条",
-                vec![
-                    toggle_row(
-                        "显示音量 / 亮度提示条",
-                        "执行「调节音量」「调节屏幕亮度」后弹出；关掉就只调数值不弹条",
-                        settings.osd.enabled,
-                        cx.listener(|_this, _: &ClickEvent, window, cx| {
-                            settings::update(cx, |settings| {
-                                settings.osd.enabled = !settings.osd.enabled;
-                            });
-                            window.refresh();
-                            cx.notify();
-                        }),
-                    ),
-                    row_with_control(
-                        "提示条位置",
-                        "默认屏幕中央下侧（和 Win11 一致），在当前鼠标所在的那块屏幕显示",
-                        segmented(
-                            "osd-position",
-                            &osd_position_options(),
-                            OsdPosition::ALL
-                                .iter()
-                                .position(|place| *place == settings.osd.position)
-                                .unwrap_or(0) as u32,
-                            cx.listener(|_this, value: &u32, window, cx| {
-                                let place = OsdPosition::ALL
-                                    .get(*value as usize)
-                                    .copied()
-                                    .unwrap_or_default();
-                                settings::update(cx, |settings| settings.osd.position = place);
-                                window.refresh();
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-                    self.slider(
-                        "osd-stay",
-                        "停留时长",
-                        settings.osd.stay_ms as f32,
-                        settings::OsdSettings::limits_stay().0,
-                        settings::OsdSettings::limits_stay().1,
-                        100.0,
-                        "ms",
-                        |settings, value| settings.osd.stay_ms = value.round() as u32,
-                        cx,
-                    ),
-                    toggle_row(
-                        "鼠标悬停时不消失",
-                        "指针停在提示条上时一直留着；移开后重新计时，到点再淡出",
-                        settings.osd.hover_pause,
-                        cx.listener(|_this, _: &ClickEvent, window, cx| {
-                            settings::update(cx, |settings| {
-                                settings.osd.hover_pause = !settings.osd.hover_pause;
-                            });
-                            window.refresh();
-                            cx.notify();
-                        }),
-                    ),
-                    toggle_row(
-                        "悬停时可操作",
-                        "指针停在提示条上时，可以拖滑条调音量 / 亮度；点喇叭图标切换静音，右键喇叭切播放 / 暂停",
-                        settings.osd.interactive,
-                        cx.listener(|_this, _: &ClickEvent, window, cx| {
-                            settings::update(cx, |settings| {
-                                settings.osd.interactive = !settings.osd.interactive;
-                            });
-                            window.refresh();
-                            cx.notify();
-                        }),
-                    ),
-                    toggle_row(
-                        "滚轮悬浮调节",
-                        "提示条显示时，光标停在它上面任意位置滚轮就能调；关掉后提示条不响应滚轮（拖动、点击照旧）",
-                        settings.osd.wheel_scroll,
-                        cx.listener(|_this, _: &ClickEvent, window, cx| {
-                            settings::update(cx, |settings| {
-                                settings.osd.wheel_scroll = !settings.osd.wheel_scroll;
-                            });
-                            window.refresh();
-                            cx.notify();
-                        }),
-                    ),
-                    div()
-                        .px(px(9.))
-                        .pb(px(5.))
-                        .text_size(px(10.5))
-                        .text_color(theme::ui_text_tertiary())
-                        .child(crate::i18n::t(
-                            "滚轮一次调 2% 音量 / 5% 亮度；拖滑条或滚轮把音量调大时会自动取消静音",
-                        ))
-                        .into_any_element(),
-                ],
-            ),
-            section(
                 "选中内容",
                 "选中文字后按热键：先向原窗口发一次复制键把选…",
                 vec![
@@ -6690,7 +6595,112 @@ impl SettingsView {
                 "动作参数里写 {名字}",
                 vars,
             ),
-        ];
+            section(
+                "音量 / 亮度提示条（OSD）",
+                "调节音量或亮度时，在屏幕上弹出一条 Win11 风格的提示条",
+                vec![
+                    toggle_row(
+                        "显示音量 / 亮度提示条",
+                        "执行「调节音量」「调节屏幕亮度」后弹出；关掉就只调数值不弹条",
+                        settings.osd.enabled,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.osd.enabled = !settings.osd.enabled;
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
+                    row_with_control(
+                        "提示条位置",
+                        "默认屏幕中央下侧（和 Win11 一致），在当前鼠标所在的那块屏幕显示",
+                        segmented(
+                            "osd-position",
+                            &osd_position_options(),
+                            OsdPosition::ALL
+                                .iter()
+                                .position(|place| *place == settings.osd.position)
+                                .unwrap_or(0) as u32,
+                            cx.listener(|_this, value: &u32, window, cx| {
+                                let place = OsdPosition::ALL
+                                    .get(*value as usize)
+                                    .copied()
+                                    .unwrap_or_default();
+                                settings::update(cx, |settings| settings.osd.position = place);
+                                window.refresh();
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+                    self.slider(
+                        "osd-size",
+                        "提示条大小",
+                        settings.osd.size_pct as f32,
+                        settings::OsdSettings::limits_size().0,
+                        settings::OsdSettings::limits_size().1,
+                        5.0,
+                        "%",
+                        |settings, value| settings.osd.size_pct = value.round() as u32,
+                        cx,
+                    ),
+                    self.slider(
+                        "osd-stay",
+                        "停留时长",
+                        settings.osd.stay_ms as f32,
+                        settings::OsdSettings::limits_stay().0,
+                        settings::OsdSettings::limits_stay().1,
+                        100.0,
+                        "ms",
+                        |settings, value| settings.osd.stay_ms = value.round() as u32,
+                        cx,
+                    ),
+                    toggle_row(
+                        "鼠标悬停时不消失",
+                        "指针停在提示条上时一直留着；移开后重新计时，到点再淡出",
+                        settings.osd.hover_pause,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.osd.hover_pause = !settings.osd.hover_pause;
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
+                    toggle_row(
+                        "悬停时可操作",
+                        "指针停在提示条上时，可以拖滑条调音量 / 亮度；点喇叭图标切换静音，右键喇叭切播放 / 暂停",
+                        settings.osd.interactive,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.osd.interactive = !settings.osd.interactive;
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
+                    toggle_row(
+                        "滚轮悬浮调节",
+                        "提示条显示时，光标停在它上面任意位置滚轮就能调；关掉后提示条不响应滚轮（拖动、点击照旧）",
+                        settings.osd.wheel_scroll,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.osd.wheel_scroll = !settings.osd.wheel_scroll;
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
+                    div()
+                        .px(px(9.))
+                        .pb(px(5.))
+                        .text_size(px(10.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(crate::i18n::t(
+                            "滚轮一次调 2% 音量 / 5% 亮度；拖滑条或滚轮把音量调大时会自动取消静音",
+                        ))
+                        .into_any_element(),
+                ],
+            ),        ];
         page
     }
 

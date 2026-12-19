@@ -4,8 +4,10 @@
 //! 执行 `sys.volume` / `sys.brightness` 之后弹出来，完全显示后停留一会儿再淡出；
 //! 鼠标停在上面可以拖滑条、点喇叭图标切静音，滚轮也能调（由全局鼠标钩子转发）。
 //!
-//! 窗口只建一次、用完藏起来复用 —— 第一次弹可能要等 GPUI 建渲染器，
-//! 之后每次只需要摆位置 + 改内容。
+//! 窗口只建一次、用完藏起来复用；**连续触发（长按快捷键）时只改数值和内容，
+//! 几何/裁剪/置顶全走缓存跳过** —— 否则每 30ms 做一次 SetWindowRgn + resize
+//! 会把主线程拖到卡顿。淡入淡出和停留计时由一条常驻 ticker 负责，不再每触发
+//! 一次就 spawn 一条定时任务。
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -21,19 +23,70 @@ use gpui::{
 
 use crate::settings::OsdPosition;
 
-/// 卡片尺寸（逻辑像素）：和 Win11 的 OSD 接近
-const W: f32 = 320.0;
-const H: f32 = 56.0;
-const RADIUS: f32 = 10.0;
-const PAD_X: f32 = 16.0;
-const ICON_BOX: f32 = 32.0;
-const GAP: f32 = 12.0;
-const TRACK_X: f32 = PAD_X + ICON_BOX + GAP;
-const TRACK_W: f32 = W - TRACK_X - PAD_X;
-const TRACK_H: f32 = 4.0;
-const THUMB: f32 = 14.0;
+// 100% 时的基准尺寸；实际大小 × 设置里的「提示条大小」百分比。
+const BASE_W: f32 = 336.0;
+const BASE_H: f32 = 56.0;
+const BASE_PAD_X: f32 = 16.0;
+const BASE_ICON_BOX: f32 = 32.0;
+const BASE_GAP: f32 = 12.0;
+const BASE_VALUE_W: f32 = 40.0;
+const BASE_TRACK_H: f32 = 4.0;
+const BASE_THUMB: f32 = 14.0;
+const BASE_RADIUS: f32 = 10.0;
+const BASE_ICON: f32 = 22.0;
+const BASE_VALUE_FONT: f32 = 13.0;
 /// 贴边时离工作区边缘多远
 const EDGE_MARGIN: f32 = 48.0;
+
+/// 按「提示条大小」百分比算出来的一套几何（全部取整，避免亚像素抖动）。
+#[derive(Clone, Copy, Debug)]
+struct Metrics {
+    scale: f32,
+    w: f32,
+    h: f32,
+    pad_x: f32,
+    icon_box: f32,
+    gap: f32,
+    value_w: f32,
+    track_x: f32,
+    track_w: f32,
+    track_h: f32,
+    thumb: f32,
+    radius: f32,
+    icon: f32,
+    value_font: f32,
+}
+
+impl Metrics {
+    fn from_pct(pct: u32) -> Self {
+        let pct = pct.clamp(60, 140);
+        let s = pct as f32 / 100.0;
+        let w = (BASE_W * s).round().max(220.0);
+        let h = (BASE_H * s).round().max(34.0);
+        let pad_x = (BASE_PAD_X * s).round().max(8.0);
+        let icon_box = (BASE_ICON_BOX * s).round().max(20.0);
+        let gap = (BASE_GAP * s).round().max(6.0);
+        let value_w = (BASE_VALUE_W * s).round().max(28.0);
+        let track_x = pad_x + icon_box + gap;
+        let track_w = (w - track_x - gap - value_w - pad_x).max(30.0);
+        Self {
+            scale: s,
+            w,
+            h,
+            pad_x,
+            icon_box,
+            gap,
+            value_w,
+            track_x,
+            track_w,
+            track_h: (BASE_TRACK_H * s).round().max(2.0),
+            thumb: (BASE_THUMB * s).round().max(8.0),
+            radius: (BASE_RADIUS * s).round().max(5.0),
+            icon: (BASE_ICON * s).round().max(12.0),
+            value_font: (BASE_VALUE_FONT * s).round().max(9.0),
+        }
+    }
+}
 
 /// OSD 现在显示的是谁。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,11 +102,37 @@ struct Runtime {
     muted: bool,
     /// 亮度 OSD：这次动作作用到的显示器（HMONITOR 的裸值；0 个 = DDC 不通，只更新条）
     monitors: Vec<isize>,
+    metrics: Metrics,
 }
 
 struct WinHandle {
     handle: WindowHandle<OsdView>,
     hwnd: isize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Hidden,
+    FadingIn,
+    Holding,
+    FadingOut,
+}
+
+struct Ticker {
+    phase: Phase,
+    /// 当前已经设到窗口上的不透明度（0..=100）
+    opacity: i32,
+    deadline: Instant,
+    last_touch: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GeomKey {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    scale: u32,
 }
 
 pub struct OsdView {
@@ -73,19 +152,21 @@ impl OsdView {
 thread_local! {
     static WINDOW: RefCell<Option<WinHandle>> = const { RefCell::new(None) };
     static RUNTIME: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+    static TICKER: RefCell<Option<Ticker>> = const { RefCell::new(None) };
+    static GEOM: RefCell<Option<GeomKey>> = const { RefCell::new(None) };
 }
 
 static OSD_HWND: AtomicIsize = AtomicIsize::new(0);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 static WHEEL_ON: AtomicBool = AtomicBool::new(false);
 static DRAGGING: AtomicBool = AtomicBool::new(false);
+/// 每交互一次 +1（滚轮 / 拖动 / 点击）：ticker 看到它变了就把停留截止时间往后推
 static TOUCH_TICK: AtomicU64 = AtomicU64::new(0);
-static GEN: AtomicU64 = AtomicU64::new(0);
 
 type WheelSender = std::sync::mpsc::Sender<i32>;
 static WHEEL_TX: Mutex<Option<WheelSender>> = Mutex::new(None);
 
-/// 挂上全局滚轮转发 + 主线程收件循环。启动时调一次。
+/// 挂上全局滚轮转发 + 主线程收件循环 + OSD 淡入淡出 ticker。启动时调一次。
 pub fn install(cx: &mut App) {
     let (tx, rx) = std::sync::mpsc::channel::<i32>();
     if let Ok(mut slot) = WHEEL_TX.lock() {
@@ -102,13 +183,13 @@ pub fn install(cx: &mut App) {
         if hwnd == 0 || !crate::win32::cursor_over_hwnd(hwnd) {
             return false;
         }
-        let sent = WHEEL_TX
+        WHEEL_TX
             .lock()
             .ok()
             .and_then(|slot| slot.as_ref().map(|tx| tx.send(raw.wheel).is_ok()))
-            .unwrap_or(false);
-        sent
+            .unwrap_or(false)
     }));
+    // 滚轮事件转发到主线程（钩子线程不能直接碰界面）
     cx.spawn(async move |cx| loop {
         cx.background_executor()
             .timer(Duration::from_millis(24))
@@ -125,6 +206,14 @@ pub fn install(cx: &mut App) {
                 on_wheel(app, delta);
             }
         });
+    })
+    .detach();
+    // 常驻 ticker：淡入 / 停留 / 淡出都在这里，连续触发不额外派任务
+    cx.spawn(async move |cx| loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(16))
+            .await;
+        let _ = cx.update(|app: &mut App| tick(app));
     })
     .detach();
 }
@@ -192,15 +281,16 @@ fn toggle_mute() {
             let next = !now;
             crate::audiovol::write_mute(pid, next);
             rt.muted = next;
-            crate::runlog::note(&format!(
-                "[osd] 点喇叭 pid={pid} 静音={next}"
-            ));
+            crate::runlog::note(&format!("[osd] 点喇叭 pid={pid} 静音={next}"));
         }
     });
 }
 
 fn set_from_x(x: f32) {
-    let frac = ((x - TRACK_X) / TRACK_W).clamp(0.0, 1.0);
+    let Some(metrics) = RUNTIME.with(|slot| slot.borrow().as_ref().map(|rt| rt.metrics)) else {
+        return;
+    };
+    let frac = ((x - metrics.track_x) / metrics.track_w).clamp(0.0, 1.0);
     apply_percent(frac * 100.0);
 }
 
@@ -236,7 +326,12 @@ fn on_wheel(cx: &mut App, wheel: i32) {
     apply_percent(target);
     TOUCH_TICK.fetch_add(1, Ordering::SeqCst);
     let kind = rt.kind;
-    let now = RUNTIME.with(|slot| slot.borrow().as_ref().map(|r| (r.percent, r.muted)).unwrap_or((target, rt.muted)));
+    let now = RUNTIME.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|r| (r.percent, r.muted))
+            .unwrap_or((target, rt.muted))
+    });
     crate::runlog::note(&format!(
         "[osd] 滚轮 wheel={wheel} kind={kind:?} -> {:.0}%{}",
         now.0,
@@ -265,6 +360,14 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
     let Some((handle, hwnd)) = ensure_window(cx) else {
         return;
     };
+    let (position, size_pct, stay_ms) = crate::settings::read(|settings| {
+        (
+            settings.osd.position,
+            settings.osd.size_pct,
+            settings.osd.stay_ms.max(100) as u64,
+        )
+    });
+    let metrics = Metrics::from_pct(size_pct);
     let scale = crate::win32::scale_factor_at_cursor()
         .filter(|value| *value > 0.1)
         .unwrap_or(1.0);
@@ -278,74 +381,210 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
         width as f32 / scale,
         height as f32 / scale,
     );
-    let position = crate::settings::read(|settings| settings.osd.position);
     let (mut x, mut y) = match position {
-        OsdPosition::BottomCenter => (wl + (ww - W) / 2.0, wt + wh - H - EDGE_MARGIN),
-        OsdPosition::TopCenter => (wl + (ww - W) / 2.0, wt + EDGE_MARGIN),
-        OsdPosition::Center => (wl + (ww - W) / 2.0, wt + (wh - H) / 2.0),
-        OsdPosition::BottomLeft => (wl + EDGE_MARGIN, wt + wh - H - EDGE_MARGIN),
-        OsdPosition::BottomRight => (wl + ww - W - EDGE_MARGIN, wt + wh - H - EDGE_MARGIN),
+        OsdPosition::BottomCenter => (wl + (ww - metrics.w) / 2.0, wt + wh - metrics.h - EDGE_MARGIN),
+        OsdPosition::TopCenter => (wl + (ww - metrics.w) / 2.0, wt + EDGE_MARGIN),
+        OsdPosition::Center => (wl + (ww - metrics.w) / 2.0, wt + (wh - metrics.h) / 2.0),
+        OsdPosition::BottomLeft => (wl + EDGE_MARGIN, wt + wh - metrics.h - EDGE_MARGIN),
+        OsdPosition::BottomRight => (wl + ww - metrics.w - EDGE_MARGIN, wt + wh - metrics.h - EDGE_MARGIN),
     };
-    x = x.clamp(wl, (wl + ww - W).max(wl));
-    y = y.clamp(wt, (wt + wh - H).max(wt));
+    x = x.clamp(wl, (wl + ww - metrics.w).max(wl));
+    y = y.clamp(wt, (wt + wh - metrics.h).max(wt));
 
-    // 搬过去 -> 读真实 DPI -> GPUI 内部比例/边框同步 -> 按真实比例定客户区
-    crate::win32::move_window(
-        hwnd,
-        crate::win32::px_to_physical(x - crate::layout::FRAME_INSET, scale),
-        crate::win32::px_to_physical(y, scale),
-    );
-    let real = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(scale);
-    if (real - scale).abs() > 0.05 {
+    let was_visible = VISIBLE.load(Ordering::SeqCst);
+    let key = GeomKey {
+        x: x.to_bits(),
+        y: y.to_bits(),
+        w: metrics.w.to_bits(),
+        h: metrics.h.to_bits(),
+        scale: scale.to_bits(),
+    };
+    let same_geom = GEOM.with(|slot| *slot.borrow() == Some(key));
+    let need_setup = !was_visible || !same_geom;
+    if need_setup {
+        // 搬过去 -> 读真实 DPI -> GPUI 内部比例/边框同步 -> 按真实比例定客户区
         crate::win32::move_window(
             hwnd,
-            crate::win32::px_to_physical(x - crate::layout::FRAME_INSET, real),
-            crate::win32::px_to_physical(y, real),
+            crate::win32::px_to_physical(x - crate::layout::FRAME_INSET, scale),
+            crate::win32::px_to_physical(y, scale),
         );
+        let real = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(scale);
+        if (real - scale).abs() > 0.05 {
+            crate::win32::move_window(
+                hwnd,
+                crate::win32::px_to_physical(x - crate::layout::FRAME_INSET, real),
+                crate::win32::px_to_physical(y, real),
+            );
+        }
+        let gpui_before = handle
+            .update(cx, |_view, window, _cx| window.scale_factor())
+            .unwrap_or(real);
+        if (gpui_before - real).abs() > 0.01 {
+            let _ = handle.update(cx, |_view, window, _cx| window.sync_scale_factor(real));
+        }
+        crate::win32::fit_client_size(hwnd, metrics.w, metrics.h, real);
+        let _ = handle.update(cx, |_view, window, _cx| {
+            window.resize(size(px(metrics.w), px(metrics.h)));
+        });
+        crate::win32::clip_region_size(hwnd, metrics.w, metrics.h, metrics.radius, real);
+        let _ = crate::win32::set_window_border(hwnd, None, 0);
+        let _ = crate::win32::set_topmost(hwnd, "on");
+        GEOM.with(|slot| *slot.borrow_mut() = Some(key));
+        crate::runlog::note(&format!(
+            "[osd] 摆窗 kind={kind:?} pos={position:?} x={x:.0} y={y:.0} {:.0}x{:.0} size={size_pct}% scale={scale} real={real} gpui={gpui_before}->{} hwnd={hwnd:x}",
+            metrics.w,
+            metrics.h,
+            handle
+                .update(cx, |_view, window, _cx| window.scale_factor())
+                .unwrap_or(real)
+        ));
     }
-    let gpui_before = handle
-        .update(cx, |_view, window, _cx| window.scale_factor())
-        .unwrap_or(real);
-    if (gpui_before - real).abs() > 0.01 {
-        let _ = handle.update(cx, |_view, window, _cx| window.sync_scale_factor(real));
-    }
-    crate::win32::fit_client_size(hwnd, W, H, real);
-    let _ = handle.update(cx, |_view, window, _cx| {
-        window.resize(size(px(W), px(H)));
-    });
-    crate::win32::clip_region_size(hwnd, W, H, RADIUS, real);
-    let _ = crate::win32::set_window_border(hwnd, None, 0);
 
-    let now = RUNTIME.with(|slot| {
-        *slot.borrow_mut() = Some(Runtime {
+    let new_percent = percent.clamp(0.0, 100.0);
+    let changed = RUNTIME.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let same = guard
+            .as_ref()
+            .map(|prev| {
+                prev.kind == kind
+                    && (prev.percent - new_percent).abs() < 0.01
+                    && prev.muted == muted
+                    && prev.metrics.w == metrics.w
+                    && prev.metrics.h == metrics.h
+                    && prev.monitors == monitors
+            })
+            .unwrap_or(false);
+        *guard = Some(Runtime {
             kind,
-            percent: percent.clamp(0.0, 100.0),
+            percent: new_percent,
             muted,
             monitors,
+            metrics,
         });
-        percent.clamp(0.0, 100.0)
+        !same
     });
     let wheel_on = crate::settings::read(|settings| settings.osd.wheel_scroll);
     WHEEL_ON.store(wheel_on, Ordering::SeqCst);
     TOUCH_TICK.fetch_add(1, Ordering::SeqCst);
-    let was_visible = VISIBLE.swap(true, Ordering::SeqCst);
-    let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let _ = handle.update(cx, |_view, _window, cx| cx.notify());
-    if was_visible {
-        // 连续按键：已经显示着，保持不透明、只刷新内容并重新计时
-        crate::win32::set_window_opacity(hwnd, 1.0);
-    } else {
+    // 已经显示着：连续触发（长按快捷键）只刷新内容、重置停留计时；
+    // 窗口不重摆、不裁剪、不重新置顶。
+    let opacity_fix = was_visible
+        && TICKER.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|t| t.phase != Phase::Holding || t.opacity != 100)
+                .unwrap_or(true)
+        });
+    if !was_visible {
         crate::win32::set_window_opacity(hwnd, 0.0);
+        crate::win32::show_window(hwnd);
+    } else if opacity_fix {
+        crate::win32::set_window_opacity(hwnd, 1.0);
     }
-    crate::win32::show_window(hwnd);
-    let _ = crate::win32::set_topmost(hwnd, "on");
-    crate::runlog::note(&format!(
-        "[osd] 显示 kind={kind:?} {now:.0}% pos={position:?} x={x:.0} y={y:.0} scale={scale} real={real} gpui={gpui_before}->{} hwnd={hwnd:x}",
-        handle
-            .update(cx, |_view, window, _cx| window.scale_factor())
-            .unwrap_or(real)
-    ));
-    spawn_timeline(cx, gen, hwnd, !was_visible);
+    let deadline = Instant::now() + Duration::from_millis(stay_ms);
+    TICKER.with(|slot| {
+        let touch = TOUCH_TICK.load(Ordering::SeqCst);
+        let mut guard = slot.borrow_mut();
+        let ticker = guard.get_or_insert(Ticker {
+            phase: Phase::Hidden,
+            opacity: 0,
+            deadline,
+            last_touch: touch,
+        });
+        if was_visible {
+            ticker.phase = Phase::Holding;
+            ticker.opacity = 100;
+        } else {
+            ticker.phase = Phase::FadingIn;
+            ticker.opacity = 0;
+        }
+        ticker.deadline = deadline;
+        ticker.last_touch = touch;
+    });
+    VISIBLE.store(true, Ordering::SeqCst);
+    if changed || !was_visible {
+        let _ = handle.update(cx, |_view, _window, cx| cx.notify());
+    }
+}
+
+/// 常驻 ticker：淡入 / 停留 / 淡出，只做状态机和必要的窗口透明度更新。
+fn tick(_app: &mut App) {
+    let Some((_handle, hwnd)) = current_window() else {
+        return;
+    };
+    let phase = TICKER.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|ticker| ticker.phase)
+            .unwrap_or(Phase::Hidden)
+    });
+    if phase == Phase::Hidden {
+        return;
+    }
+    let (stay_ms, hover_pause, wheel_on) = crate::settings::read(|settings| {
+        (
+            settings.osd.stay_ms.max(100) as u64,
+            settings.osd.hover_pause,
+            settings.osd.wheel_scroll,
+        )
+    });
+    WHEEL_ON.store(wheel_on, Ordering::SeqCst);
+    let stay = Duration::from_millis(stay_ms);
+    let now = Instant::now();
+    let mut hide = false;
+    TICKER.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let Some(ticker) = guard.as_mut() else {
+            return;
+        };
+        match ticker.phase {
+            Phase::Hidden => {}
+            Phase::FadingIn => {
+                let next = (ticker.opacity + 13).min(100);
+                if next != ticker.opacity {
+                    ticker.opacity = next;
+                    crate::win32::set_window_opacity(hwnd, next as f32 / 100.0);
+                }
+                if next >= 100 {
+                    ticker.phase = Phase::Holding;
+                    ticker.deadline = now + stay;
+                    ticker.last_touch = TOUCH_TICK.load(Ordering::SeqCst);
+                }
+            }
+            Phase::Holding => {
+                let touch = TOUCH_TICK.load(Ordering::SeqCst);
+                if touch != ticker.last_touch {
+                    ticker.last_touch = touch;
+                    ticker.deadline = now + stay;
+                }
+                let over = crate::win32::cursor_over_hwnd(hwnd);
+                let dragging = DRAGGING.load(Ordering::SeqCst);
+                if dragging || (hover_pause && over) {
+                    ticker.deadline = now + stay;
+                }
+                if now >= ticker.deadline {
+                    ticker.phase = Phase::FadingOut;
+                }
+            }
+            Phase::FadingOut => {
+                let next = (ticker.opacity - 10).max(0);
+                if next != ticker.opacity {
+                    ticker.opacity = next;
+                    crate::win32::set_window_opacity(hwnd, next as f32 / 100.0);
+                }
+                if next <= 0 {
+                    ticker.phase = Phase::Hidden;
+                    hide = true;
+                }
+            }
+        }
+    });
+    if hide {
+        crate::win32::hide_window(hwnd);
+        VISIBLE.store(false, Ordering::SeqCst);
+        WHEEL_ON.store(false, Ordering::SeqCst);
+        crate::runlog::note("[osd] 淡出隐藏");
+    }
 }
 
 fn ensure_window(cx: &mut App) -> Option<(WindowHandle<OsdView>, isize)> {
@@ -354,10 +593,11 @@ fn ensure_window(cx: &mut App) -> Option<(WindowHandle<OsdView>, isize)> {
             return Some((handle, hwnd));
         }
         WINDOW.with(|slot| *slot.borrow_mut() = None);
+        GEOM.with(|slot| *slot.borrow_mut() = None);
     }
     let bounds = Bounds::new(
         gpui::point(px(crate::layout::FRAME_INSET), px(0.0)),
-        size(px(W), px(H)),
+        size(px(BASE_W), px(BASE_H)),
     );
     let before = crate::win32::zed_window_handles();
     let opened = cx.open_window(
@@ -392,91 +632,10 @@ fn ensure_window(cx: &mut App) -> Option<(WindowHandle<OsdView>, isize)> {
     WINDOW.with(|slot| {
         *slot.borrow_mut() = Some(WinHandle { handle, hwnd });
     });
+    GEOM.with(|slot| *slot.borrow_mut() = None);
     OSD_HWND.store(hwnd, Ordering::SeqCst);
     crate::runlog::note(&format!("[osd] 窗口已建 hwnd={hwnd:x}"));
     Some((handle, hwnd))
-}
-
-fn spawn_timeline(cx: &mut App, gen: u64, hwnd: isize, fade_in: bool) {
-    cx.spawn(async move |cx| {
-        if fade_in {
-            const STEPS: u32 = 8;
-            for step in 1..=STEPS {
-                cx.background_executor()
-                    .timer(Duration::from_millis(9))
-                    .await;
-                if GEN.load(Ordering::SeqCst) != gen {
-                    return;
-                }
-                let _ = cx.update(|_app: &mut App| {
-                    crate::win32::set_window_opacity(hwnd, step as f32 / STEPS as f32);
-                });
-            }
-        }
-        let mut last_touch = TOUCH_TICK.load(Ordering::SeqCst);
-        let mut deadline = Instant::now();
-        let mut first = true;
-        loop {
-            if GEN.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            let (stay, hover_pause, wheel_on) = cx.update(|_app: &mut App| {
-                crate::settings::read(|settings| {
-                    (
-                        settings.osd.stay_ms.max(100) as u64,
-                        settings.osd.hover_pause,
-                        settings.osd.wheel_scroll,
-                    )
-                })
-            });
-            WHEEL_ON.store(wheel_on, Ordering::SeqCst);
-            let stay_d = Duration::from_millis(stay);
-            let now = Instant::now();
-            if first {
-                first = false;
-                deadline = now + stay_d;
-            }
-            let touch = TOUCH_TICK.load(Ordering::SeqCst);
-            if touch != last_touch {
-                last_touch = touch;
-                deadline = now + stay_d;
-            }
-            let dragging = DRAGGING.load(Ordering::SeqCst);
-            let over = crate::win32::cursor_over_hwnd(hwnd);
-            if dragging || (hover_pause && over) {
-                deadline = now + stay_d;
-            }
-            if now >= deadline {
-                break;
-            }
-            let sleep = (deadline - now).min(Duration::from_millis(32));
-            cx.background_executor().timer(sleep).await;
-        }
-        const OUT_STEPS: u32 = 10;
-        for step in (0..OUT_STEPS).rev() {
-            if GEN.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            let _ = cx.update(|_app: &mut App| {
-                crate::win32::set_window_opacity(hwnd, step as f32 / OUT_STEPS as f32);
-            });
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
-        }
-        if GEN.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        let _ = cx.update(|_app: &mut App| {
-            if GEN.load(Ordering::SeqCst) == gen {
-                crate::win32::hide_window(hwnd);
-                VISIBLE.store(false, Ordering::SeqCst);
-                WHEEL_ON.store(false, Ordering::SeqCst);
-                crate::runlog::note("[osd] 淡出隐藏");
-            }
-        });
-    })
-    .detach();
 }
 
 impl Render for OsdView {
@@ -484,6 +643,7 @@ impl Render for OsdView {
         let Some(rt) = runtime() else {
             return div().size_full().into_any_element();
         };
+        let m = rt.metrics;
         let percent = rt.percent.clamp(0.0, 100.0);
         let muted = rt.muted;
         let is_volume = matches!(rt.kind, OsdKind::Volume { .. });
@@ -509,11 +669,11 @@ impl Render for OsdView {
         let mut icon = div()
             .id("osd-icon")
             .flex_none()
-            .size(px(ICON_BOX))
+            .size(px(m.icon_box))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.));
+            .rounded(px((6.0 * m.scale).round().max(3.0)));
         if interactive && is_volume {
             icon = icon
                 .cursor_pointer()
@@ -540,46 +700,48 @@ impl Render for OsdView {
         icon = icon.child(
             svg()
                 .path(icon_path)
-                .size(px(22.))
+                .size(px(m.icon))
                 .flex_none()
                 .text_color(rgba(0xf2f2f2ff)),
         );
 
-        let fill_w = TRACK_W * percent / 100.0;
-        let thumb_x = (fill_w - THUMB / 2.0).clamp(0.0, TRACK_W - THUMB);
+        let fill_w = m.track_w * percent / 100.0;
+        let thumb_x = (fill_w - m.thumb / 2.0).clamp(0.0, m.track_w - m.thumb);
+        let track_top = ((m.h - m.track_h) / 2.0).round();
+        let thumb_top = ((m.h - m.thumb) / 2.0).round();
         let mut slider = div()
             .id("osd-slider")
             .relative()
             .flex_none()
-            .w(px(TRACK_W))
-            .h(px(H))
+            .w(px(m.track_w))
+            .h(px(m.h))
             .child(
                 div()
                     .absolute()
                     .left(px(0.))
-                    .top(px((H - TRACK_H) / 2.0))
-                    .w(px(TRACK_W))
-                    .h(px(TRACK_H))
-                    .rounded(px(TRACK_H / 2.0))
+                    .top(px(track_top))
+                    .w(px(m.track_w))
+                    .h(px(m.track_h))
+                    .rounded(px(m.track_h / 2.0))
                     .bg(rgba(0x5a5a5aff)),
             )
             .child(
                 div()
                     .absolute()
                     .left(px(0.))
-                    .top(px((H - TRACK_H) / 2.0))
+                    .top(px(track_top))
                     .w(px(fill_w))
-                    .h(px(TRACK_H))
-                    .rounded(px(TRACK_H / 2.0))
+                    .h(px(m.track_h))
+                    .rounded(px(m.track_h / 2.0))
                     .bg(fill_color),
             )
             .child(
                 div()
                     .absolute()
                     .left(px(thumb_x))
-                    .top(px((H - THUMB) / 2.0))
-                    .size(px(THUMB))
-                    .rounded(px(THUMB / 2.0))
+                    .top(px(thumb_top))
+                    .size(px(m.thumb))
+                    .rounded(px(m.thumb / 2.0))
                     .bg(thumb_color),
             );
         if interactive {
@@ -595,14 +757,28 @@ impl Render for OsdView {
             );
         }
 
+        let value_text = format!("{}%", percent.round() as i32);
+        let value_label = div()
+            .w(px(m.value_w))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(
+                div()
+                    .text_size(px(m.value_font))
+                    .text_color(rgba(0xf2f2f2ff))
+                    .child(value_text),
+            );
+
         div()
             .id("osd-root")
             .size_full()
             .relative()
             .flex()
             .items_center()
-            .px(px(PAD_X))
-            .gap(px(GAP))
+            .px(px(m.pad_x))
+            .gap(px(m.gap))
             .bg(rgba(0x2b2b2dff))
             .on_mouse_move(cx.listener(
                 |this, event: &MouseMoveEvent, _window, cx| {
@@ -650,6 +826,7 @@ impl Render for OsdView {
             )
             .child(icon)
             .child(slider)
+            .child(value_label)
             .into_any_element()
     }
 }

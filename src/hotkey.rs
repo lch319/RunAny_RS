@@ -809,7 +809,7 @@ fn collect_hotkeys(
                     target: target(),
                     sided: item.hotkey_sided,
                     when: String::new(),
-                    repeat: false,
+                    repeat: item.repeat,
                 });
             }
             let local = item.hotkey_local.trim();
@@ -819,7 +819,7 @@ fn collect_hotkeys(
                     target: target(),
                     sided: item.hotkey_local_sided,
                     when: item.hotkey_local_when.clone(),
-                    repeat: false,
+                    repeat: item.repeat,
                 });
             }
         }
@@ -1075,13 +1075,16 @@ fn on_key(raw: RawKey) -> bool {
         }
         send(binding.id);
         // 「按住连发」：按住不放就按设置里的延迟 / 速率反复执行这一项
-        if let Target::Item(id) = &binding.target {
+        if let Target::Item(_) = &binding.target {
             if binding.repeat {
                 let trigger = match binding.combo.second {
                     Some(Key::Mouse(part)) => RepeatTrigger::Mouse(part),
                     _ => RepeatTrigger::Key(raw.vk),
                 };
-                start_repeat(crate::settings::id_of(id), trigger);
+                // 连发要送**这条绑定的编号**（消费端按 binding.id 查表）；
+                // 以前送的是菜单项字符串的哈希，lookup 永远查不到 = 连发没生效，
+                // 长按只剩 Windows 自动重复的 keydown 一下下全走完整执行链。
+                start_repeat(binding.id, trigger);
             }
         }
         hook_watchdog(started, "按键按下");

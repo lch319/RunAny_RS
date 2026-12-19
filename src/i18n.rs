@@ -984,6 +984,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("显示音量 / 亮度提示条", "Show volume / brightness overlay");
         m.insert("执行「调节音量」「调节屏幕亮度」后弹出；关掉就只调数值不弹条", "Appears after the Volume or Brightness action runs. Turn off to adjust without the overlay.");
         m.insert("提示条位置", "Overlay position");
+        m.insert("提示条大小", "Overlay size");
         m.insert("默认屏幕中央下侧（和 Win11 一致），在当前鼠标所在的那块屏幕显示", "Bottom center by default (same as Windows 11), on the monitor under the cursor");
         m.insert("停留时长", "Stay duration");
         m.insert("鼠标悬停时不消失", "Keep open on hover");

@@ -1171,11 +1171,14 @@ pub fn execute(cx: &mut gpui::App, id: &str, params: &BTreeMap<String, String>) 
                     format!("看不懂「{raw}」：可以写 +2 / -2 / 30 / mute")
                 });
             };
-            match crate::audiovol::apply_volume(pid, &step) {
-                Some(value) => {
-                    let muted = crate::audiovol::read_mute(pid).unwrap_or(false);
+            match crate::audiovol::apply_volume_state(pid, &step) {
+                Some((value, muted)) => {
                     crate::osd::show_volume(cx, pid, value * 100.0, muted);
-                    eprintln!("[volume] 现在 {:.0}%", value * 100.0);
+                    eprintln!(
+                        "[volume] 现在 {:.0}%{}",
+                        value * 100.0,
+                        if muted { "（静音）" } else { "" }
+                    );
                     Ok(())
                 }
                 None if pid != 0 => Err(if crate::i18n::is_english() {

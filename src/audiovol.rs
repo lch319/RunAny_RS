@@ -218,6 +218,49 @@ pub fn apply_volume(pid: u32, step: &VolumeStep) -> Option<f32> {
     }
 }
 
+/// 调一次音量并顺手返回**执行后的音量与静音状态**（OSD 要显示）。
+///
+/// 系统总音量走同一个 endpoint 一次读完再写（以前「读当前 → 写音量 → 读静音」
+/// 各开一次 COM endpoint，长按连发时每秒几十次，纯开销）。
+pub fn apply_volume_state(pid: u32, step: &VolumeStep) -> Option<(f32, bool)> {
+    if pid == 0 {
+        let volume = endpoint()?;
+        unsafe {
+            let current = volume.GetMasterVolumeLevelScalar().ok()?.clamp(0.0, 1.0);
+            let muted = volume.GetMute().ok()?.as_bool();
+            let mut next = current;
+            let mut next_muted = muted;
+            match step {
+                VolumeStep::Mute => next_muted = true,
+                VolumeStep::Unmute => next_muted = false,
+                VolumeStep::ToggleMute => next_muted = !muted,
+                VolumeStep::Absolute(percent) => {
+                    next = (*percent as f32 / 100.0).clamp(0.0, 1.0);
+                    if next_muted {
+                        next_muted = false;
+                    }
+                }
+                VolumeStep::Delta(delta) => {
+                    next = ((current * 100.0 + *delta as f32).clamp(0.0, 100.0) / 100.0)
+                        .clamp(0.0, 1.0);
+                    if next_muted && *delta > 0 {
+                        next_muted = false;
+                    }
+                }
+            }
+            if (next - current).abs() > 0.0001 {
+                let _ = volume.SetMasterVolumeLevelScalar(next, std::ptr::null());
+            }
+            if next_muted != muted {
+                let _ = volume.SetMute(next_muted, std::ptr::null());
+            }
+            return Some((next, next_muted));
+        }
+    }
+    let value = apply_volume(pid, step)?;
+    Some((value, read_mute(pid).unwrap_or(false)))
+}
+
 // ---------------------------------------------------------------------------
 // 亮度（DDC/CI）
 // ---------------------------------------------------------------------------
