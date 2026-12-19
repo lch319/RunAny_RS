@@ -8,6 +8,9 @@
 
 #![cfg(windows)]
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use windows::core::Interface;
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetNumberOfPhysicalMonitorsFromHMONITOR,
@@ -38,7 +41,20 @@ fn init_com() {
 // 音量
 // ---------------------------------------------------------------------------
 
-fn endpoint() -> Option<IAudioEndpointVolume> {
+thread_local! {
+    /// 默认播放设备的音量接口缓存。
+    ///
+    /// 每次都 `CoCreateInstance` + `GetDefaultAudioEndpoint` + `Activate`
+    /// 要几十甚至上百毫秒；长按连发时主线程每隔几十毫秒就卡一次，连发也就
+    /// 成了「一格格慢慢爬」。对象本身可以在同一线程复用；设备切换等失效情况
+    /// 由 `with_endpoint` 丢缓存重试兜底。
+    static ENDPOINT: RefCell<Option<IAudioEndpointVolume>> = const { RefCell::new(None) };
+    /// 进程会话音量接口缓存（按 pid）。
+    static APP_SESSIONS: RefCell<HashMap<u32, ISimpleAudioVolume>> =
+        RefCell::new(HashMap::new());
+}
+
+fn endpoint_create() -> Option<IAudioEndpointVolume> {
     init_com();
     unsafe {
         let enumerator: IMMDeviceEnumerator =
@@ -48,35 +64,57 @@ fn endpoint() -> Option<IAudioEndpointVolume> {
     }
 }
 
+fn endpoint() -> Option<IAudioEndpointVolume> {
+    ENDPOINT.with(|slot| {
+        if let Some(cached) = slot.borrow().as_ref() {
+            return Some(cached.clone());
+        }
+        let created = endpoint_create()?;
+        *slot.borrow_mut() = Some(created.clone());
+        Some(created)
+    })
+}
+
+/// 用缓存的接口调一次；失败（换了默认设备等）就丢掉缓存重建，再试一次。
+fn with_endpoint<T>(
+    f: impl Fn(&IAudioEndpointVolume) -> windows::core::Result<T>,
+) -> Option<T> {
+    let first = endpoint()?;
+    match f(&first) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            ENDPOINT.with(|slot| *slot.borrow_mut() = None);
+            drop(first);
+            let again = endpoint()?;
+            f(&again).ok()
+        }
+    }
+}
+
 /// 系统音量，0.0 ~ 1.0。
 pub fn volume() -> Option<f32> {
-    let volume = endpoint()?;
-    unsafe { volume.GetMasterVolumeLevelScalar().ok() }
+    with_endpoint(|volume| unsafe { volume.GetMasterVolumeLevelScalar() })
 }
 
 pub fn set_volume(value: f32) {
-    if let Some(volume) = endpoint() {
-        unsafe {
-            let _ = volume.SetMasterVolumeLevelScalar(value.clamp(0.0, 1.0), std::ptr::null());
-        }
-    }
+    let value = value.clamp(0.0, 1.0);
+    let _ = with_endpoint(|volume| unsafe {
+        volume.SetMasterVolumeLevelScalar(value, std::ptr::null())
+    });
 }
 
 pub fn muted() -> Option<bool> {
-    let volume = endpoint()?;
-    unsafe { volume.GetMute().ok().map(|value| value.as_bool()) }
+    with_endpoint(|volume| unsafe {
+        volume.GetMute().map(|value| value.as_bool())
+    })
 }
 
 pub fn set_mute(on: bool) {
-    if let Some(volume) = endpoint() {
-        unsafe {
-            let _ = volume.SetMute(on, std::ptr::null());
-        }
-    }
+    let _ = with_endpoint(|volume| unsafe { volume.SetMute(on, std::ptr::null()) });
 }
 
 /// 某个进程（0 = 系统总音量）的会话音量。
-fn app_volume(pid: u32) -> Option<ISimpleAudioVolume> {
+fn app_volume_create(pid: u32) -> Option<ISimpleAudioVolume> {
     init_com();
     unsafe {
         let enumerator: IMMDeviceEnumerator =
@@ -105,13 +143,41 @@ fn app_volume(pid: u32) -> Option<ISimpleAudioVolume> {
     }
 }
 
+fn app_volume(pid: u32) -> Option<ISimpleAudioVolume> {
+    APP_SESSIONS.with(|slot| {
+        if let Some(cached) = slot.borrow().get(&pid) {
+            return Some(cached.clone());
+        }
+        let created = app_volume_create(pid)?;
+        let mut map = slot.borrow_mut();
+        if map.len() >= 8 {
+            map.clear();
+        }
+        map.insert(pid, created.clone());
+        Some(created)
+    })
+}
+
+fn forget_app_volume(pid: u32) {
+    APP_SESSIONS.with(|slot| {
+        slot.borrow_mut().remove(&pid);
+    });
+}
+
 /// 应用音量读到 / 写到哪里；`pid == 0` 表示系统总音量。
 pub fn read_volume(pid: u32) -> Option<f32> {
     if pid == 0 {
         return volume();
     }
     let simple = app_volume(pid)?;
-    unsafe { simple.GetMasterVolume().ok() }
+    match unsafe { simple.GetMasterVolume() } {
+        Ok(value) => Some(value),
+        Err(_) => {
+            forget_app_volume(pid);
+            let again = app_volume(pid)?;
+            unsafe { again.GetMasterVolume().ok() }
+        }
+    }
 }
 
 pub fn write_volume(pid: u32, value: f32) {
@@ -122,7 +188,12 @@ pub fn write_volume(pid: u32, value: f32) {
     }
     if let Some(simple) = app_volume(pid) {
         unsafe {
-            let _ = simple.SetMasterVolume(value, std::ptr::null());
+            if simple.SetMasterVolume(value, std::ptr::null()).is_err() {
+                forget_app_volume(pid);
+                if let Some(again) = app_volume(pid) {
+                    let _ = again.SetMasterVolume(value, std::ptr::null());
+                }
+            }
         }
     }
 }
@@ -132,7 +203,14 @@ pub fn read_mute(pid: u32) -> Option<bool> {
         return muted();
     }
     let simple = app_volume(pid)?;
-    unsafe { simple.GetMute().ok().map(|value| value.as_bool()) }
+    match unsafe { simple.GetMute() } {
+        Ok(value) => Some(value.as_bool()),
+        Err(_) => {
+            forget_app_volume(pid);
+            let again = app_volume(pid)?;
+            unsafe { again.GetMute().ok().map(|value| value.as_bool()) }
+        }
+    }
 }
 
 pub fn write_mute(pid: u32, on: bool) {
@@ -142,7 +220,12 @@ pub fn write_mute(pid: u32, on: bool) {
     }
     if let Some(simple) = app_volume(pid) {
         unsafe {
-            let _ = simple.SetMute(on, std::ptr::null());
+            if simple.SetMute(on, std::ptr::null()).is_err() {
+                forget_app_volume(pid);
+                if let Some(again) = app_volume(pid) {
+                    let _ = again.SetMute(on, std::ptr::null());
+                }
+            }
         }
     }
 }
@@ -224,10 +307,9 @@ pub fn apply_volume(pid: u32, step: &VolumeStep) -> Option<f32> {
 /// 各开一次 COM endpoint，长按连发时每秒几十次，纯开销）。
 pub fn apply_volume_state(pid: u32, step: &VolumeStep) -> Option<(f32, bool)> {
     if pid == 0 {
-        let volume = endpoint()?;
-        unsafe {
-            let current = volume.GetMasterVolumeLevelScalar().ok()?.clamp(0.0, 1.0);
-            let muted = volume.GetMute().ok()?.as_bool();
+        return with_endpoint(|volume| unsafe {
+            let current = volume.GetMasterVolumeLevelScalar()?.clamp(0.0, 1.0);
+            let muted = volume.GetMute()?.as_bool();
             let mut next = current;
             let mut next_muted = muted;
             match step {
@@ -249,13 +331,13 @@ pub fn apply_volume_state(pid: u32, step: &VolumeStep) -> Option<(f32, bool)> {
                 }
             }
             if (next - current).abs() > 0.0001 {
-                let _ = volume.SetMasterVolumeLevelScalar(next, std::ptr::null());
+                volume.SetMasterVolumeLevelScalar(next, std::ptr::null())?;
             }
             if next_muted != muted {
-                let _ = volume.SetMute(next_muted, std::ptr::null());
+                volume.SetMute(next_muted, std::ptr::null())?;
             }
-            return Some((next, next_muted));
-        }
+            Ok((next, next_muted))
+        });
     }
     let value = apply_volume(pid, step)?;
     Some((value, read_mute(pid).unwrap_or(false)))

@@ -636,6 +636,9 @@ pub struct SettingsView {
     /// 极简搜索框的宽度 / 列表最大高度（可自由填写）
     qs_width: Entity<TextInput>,
     qs_height: Entity<TextInput>,
+    /// 音量 / 亮度提示条的宽度 / 高度（逻辑像素，可自由填写）
+    osd_width: Entity<TextInput>,
+    osd_height: Entity<TextInput>,
     _backup_sub: Subscription,
     /// 「复制后最多等待」输入框（毫秒）
     selection_wait: Entity<TextInput>,
@@ -819,6 +822,36 @@ impl SettingsView {
             let value = value.clamp(60.0, 1000.0);
             if (settings::read(|settings| settings.quick_search.max_height) - value).abs() > 0.5 {
                 settings::update(cx, |settings| settings.quick_search.max_height = value);
+            }
+        })
+        .detach();
+        let osd_width_text = settings::read(|settings| settings.osd.width.to_string());
+        let osd_width = cx.new(|cx| TextInput::new(osd_width_text, "240", 11.5, cx));
+        let osd_width_ref = osd_width.clone();
+        cx.observe(&osd_width, move |_this, _input, cx| {
+            let text = osd_width_ref.read(cx).text();
+            let Some(value) = text.trim().parse::<f32>().ok() else {
+                return;
+            };
+            let (min, max) = settings::OsdSettings::limits_width();
+            let value = value.clamp(min, max).round() as u32;
+            if settings::read(|settings| settings.osd.width) != value {
+                settings::update(cx, |settings| settings.osd.width = value);
+            }
+        })
+        .detach();
+        let osd_height_text = settings::read(|settings| settings.osd.height.to_string());
+        let osd_height = cx.new(|cx| TextInput::new(osd_height_text, "48", 11.5, cx));
+        let osd_height_ref = osd_height.clone();
+        cx.observe(&osd_height, move |_this, _input, cx| {
+            let text = osd_height_ref.read(cx).text();
+            let Some(value) = text.trim().parse::<f32>().ok() else {
+                return;
+            };
+            let (min, max) = settings::OsdSettings::limits_height();
+            let value = value.clamp(min, max).round() as u32;
+            if settings::read(|settings| settings.osd.height) != value {
+                settings::update(cx, |settings| settings.osd.height = value);
             }
         })
         .detach();
@@ -1252,6 +1285,8 @@ impl SettingsView {
             backup_keep,
             qs_width,
             qs_height,
+            osd_width,
+            osd_height,
             _backup_sub,
             selection_wait,
             float_topmost,
@@ -6632,16 +6667,15 @@ impl SettingsView {
                             }),
                         ),
                     ),
-                    self.slider(
-                        "osd-size",
-                        "提示条大小",
-                        settings.osd.size_pct as f32,
-                        settings::OsdSettings::limits_size().0,
-                        settings::OsdSettings::limits_size().1,
-                        5.0,
-                        "%",
-                        |settings, value| settings.osd.size_pct = value.round() as u32,
-                        cx,
+                    row_with_control(
+                        "提示条宽度",
+                        "逻辑像素（120–900），默认 240；改完下次弹出就按新宽度显示",
+                        number_field(self.osd_width.clone()),
+                    ),
+                    row_with_control(
+                        "提示条高度",
+                        "逻辑像素（24–200），默认 48；滑条、图标、数值文字都按高度自动缩放",
+                        number_field(self.osd_height.clone()),
                     ),
                     self.slider(
                         "osd-stay",

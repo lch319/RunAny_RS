@@ -62,7 +62,7 @@ pub const MAGIC_ID: &str = "$magic";
 ///
 /// 比系统默认的重复间隔（31ms，控制面板「键盘 → 速度」）**小**，所以按住不放时
 /// 的节奏仍由系统决定：故意不用一个大的固定值，那样按着会一格一格地爬。
-const REPEAT_FLOOR: Duration = Duration::from_millis(15);
+const REPEAT_FLOOR: Duration = Duration::from_millis(8);
 /// 收起菜单到「焦点回到原窗口」大概要这么久，抓取要等它。
 const FOCUS_BACK: Duration = Duration::from_millis(140);
 
@@ -968,6 +968,9 @@ fn on_key(raw: RawKey) -> bool {
     // 抬起：先看有没有「`Up` 后缀」的条目要在这一刻触发，再维护按住表
     if !raw.down {
         let fired = on_key_up(raw);
+        // 松手立刻停掉连发（不等连发线程下一轮醒来）；清掉状态也避免再按同键时
+        // 撞上旧线程的清理窗口。
+        stop_repeat(RepeatTrigger::Key(raw.vk));
         hook_watchdog(started, "按键抬起");
         // try_lock：拿不到就跳过（顶多这一颗键的「按着」状态晚一点清掉）
         if let Ok(mut set) = HELD
@@ -1318,6 +1321,9 @@ enum RepeatTrigger {
 static REPEAT_ON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// 正在连发的菜单项（用来忽略系统自己的自动重复 keydown，避免双倍速率）。
 static REPEAT_ITEM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// 连发代次：每次开始 / 停止都 +1，旧线程看到代次变了就安静退出，
+/// 不会把新一次按住的状态清掉。
+static REPEAT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn trigger_code(trigger: RepeatTrigger) -> u32 {
     match trigger {
@@ -1328,10 +1334,17 @@ fn trigger_code(trigger: RepeatTrigger) -> u32 {
 
 fn trigger_held(trigger: RepeatTrigger) -> bool {
     match trigger {
-        RepeatTrigger::Key(vk) => {
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-            unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
-        }
+        // 用钩子自己维护的按住表（和组合键判定同一份）：低层钩子吞掉按键后
+        // `GetAsyncKeyState` 在部分情况下读不到按下状态，连发线程一上来就以为
+        // 已经松手退出，长按只剩系统慢吞吞的自动重复（用户看到的「缓慢增减」）。
+        RepeatTrigger::Key(vk) => HELD
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+            .try_lock()
+            .map(|set| set.contains(&vk))
+            .unwrap_or_else(|_| {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+                unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
+            }),
         RepeatTrigger::Mouse(part) => {
             let buttons = win32::mouse_buttons_down();
             match part {
@@ -1346,23 +1359,42 @@ fn trigger_held(trigger: RepeatTrigger) -> bool {
     }
 }
 
-/// 开始（或沿用）一条连发线程。
+/// 松开按键时立刻停掉对应的连发（清状态 + 换代次让旧线程退出）。
+fn stop_repeat(trigger: RepeatTrigger) {
+    let code = trigger_code(trigger);
+    if REPEAT_ON.load(std::sync::atomic::Ordering::SeqCst) == code {
+        REPEAT_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        REPEAT_ON.store(0, std::sync::atomic::Ordering::SeqCst);
+        REPEAT_ITEM.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// 开始一条连发线程。
 ///
-/// 同一颗键重复按下的 keydown（Windows 的自动重复）不会叠出第二条线程：
-/// 这时直接忽略（返回 true 表示「这次的按键已经被连发接管」）。
+/// 同一颗键按住期间系统自己发来的重复 keydown 在 `on_key` 里就被吞掉了，
+/// 不会叠出第二条线程。
 fn start_repeat(item: u32, trigger: RepeatTrigger) -> bool {
     let code = trigger_code(trigger);
-    if REPEAT_ON.swap(code, std::sync::atomic::Ordering::SeqCst) == code {
-        return true;
-    }
+    let gen = REPEAT_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    REPEAT_ON.store(code, std::sync::atomic::Ordering::SeqCst);
     REPEAT_ITEM.store(item, std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
         let (delay, rate) = crate::settings::repeat_timing();
-        std::thread::sleep(std::time::Duration::from_millis(delay as u64));
+        // 按住要一直等到延迟结束；期间松手了就直接退
+        let started = std::time::Instant::now();
+        let delay = std::time::Duration::from_millis(delay as u64);
+        while started.elapsed() < delay {
+            if REPEAT_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen
+                || !trigger_held(trigger)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
         let interval = (1000 / rate.max(1)).max(10) as u64;
         let mut fired = 0u32;
-        while trigger_held(trigger)
-            && REPEAT_ITEM.load(std::sync::atomic::Ordering::SeqCst) == item
+        while REPEAT_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen
+            && trigger_held(trigger)
         {
             send(item);
             fired += 1;
@@ -1372,7 +1404,16 @@ fn start_repeat(item: u32, trigger: RepeatTrigger) -> bool {
             }
             std::thread::sleep(std::time::Duration::from_millis(interval));
         }
-        if REPEAT_ON.load(std::sync::atomic::Ordering::SeqCst) == code {
+        // 只有这一轮还是最新的才清状态（避免旧线程把新按下的连发清掉）
+        if REPEAT_GEN
+            .compare_exchange(
+                gen,
+                0,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_ok()
+        {
             REPEAT_ON.store(0, std::sync::atomic::Ordering::SeqCst);
             REPEAT_ITEM.store(0, std::sync::atomic::Ordering::SeqCst);
         }

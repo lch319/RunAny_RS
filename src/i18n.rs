@@ -984,7 +984,10 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("显示音量 / 亮度提示条", "Show volume / brightness overlay");
         m.insert("执行「调节音量」「调节屏幕亮度」后弹出；关掉就只调数值不弹条", "Appears after the Volume or Brightness action runs. Turn off to adjust without the overlay.");
         m.insert("提示条位置", "Overlay position");
-        m.insert("提示条大小", "Overlay size");
+        m.insert("提示条宽度", "Overlay width");
+        m.insert("提示条高度", "Overlay height");
+        m.insert("逻辑像素（120–900），默认 240；改完下次弹出就按新宽度显示", "Logical pixels (120-900), default 240. Takes effect the next time the overlay appears.");
+        m.insert("逻辑像素（24–200），默认 48；滑条、图标、数值文字都按高度自动缩放", "Logical pixels (24-200), default 48. Slider, icon and value text scale with the height.");
         m.insert("默认屏幕中央下侧（和 Win11 一致），在当前鼠标所在的那块屏幕显示", "Bottom center by default (same as Windows 11), on the monitor under the cursor");
         m.insert("停留时长", "Stay duration");
         m.insert("鼠标悬停时不消失", "Keep open on hover");

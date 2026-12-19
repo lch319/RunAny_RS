@@ -23,25 +23,15 @@ use gpui::{
 
 use crate::settings::OsdPosition;
 
-// 100% 时的基准尺寸；实际大小 × 设置里的「提示条大小」百分比。
-const BASE_W: f32 = 336.0;
-const BASE_H: f32 = 56.0;
-const BASE_PAD_X: f32 = 16.0;
-const BASE_ICON_BOX: f32 = 32.0;
-const BASE_GAP: f32 = 12.0;
-const BASE_VALUE_W: f32 = 40.0;
-const BASE_TRACK_H: f32 = 4.0;
-const BASE_THUMB: f32 = 14.0;
-const BASE_RADIUS: f32 = 10.0;
-const BASE_ICON: f32 = 22.0;
-const BASE_VALUE_FONT: f32 = 13.0;
+/// 提示条默认宽高（设置里可以自由填，创建窗口时先用这个）。
+const DEFAULT_W: f32 = 240.0;
+const DEFAULT_H: f32 = 48.0;
 /// 贴边时离工作区边缘多远
 const EDGE_MARGIN: f32 = 48.0;
 
-/// 按「提示条大小」百分比算出来的一套几何（全部取整，避免亚像素抖动）。
+/// 按设置里的宽高算出来的一套几何（内部间距/图标/字号按高度派生，全部取整）。
 #[derive(Clone, Copy, Debug)]
 struct Metrics {
-    scale: f32,
     w: f32,
     h: f32,
     pad_x: f32,
@@ -58,19 +48,18 @@ struct Metrics {
 }
 
 impl Metrics {
-    fn from_pct(pct: u32) -> Self {
-        let pct = pct.clamp(60, 140);
-        let s = pct as f32 / 100.0;
-        let w = (BASE_W * s).round().max(220.0);
-        let h = (BASE_H * s).round().max(34.0);
-        let pad_x = (BASE_PAD_X * s).round().max(8.0);
-        let icon_box = (BASE_ICON_BOX * s).round().max(20.0);
-        let gap = (BASE_GAP * s).round().max(6.0);
-        let value_w = (BASE_VALUE_W * s).round().max(28.0);
+    fn from_size(width: u32, height: u32) -> Self {
+        let (min_w, max_w) = crate::settings::OsdSettings::limits_width();
+        let (min_h, max_h) = crate::settings::OsdSettings::limits_height();
+        let w = (width as f32).clamp(min_w, max_w).round();
+        let h = (height as f32).clamp(min_h, max_h).round();
+        let pad_x = (h * 0.28).clamp(8.0, 24.0).round();
+        let icon_box = (h * 0.57).clamp(18.0, 48.0).round();
+        let gap = (h * 0.20).clamp(6.0, 18.0).round();
+        let value_w = (h * 0.72).clamp(28.0, 64.0).round();
         let track_x = pad_x + icon_box + gap;
-        let track_w = (w - track_x - gap - value_w - pad_x).max(30.0);
+        let track_w = (w - track_x - gap - value_w - pad_x).max(24.0);
         Self {
-            scale: s,
             w,
             h,
             pad_x,
@@ -79,11 +68,11 @@ impl Metrics {
             value_w,
             track_x,
             track_w,
-            track_h: (BASE_TRACK_H * s).round().max(2.0),
-            thumb: (BASE_THUMB * s).round().max(8.0),
-            radius: (BASE_RADIUS * s).round().max(5.0),
-            icon: (BASE_ICON * s).round().max(12.0),
-            value_font: (BASE_VALUE_FONT * s).round().max(9.0),
+            track_h: (h * 0.085).clamp(2.0, 6.0).round(),
+            thumb: (h * 0.25).clamp(8.0, 24.0).round(),
+            radius: (h * 0.18).clamp(4.0, 20.0).round(),
+            icon: (h * 0.40).clamp(12.0, 34.0).round(),
+            value_font: (h * 0.23).clamp(9.0, 20.0).round(),
         }
     }
 }
@@ -360,14 +349,15 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
     let Some((handle, hwnd)) = ensure_window(cx) else {
         return;
     };
-    let (position, size_pct, stay_ms) = crate::settings::read(|settings| {
+    let (position, cfg_w, cfg_h, stay_ms) = crate::settings::read(|settings| {
         (
             settings.osd.position,
-            settings.osd.size_pct,
+            settings.osd.width,
+            settings.osd.height,
             settings.osd.stay_ms.max(100) as u64,
         )
     });
-    let metrics = Metrics::from_pct(size_pct);
+    let metrics = Metrics::from_size(cfg_w, cfg_h);
     let scale = crate::win32::scale_factor_at_cursor()
         .filter(|value| *value > 0.1)
         .unwrap_or(1.0);
@@ -431,7 +421,7 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
         let _ = crate::win32::set_topmost(hwnd, "on");
         GEOM.with(|slot| *slot.borrow_mut() = Some(key));
         crate::runlog::note(&format!(
-            "[osd] 摆窗 kind={kind:?} pos={position:?} x={x:.0} y={y:.0} {:.0}x{:.0} size={size_pct}% scale={scale} real={real} gpui={gpui_before}->{} hwnd={hwnd:x}",
+            "[osd] 摆窗 kind={kind:?} pos={position:?} x={x:.0} y={y:.0} {:.0}x{:.0} cfg={cfg_w}x{cfg_h} scale={scale} real={real} gpui={gpui_before}->{} hwnd={hwnd:x}",
             metrics.w,
             metrics.h,
             handle
@@ -597,7 +587,7 @@ fn ensure_window(cx: &mut App) -> Option<(WindowHandle<OsdView>, isize)> {
     }
     let bounds = Bounds::new(
         gpui::point(px(crate::layout::FRAME_INSET), px(0.0)),
-        size(px(BASE_W), px(BASE_H)),
+        size(px(DEFAULT_W), px(DEFAULT_H)),
     );
     let before = crate::win32::zed_window_handles();
     let opened = cx.open_window(
@@ -673,7 +663,7 @@ impl Render for OsdView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px((6.0 * m.scale).round().max(3.0)));
+            .rounded(px((m.radius * 0.7).round().max(3.0)));
         if interactive && is_volume {
             icon = icon
                 .cursor_pointer()

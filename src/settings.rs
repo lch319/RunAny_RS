@@ -1950,8 +1950,10 @@ pub struct OsdSettings {
     pub enabled: bool,
     /// 提示条摆在哪（默认屏幕中央下侧，和 Win11 一样）
     pub position: OsdPosition,
-    /// 提示条大小（百分比，基准 100% 是 336×56 逻辑像素）
-    pub size_pct: u32,
+    /// 提示条宽度（逻辑像素，默认 240）
+    pub width: u32,
+    /// 提示条高度（逻辑像素，默认 48）
+    pub height: u32,
     /// 完全显示后停留多久开始淡出（毫秒）
     pub stay_ms: u32,
     /// 鼠标停在提示条上时不消失
@@ -1967,7 +1969,8 @@ impl Default for OsdSettings {
         Self {
             enabled: true,
             position: OsdPosition::BottomCenter,
-            size_pct: 85,
+            width: 240,
+            height: 48,
             stay_ms: 1800,
             hover_pause: true,
             interactive: true,
@@ -1981,8 +1984,12 @@ impl OsdSettings {
         (300.0, 6000.0)
     }
 
-    pub fn limits_size() -> (f32, f32) {
-        (65.0, 130.0)
+    pub fn limits_width() -> (f32, f32) {
+        (120.0, 900.0)
+    }
+
+    pub fn limits_height() -> (f32, f32) {
+        (24.0, 200.0)
     }
 }
 
@@ -8712,7 +8719,8 @@ mod osd_settings_tests {
         let osd = OsdSettings::default();
         assert!(osd.enabled);
         assert_eq!(osd.position, OsdPosition::BottomCenter);
-        assert_eq!(osd.size_pct, 85);
+        assert_eq!(osd.width, 240);
+        assert_eq!(osd.height, 48);
         assert_eq!(osd.stay_ms, 1800);
         assert!(osd.hover_pause);
         assert!(osd.interactive);
@@ -8724,7 +8732,8 @@ mod osd_settings_tests {
         let parsed: MenuSettings = serde_json::from_str("{}").unwrap();
         assert!(parsed.osd.enabled);
         assert_eq!(parsed.osd.position, OsdPosition::BottomCenter);
-        assert_eq!(parsed.osd.size_pct, 85);
+        assert_eq!(parsed.osd.width, 240);
+        assert_eq!(parsed.osd.height, 48);
         assert_eq!(parsed.osd.stay_ms, 1800);
     }
 
@@ -8736,12 +8745,13 @@ mod osd_settings_tests {
             assert_eq!(back, place);
         }
         let custom: OsdSettings = serde_json::from_str(
-            r#"{"enabled":false,"position":"bottom_right","size_pct":120,"stay_ms":900,"hover_pause":false,"interactive":false,"wheel_scroll":false}"#,
+            r#"{"enabled":false,"position":"bottom_right","width":360,"height":72,"stay_ms":900,"hover_pause":false,"interactive":false,"wheel_scroll":false}"#,
         )
         .unwrap();
         assert!(!custom.enabled);
         assert_eq!(custom.position, OsdPosition::BottomRight);
-        assert_eq!(custom.size_pct, 120);
+        assert_eq!(custom.width, 360);
+        assert_eq!(custom.height, 72);
         assert_eq!(custom.stay_ms, 900);
         assert!(!custom.hover_pause && !custom.interactive && !custom.wheel_scroll);
     }
