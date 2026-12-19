@@ -979,6 +979,25 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("把选中内容加到这一项后面…", "Add the selection after this item…");
         m.insert("把选中内容加到这一项后面", "Add the selection after this item");
         m.insert("选中内容", "Selection");
+        m.insert("音量 / 亮度提示条（OSD）", "Volume / Brightness OSD");
+        m.insert("调节音量或亮度时，在屏幕上弹出一条 Win11 风格的提示条", "Show a Windows 11 style overlay on screen when changing volume or brightness");
+        m.insert("显示音量 / 亮度提示条", "Show volume / brightness overlay");
+        m.insert("执行「调节音量」「调节屏幕亮度」后弹出；关掉就只调数值不弹条", "Appears after the Volume or Brightness action runs. Turn off to adjust without the overlay.");
+        m.insert("提示条位置", "Overlay position");
+        m.insert("默认屏幕中央下侧（和 Win11 一致），在当前鼠标所在的那块屏幕显示", "Bottom center by default (same as Windows 11), on the monitor under the cursor");
+        m.insert("停留时长", "Stay duration");
+        m.insert("鼠标悬停时不消失", "Keep open on hover");
+        m.insert("指针停在提示条上时一直留着；移开后重新计时，到点再淡出", "Stays while the pointer rests on the overlay; leaving restarts the countdown before it fades out");
+        m.insert("悬停时可操作", "Interactive on hover");
+        m.insert("指针停在提示条上时，可以拖滑条调音量 / 亮度；点喇叭图标切换静音，右键喇叭切播放 / 暂停", "While hovering the overlay, drag the slider to adjust volume / brightness; click the speaker icon to toggle mute, right-click it for play / pause");
+        m.insert("滚轮悬浮调节", "Hover wheel adjustment");
+        m.insert("提示条显示时，光标停在它上面任意位置滚轮就能调；关掉后提示条不响应滚轮（拖动、点击照旧）", "While the overlay is shown, scroll the wheel anywhere over it to adjust. When off, the overlay ignores the wheel (dragging and clicking still work).");
+        m.insert("滚轮一次调 2% 音量 / 5% 亮度；拖滑条或滚轮把音量调大时会自动取消静音", "Each wheel notch changes volume by 2% or brightness by 5%; raising the volume via slider or wheel unmutes automatically");
+        m.insert("底部居中", "Bottom center");
+        m.insert("顶部居中", "Top center");
+        m.insert("屏幕居中", "Center");
+        m.insert("左下角", "Bottom left");
+        m.insert("右下角", "Bottom right");
         m
     })
 }

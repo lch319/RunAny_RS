@@ -3176,6 +3176,19 @@ mod imp {
                     },
                     _ => None,
                 };
+                if !my_injection {
+                    // 先给 OSD 这类「悬浮窗要滚轮」的回调：吃掉就到此为止，
+                    // 不再当热键、也不让前景程序跟着滚
+                    let sinks: Vec<_> = MOUSE_SINKS
+                        .lock()
+                        .map(|list| list.clone())
+                        .unwrap_or_default();
+                    for sink in sinks {
+                        if sink(RawMouse { button, wheel }) {
+                            return 1;
+                        }
+                    }
+                }
                 // 全局热键可以先要（「鼠标侧键也当快捷键」就是靠这一关）
                 if !my_injection {
                     let taken = MOUSE_GATE
@@ -3257,6 +3270,14 @@ mod imp {
     pub fn set_mouse_gate(gate: Box<dyn Fn(RawMouse) -> bool + Send + Sync>) -> bool {
         if let Ok(mut slot) = MOUSE_GATE.lock() {
             *slot = Some(std::sync::Arc::from(gate));
+        }
+        ensure_input_hooks()
+    }
+
+    /// 再挂一条鼠标回调（滚轮调音量 / 亮度的 OSD 用；返回 `true` = 吃掉）。
+    pub fn add_mouse_sink(sink: Box<dyn Fn(RawMouse) -> bool + Send + Sync>) -> bool {
+        if let Ok(mut sinks) = MOUSE_SINKS.lock() {
+            sinks.push(std::sync::Arc::from(sink));
         }
         ensure_input_hooks()
     }
@@ -3468,6 +3489,9 @@ mod imp {
     /// 鼠标那一关（侧键 / 中键 / 滚轮当热键）
     static MOUSE_GATE: std::sync::Mutex<Option<std::sync::Arc<dyn Fn(RawMouse) -> bool + Send + Sync>>> =
         std::sync::Mutex::new(None);
+    /// 其它鼠标回调（OSD 滚轮调节等）。返回 `true` = 这条事件吃掉，不再往下传
+    static MOUSE_SINKS: std::sync::Mutex<Vec<std::sync::Arc<dyn Fn(RawMouse) -> bool + Send + Sync>>> =
+        std::sync::Mutex::new(Vec::new());
     /// 其它键盘回调（热字符串）。可以有多个，任何一个说「要」就吞
     static KEY_SINKS: std::sync::Mutex<Vec<std::sync::Arc<dyn Fn(RawKey) -> bool + Send + Sync>>> =
         std::sync::Mutex::new(Vec::new());
@@ -4316,6 +4340,29 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
                 return None;
             }
             let r = info.rcMonitor;
+            Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        }
+    }
+
+    /// 光标所在显示器的工作区（物理像素：left, top, width, height，已扣任务栏）。
+    pub fn monitor_work_rect_at_cursor() -> Option<(i32, i32, i32, i32)> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        let mut point = POINT { x: 0, y: 0 };
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point);
+            let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+            if monitor.is_null() {
+                return None;
+            }
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return None;
+            }
+            let r = info.rcWork;
             Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
         }
     }
@@ -6054,7 +6101,7 @@ pub use imp::{
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, capture_screen, clip_region_size, disable_window_shadow, window_title, clip_round_region, pick_folder_for, other_instance_count, scale_factor_at_cursor, signal_command_event, wait_command_event, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, capture_screen, clip_region_size, disable_window_shadow, window_title, clip_round_region, pick_folder_for, other_instance_count, scale_factor_at_cursor, signal_command_event, wait_command_event, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, monitor_work_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
@@ -6063,7 +6110,7 @@ pub use imp::{
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
-    install_input_hooks, set_key_gate, set_mouse_gate, numlock_on, press_numlock, set_window_icon,
+    install_input_hooks, set_key_gate, set_mouse_gate, add_mouse_sink, numlock_on, press_numlock, set_window_icon,
     modifier_state, click_tick, send_backspaces, send_virtual_key,
     ime_composing, caret_rect,
     window_is_self, cursor_over_self, input_target, caret_index,
@@ -6114,6 +6161,11 @@ pub fn set_key_gate(_gate: Box<dyn Fn(RawKey) -> bool + Send + Sync>) -> bool {
 
 #[cfg(not(windows))]
 pub fn set_mouse_gate(_gate: Box<dyn Fn(RawMouse) -> bool + Send + Sync>) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn add_mouse_sink(_sink: Box<dyn Fn(RawMouse) -> bool + Send + Sync>) -> bool {
     false
 }
 

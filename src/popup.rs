@@ -2666,7 +2666,7 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
                 run_builtin_action(action, cx);
                 return Ok(());
             }
-            crate::actions::execute(value, &step.params)
+            crate::actions::execute(cx, value, &step.params)
         }
         ActionKind::Script => {
             let lang = crate::actions::ScriptLang::from_key(step.param("lang").unwrap_or("v1"));

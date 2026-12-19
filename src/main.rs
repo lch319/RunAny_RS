@@ -41,6 +41,7 @@ mod magic_ui;
 mod mediakeys;
 mod menu;
 mod menu_files;
+mod osd;
 mod placeholders;
 mod popup;
 mod progindex;
@@ -103,6 +104,13 @@ const STAR_FILLED_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width
 const ARROW_DOWN_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>"##;
 const ARROW_UP_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5L6 4l3.5 3.5"/></svg>"##;
 
+/// 音量 OSD 的喇叭图标（有声音）。
+const OSD_VOLUME_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="none"/><path d="M15.3 8.8a4.4 4.4 0 0 1 0 6.4"/><path d="M18.1 6.2a8.2 8.2 0 0 1 0 11.6"/></svg>"##;
+/// 音量 OSD 的喇叭图标（静音）。
+const OSD_VOLUME_MUTE_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="none"/><path d="M15.5 9.5l5 5"/><path d="M20.5 9.5l-5 5"/></svg>"##;
+/// 亮度 OSD 的太阳图标。
+const OSD_BRIGHTNESS_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.6" fill="currentColor" stroke="none"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>"##;
+
 struct Assets;
 
 impl AssetSource for Assets {
@@ -120,6 +128,9 @@ impl AssetSource for Assets {
             "icons/star-filled.svg" => Some(Cow::Borrowed(STAR_FILLED_ICON.as_bytes())),
             "icons/arrow-down.svg" => Some(Cow::Borrowed(ARROW_DOWN_ICON.as_bytes())),
             "icons/arrow-up.svg" => Some(Cow::Borrowed(ARROW_UP_ICON.as_bytes())),
+            "icons/osd-volume.svg" => Some(Cow::Borrowed(OSD_VOLUME_ICON.as_bytes())),
+            "icons/osd-volume-mute.svg" => Some(Cow::Borrowed(OSD_VOLUME_MUTE_ICON.as_bytes())),
+            "icons/osd-brightness.svg" => Some(Cow::Borrowed(OSD_BRIGHTNESS_ICON.as_bytes())),
             // 菜单项的图标可以是用户自己的 svg 文件：内置资源里没有就按路径读盘。
             // 这样 `svg().path(r"C:\icons\a.svg")` 也能画出来。
             other => std::fs::read(other).ok().map(Cow::Owned),
@@ -918,6 +929,8 @@ fn main() {
         boot_mark("popup 窗口池预热开始");
         // 悬停提示的窗口也提前建好（藏起来），第一次悬停才不用等建窗口
         tooltip::install(cx);
+        // 音量 / 亮度的 OSD 提示条（懒建窗口）+ 全局滚轮转发
+        osd::install(cx);
 
         // 主窗口（演示面板）
         //
@@ -987,6 +1000,29 @@ fn main() {
                     );
                 }
             }
+        }
+
+        // 调试用：`GPUI_MENU_DEBUG_OSD=volume|brightness` 直接弹一次 OSD（截图 / 交互自测）
+        if let Ok(kind) = std::env::var("GPUI_MENU_DEBUG_OSD") {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1200))
+                    .await;
+                let _ = cx.update(move |app: &mut gpui::App| {
+                    if kind.trim() == "brightness" {
+                        let percent = crate::audiovol::monitors()
+                            .into_iter()
+                            .find_map(|m| crate::audiovol::brightness_of(m.handle))
+                            .unwrap_or(70) as f32;
+                        crate::osd::show_brightness(app, percent, Vec::new());
+                    } else {
+                        let percent = crate::audiovol::volume().unwrap_or(0.5) * 100.0;
+                        let muted = crate::audiovol::muted().unwrap_or(false);
+                        crate::osd::show_volume(app, 0, percent, muted);
+                    }
+                });
+            })
+            .detach();
         }
 
         // 调试用：`GPUI_MENU_DEBUG_PROG_BG=Everything` 模拟设置页的做法：

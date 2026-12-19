@@ -1749,6 +1749,9 @@ pub struct MenuSettings {
     /// 用户在插件管理里**显式关掉**的那些（空表 = 全开）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_disabled: Vec<String>,
+    /// 音量 / 亮度提示条（OSD）
+    #[serde(default)]
+    pub osd: OsdSettings,
     /// 自动规则总开关
     #[serde(default = "default_true")]
     pub auto_enabled: bool,
@@ -1935,6 +1938,80 @@ impl Default for BackupSettings {
             dir: String::new(),
             auto: false,
             keep: 10,
+        }
+    }
+}
+
+/// 调节音量 / 屏幕亮度时，屏幕上弹出的提示条（Win11 风格的 OSD）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OsdSettings {
+    /// 总开关
+    pub enabled: bool,
+    /// 提示条摆在哪（默认屏幕中央下侧，和 Win11 一样）
+    pub position: OsdPosition,
+    /// 完全显示后停留多久开始淡出（毫秒）
+    pub stay_ms: u32,
+    /// 鼠标停在提示条上时不消失
+    pub hover_pause: bool,
+    /// 鼠标悬停时允许操作：拖滑条、点喇叭图标
+    pub interactive: bool,
+    /// 提示条显示时，光标停在上面滚轮也能调（关掉后提示条不响应滚轮，拖动/点击照旧）
+    pub wheel_scroll: bool,
+}
+
+impl Default for OsdSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: OsdPosition::BottomCenter,
+            stay_ms: 1800,
+            hover_pause: true,
+            interactive: true,
+            wheel_scroll: true,
+        }
+    }
+}
+
+impl OsdSettings {
+    pub fn limits_stay() -> (f32, f32) {
+        (300.0, 6000.0)
+    }
+}
+
+/// 提示条的位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsdPosition {
+    BottomCenter,
+    TopCenter,
+    Center,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Default for OsdPosition {
+    fn default() -> Self {
+        Self::BottomCenter
+    }
+}
+
+impl OsdPosition {
+    pub const ALL: [OsdPosition; 5] = [
+        OsdPosition::BottomCenter,
+        OsdPosition::TopCenter,
+        OsdPosition::Center,
+        OsdPosition::BottomLeft,
+        OsdPosition::BottomRight,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            OsdPosition::BottomCenter => "底部居中",
+            OsdPosition::TopCenter => "顶部居中",
+            OsdPosition::Center => "屏幕居中",
+            OsdPosition::BottomLeft => "左下角",
+            OsdPosition::BottomRight => "右下角",
         }
     }
 }
@@ -2925,6 +3002,7 @@ impl MenuSettings {
             show_all_placement: EdgePlacement::default(),
             menu_search: SearchPlace::default(),
             tooltip: TooltipSettings::default(),
+            osd: OsdSettings::default(),
             backup: BackupSettings::default(),
             programs: ProgramIndexSettings::default(),
             everything: EverythingSettings::default(),
@@ -8607,5 +8685,46 @@ mod tests {
 
         let menu = settings.menu_for(Some(&ctx(&[SelectionKind::Text])));
         assert_eq!(labels(&menu), vec!["中→英"], "「文字」「翻译」「中英」三层壳都该化掉");
+    }
+}
+
+#[cfg(test)]
+mod osd_settings_tests {
+    use super::*;
+
+    #[test]
+    fn osd_defaults_match_win11_style() {
+        let osd = OsdSettings::default();
+        assert!(osd.enabled);
+        assert_eq!(osd.position, OsdPosition::BottomCenter);
+        assert_eq!(osd.stay_ms, 1800);
+        assert!(osd.hover_pause);
+        assert!(osd.interactive);
+        assert!(osd.wheel_scroll);
+    }
+
+    #[test]
+    fn old_settings_without_osd_get_defaults() {
+        let parsed: MenuSettings = serde_json::from_str("{}").unwrap();
+        assert!(parsed.osd.enabled);
+        assert_eq!(parsed.osd.position, OsdPosition::BottomCenter);
+        assert_eq!(parsed.osd.stay_ms, 1800);
+    }
+
+    #[test]
+    fn osd_position_round_trips() {
+        for place in OsdPosition::ALL {
+            let text = serde_json::to_string(&place).unwrap();
+            let back: OsdPosition = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, place);
+        }
+        let custom: OsdSettings = serde_json::from_str(
+            r#"{"enabled":false,"position":"bottom_right","stay_ms":900,"hover_pause":false,"interactive":false,"wheel_scroll":false}"#,
+        )
+        .unwrap();
+        assert!(!custom.enabled);
+        assert_eq!(custom.position, OsdPosition::BottomRight);
+        assert_eq!(custom.stay_ms, 900);
+        assert!(!custom.hover_pause && !custom.interactive && !custom.wheel_scroll);
     }
 }

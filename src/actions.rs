@@ -1077,7 +1077,7 @@ fn work_area_of(hwnd: isize) -> (i32, i32, i32, i32) {
 ///
 /// 旧的 9 个「内置动作」枚举（`open-settings` / `quit` …）也走这里，
 /// 所以老配置不用迁移。
-pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String> {
+pub fn execute(cx: &mut gpui::App, id: &str, params: &BTreeMap<String, String>) -> Result<(), String> {
     // 参数里的全局占位符（{selection} / {clipboard} / {date} …）在这个统一展开：
     // 以前只有动作的 `value` 会展开，参数里写了也原样发出去。
     let expanded: BTreeMap<String, String> = params
@@ -1173,6 +1173,8 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
             };
             match crate::audiovol::apply_volume(pid, &step) {
                 Some(value) => {
+                    let muted = crate::audiovol::read_mute(pid).unwrap_or(false);
+                    crate::osd::show_volume(cx, pid, value * 100.0, muted);
                     eprintln!("[volume] 现在 {:.0}%", value * 100.0);
                     Ok(())
                 }
@@ -1234,6 +1236,8 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
                 targets.extend(monitors.iter());
             }
             let mut changed = 0usize;
+            let mut worked: Vec<isize> = Vec::new();
+            let mut shown: Option<f32> = None;
             for monitor in targets {
                 let current = crate::audiovol::brightness_of(monitor.handle).unwrap_or(50) as i32;
                 let next = if relative {
@@ -1243,9 +1247,16 @@ pub fn execute(id: &str, params: &BTreeMap<String, String>) -> Result<(), String
                 };
                 if crate::audiovol::set_brightness(monitor.handle, next) {
                     changed += 1;
+                    worked.push(monitor.handle.0 as isize);
+                    if shown.is_none() {
+                        shown = Some(next as f32);
+                    }
                 }
             }
             if changed > 0 {
+                if let Some(percent) = shown {
+                    crate::osd::show_brightness(cx, percent, worked);
+                }
                 return Ok(());
             }
             // DDC/CI 不通（笔记本内屏常见）：退回 WMI 那条老路
