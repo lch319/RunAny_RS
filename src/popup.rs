@@ -3669,17 +3669,53 @@ fn place(
     // 而 `slot.height` 在请求的一瞬间就被改成新值，之后每一轮 sync 都以为
     // 「尺寸已经对了」不再补 —— 结果就是菜单卡在旧高度：内容超出，多出一条
     // 滚动条和底部「还有更多」的向下箭头。点「显示全部菜单」长不大也是这个。
-    let resized = match slot.hwnd.and_then(win32::client_size) {
-        Some((client_w, client_h)) => {
-            let client_w = client_w as f32 / scale;
-            let client_h = client_h as f32 / scale;
-            // 容差放宽到 2px：多列菜单里各列高度是按行数算出来的浮点数，
-            // 差 1px 就 resize 会让窗口每帧重排一次（用户看到的「子菜单闪动」）
-            (client_w - width).abs() > 1.5 || (client_h - height).abs() > 2.0
+    // **让 GPUI 自己的 scale_factor 也跟到窗口的真实 DPI。**
+    //
+    // 窗口池里的窗口是在主屏**藏着建**出来的（GPUI 的 scale_factor 记的是建窗那块屏的
+    // 比例）。搬到副屏时如果系统没给隐藏窗口补发 WM_DPICHANGED，GPUI 就一直按旧比例
+    // 算 `window.resize()`：客户区物理尺寸 ≠ 目标逻辑尺寸 × 真实比例 →
+    //   - `resized` 恒为 true，每一轮 sync 都重设尺寸；
+    //   - 重设尺寸的 SetWindowPos 会把那一列抬起，展开子菜单后父列被抬到子菜单上面，
+    //     鼠标一移进子菜单的覆盖区就落到父列右列上，子菜单被「抢走」收起；
+    //   - 内容按旧比例排，可视高度和算出来的卡片高度对不上，明明没超屏也冒出滚动条。
+    // 这里进入 place 先把两边对齐（隐藏和已显示都覆盖）。
+    let mut geom_scale = scale;
+    let real_dpi = slot.hwnd.and_then(win32::scale_factor_of_hwnd);
+    let mut dpi_synced = false;
+    if let Some(real) = real_dpi {
+        if real > 0.1 {
+            let changed = slot
+                .handle
+                .update(cx, |_, window, _| {
+                    if (window.scale_factor() - real).abs() > 0.01 {
+                        window.sync_scale_factor(real);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if changed {
+                dpi_synced = true;
+                geom_scale = real;
+                crate::runlog::note(&format!(
+                    "[place] 同步 GPUI 缩放 -> {real}（真实 DPI；原锚点 {scale}）"
+                ));
+            }
         }
-        // 还读不到（窗口没建好）：退回自己记的值，聊胜于无
-        None => (slot.height - height).abs() > 0.5 || (slot.width - width).abs() > 0.5,
-    };
+    }
+    let resized = dpi_synced
+        || match slot.hwnd.and_then(win32::client_size) {
+            Some((client_w, client_h)) => {
+                let client_w = client_w as f32 / geom_scale;
+                let client_h = client_h as f32 / geom_scale;
+                // 容差放宽到 2px：多列菜单里各列高度是按行数算出来的浮点数，
+                // 差 1px 就 resize 会让窗口每帧重排一次（用户看到的「子菜单闪动」）
+                (client_w - width).abs() > 1.5 || (client_h - height).abs() > 2.0
+            }
+            // 还读不到（窗口没建好）：退回自己记的值，聊胜于无
+            None => (slot.height - height).abs() > 0.5 || (slot.width - width).abs() > 0.5,
+        };
     // 尺寸没变也要重画的情况：菜单树换了一版（「显示全部菜单」/ 搜索筛过 / 重建）
     let stale = slot.revision != revision;
     let debug_layout = std::env::var_os("GPUI_MENU_DEBUG_LAYOUT").is_some();
@@ -3749,6 +3785,28 @@ fn place(
                     win32::px_to_physical(x - FRAME_INSET, real),
                     win32::px_to_physical(y, real),
                 );
+                geom_scale = real;
+            }
+            // 搬完到新屏后 GPUI 的缩放可能还是旧屏的（隐藏窗口收不到 WM_DPICHANGED）：
+            // 再对一次，确保下面 `window.resize` 按真实比例算物理尺寸
+            if real > 0.1 {
+                let wrong = slot
+                    .handle
+                    .update(cx, |_, window, _| {
+                        if (window.scale_factor() - real).abs() > 0.01 {
+                            window.sync_scale_factor(real);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if wrong {
+                    geom_scale = real;
+                    crate::runlog::note(&format!(
+                        "[place] 搬屏后同步 GPUI 缩放 -> {real}（锚点 {scale}）"
+                    ));
+                }
             }
             win32::fit_client_size(hwnd, width, height, real);
             // 让 GPUI 自己的 viewport 也跟着对上，**必须在显示之前**：
@@ -3775,7 +3833,7 @@ fn place(
         // 的区域 —— 用户点"看着是空白"的地方，实际点在某一列的隐藏部分上，
         // 菜单因此不关（用户报的「点空白有时不消失」）。
         if let Some(hwnd) = slot.hwnd {
-            win32::clip_region_size(hwnd, width, height, crate::layout::radius(), scale);
+            win32::clip_region_size(hwnd, width, height, crate::layout::radius(), geom_scale);
         }
         if resized || was_hidden {
             slot.handle
@@ -3822,7 +3880,7 @@ fn place(
             // 「列表被切掉一截、下面一片空白」，而且不动鼠标就一直是那样。
             // 顺带在这一帧之后才把 alpha 恢复成正常值（隐藏→显示的路径），
             // 保证用户看见的第一个像素就是干净的成品。
-            settle_frame(cx, slot.handle, hwnd, was_hidden, width, height, scale);
+            settle_frame(cx, slot.handle, hwnd, was_hidden, width, height, geom_scale);
         }
         // 搬位置**永远放最后**，而且跟「这一轮改没改尺寸」无关：
         //
@@ -3834,8 +3892,8 @@ fn place(
         if moved && !was_hidden {
             win32::move_window(
                 hwnd,
-                win32::px_to_physical(x - FRAME_INSET, scale),
-                win32::px_to_physical(y, scale),
+                win32::px_to_physical(x - FRAME_INSET, geom_scale),
+                win32::px_to_physical(y, geom_scale),
             );
         }
     }
@@ -3858,7 +3916,7 @@ fn place(
     // 不补一次就会用上一轮的小区域去裁 —— 右侧/底部被切掉一块，或者
     // 圆角只剩两个（用户报的「偶尔右侧没显示完整 / 没有圆角」）。
     if let Some(hwnd) = slot.hwnd {
-        win32::set_rounded_corners(hwnd, scale);
+        win32::set_rounded_corners(hwnd, geom_scale);
     }
     // 子菜单刚露脸会顶到最前，把右键小窗盖住（它俩都是 TOPMOST，谁后抬谁在上）。
     // 这里把右键小窗重新抬一次，保持「右键菜单永远在最上层」。
@@ -3980,7 +4038,7 @@ fn create_slot(
     let before = win32::zed_window_handles();
     let handle = cx
         .open_window(options, |_window, cx| {
-            cx.new(|cx| ColumnView::new(state, search, menu_index, level, scale, cx))
+            cx.new(|cx| ColumnView::new(state, search, menu_index, level, cx))
         })
         .ok()?;
     let hwnd = win32::zed_window_handles()

@@ -43,8 +43,7 @@ pub struct ColumnView {
     level: usize,
     /// 窗口句柄：尺寸变化时要重建圆角裁剪区域
     hwnd: Option<isize>,
-    scale: f32,
-    applied_size: Option<(u32, u32)>,
+    applied_size: Option<(u32, u32, u32)>,
     /// 正在拖滚动条（拖动期间禁用行悬停，免得顺手把子菜单展开）
     drag: Option<Drag>,
     /// 跨列悬停的延迟切换（存着才不会在计时途中被丢掉）
@@ -80,7 +79,6 @@ impl ColumnView {
         search: gpui::Entity<crate::text_input::TextInput>,
         menu_index: usize,
         level: usize,
-        scale: f32,
         cx: &mut Context<Self>,
     ) -> Self {
         let _obs = cx.observe(&state, |_this, _state, cx| cx.notify());
@@ -90,7 +88,6 @@ impl ColumnView {
             state,
             level,
             hwnd: None,
-            scale,
             applied_size: None,
             drag: None,
             hover_task: None,
@@ -477,7 +474,7 @@ impl ColumnView {
     fn page(&mut self, direction: f32, window: &mut Window, cx: &mut Context<Self>) {
         let card_height = f32::from(window.viewport_size().height);
         let (viewport, _, max_scroll) = self.metrics(card_height, cx);
-        if max_scroll <= 0.5 {
+        if max_scroll <= layout::SCROLL_EPS {
             return;
         }
         let step = (viewport - layout::row_height()).max(layout::row_height());
@@ -566,11 +563,15 @@ impl Render for ColumnView {
         // 窗口尺寸变了（切换父项会让列变高/变矮）就重建圆角裁剪区域，
         // 否则区域还按旧尺寸，会把卡片截掉一块。
         let card_height = f32::from(window.viewport_size().height);
+        // **以窗口自己的真实缩放比例为准**（跨屏后 GPUI 的 scale_factor 会同步到新屏；
+        // ColumnView 建窗时记下的那份可能还是主屏的，不能拿来算圆角/日志）
+        let scale = window.scale_factor();
         if let Some(hwnd) = self.hwnd {
             let viewport = window.viewport_size();
             let key = (
                 f32::from(viewport.width) as u32,
                 f32::from(viewport.height) as u32,
+                (scale * 1000.0).round() as u32,
             );
             if std::env::var_os("GPUI_MENU_DEBUG_SIZE").is_some() {
                 let client = crate::win32::client_size(hwnd);
@@ -579,11 +580,11 @@ impl Render for ColumnView {
                     self.level,
                     key.0,
                     key.1,
-                    client.map(|(w, h)| (w as f32 / self.scale, h as f32 / self.scale))
+                    client.map(|(w, h)| (w as f32 / scale, h as f32 / scale))
                 );
             }
             if self.applied_size != Some(key) {
-                crate::win32::set_rounded_corners(hwnd, self.scale);
+                crate::win32::set_rounded_corners(hwnd, scale);
                 self.applied_size = Some(key);
             }
         }
@@ -613,10 +614,14 @@ impl Render for ColumnView {
         let viewport = layout::row_viewport(level, card_height);
         let content = layout::content_height(entries);
         let max_scroll = (content - viewport).max(0.0);
-        let scroll = snapshot.scroll_of(level).clamp(0.0, max_scroll);
-        let scrollable = max_scroll > 0.5;
+        let scrollable = max_scroll > layout::SCROLL_EPS;
+        let scroll = if scrollable {
+            snapshot.scroll_of(level).clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
         let has_more_above = scroll > 0.5;
-        let has_more_below = scroll < max_scroll - 0.5;
+        let has_more_below = scrollable && scroll < max_scroll - 0.5;
         let thumb = layout::scroll_thumb(viewport, content, scroll, max_scroll);
         let dragging = self.drag.is_some();
 

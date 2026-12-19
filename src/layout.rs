@@ -510,6 +510,10 @@ pub fn clamp_column_height(level: usize, full_height: f32, available: f32) -> f3
     full_height.min(available.max(min_column_height(level)))
 }
 
+/// 判定「需要滚动」的容差：差这么几个像素只是小数取整/边框误差，
+/// 不该冒出滚动条和上下箭头（用户报的「明明没超屏却出现滚动条」）。
+pub const SCROLL_EPS: f32 = 1.5;
+
 /// 内容滚动上限（多列时按最高的那一列算）。
 pub fn max_scroll(level: usize, entries: &[MenuEntry], card_height: f32) -> f32 {
     (content_height(entries) - row_viewport(level, card_height)).max(0.0)
@@ -545,7 +549,7 @@ pub fn scroll_thumb(
     scroll: f32,
     max_scroll: f32,
 ) -> Option<(f32, f32)> {
-    if max_scroll <= 0.5 || content <= 0.0 || viewport <= 0.0 {
+    if max_scroll <= SCROLL_EPS || content <= 0.0 || viewport <= 0.0 {
         return None;
     }
     let thumb_h = (viewport * (viewport / content)).clamp(MIN_THUMB.min(viewport), viewport);
