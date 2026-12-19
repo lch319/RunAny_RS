@@ -901,7 +901,7 @@ impl SettingsView {
         })
         .detach();
         let osd_width_text = settings::read(|settings| settings.osd.width.to_string());
-        let osd_width = cx.new(|cx| TextInput::new(osd_width_text, "240", 11.5, cx));
+        let osd_width = cx.new(|cx| TextInput::new(osd_width_text, "200", 11.5, cx));
         let osd_width_ref = osd_width.clone();
         cx.observe(&osd_width, move |_this, _input, cx| {
             let text = osd_width_ref.read(cx).text();
@@ -916,7 +916,7 @@ impl SettingsView {
         })
         .detach();
         let osd_height_text = settings::read(|settings| settings.osd.height.to_string());
-        let osd_height = cx.new(|cx| TextInput::new(osd_height_text, "48", 11.5, cx));
+        let osd_height = cx.new(|cx| TextInput::new(osd_height_text, "45", 11.5, cx));
         let osd_height_ref = osd_height.clone();
         cx.observe(&osd_height, move |_this, _input, cx| {
             let text = osd_height_ref.read(cx).text();
@@ -6608,6 +6608,18 @@ impl SettingsView {
                         cx.listener(|_this, _: &ClickEvent, window, cx| {
                             settings::update(cx, |settings| {
                                 settings.floating_restore = !settings.floating_restore
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
+                    toggle_row(
+                        "跟随软件关闭",
+                        "退出本程序时，把桌面上的悬浮按钮一起收掉（默认关：退出后按钮留在桌面）",
+                        settings.floating_close_on_quit,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.floating_close_on_quit = !settings.floating_close_on_quit
                             });
                             window.refresh();
                             cx.notify();

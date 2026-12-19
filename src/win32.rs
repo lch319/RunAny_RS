@@ -4375,6 +4375,14 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         monitor_areas().get(index.saturating_sub(1)).copied()
     }
 
+    /// 所有**当前活跃**显示器的工作区：`(x, y, w, h)`（物理像素，已扣任务栏）。
+    ///
+    /// 副屏被关闭 / 断开后，它就不在这个列表里了 —— 悬浮按钮用它判断
+    /// 「自己还在不在某个看得见的屏幕范围内」。
+    pub fn monitor_work_rects() -> Vec<(i32, i32, i32, i32)> {
+        monitor_areas()
+    }
+
     /// 结束某个进程。`force` = 强杀（不给它保存的机会）。
     /// 所有正在运行的 AHK v1 脚本（按隐藏主窗口的标题取脚本名）。
     ///
@@ -6105,7 +6113,7 @@ pub use imp::{
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, capture_screen, clip_region_size, disable_window_shadow, window_title, clip_round_region, pick_folder_for, other_instance_count, scale_factor_at_cursor, signal_command_event, wait_command_event, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_rect_at_cursor, monitor_work_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, capture_screen, clip_region_size, disable_window_shadow, window_title, clip_round_region, pick_folder_for, other_instance_count, scale_factor_at_cursor, signal_command_event, wait_command_event, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_work_rects, monitor_rect_at_cursor, monitor_work_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,

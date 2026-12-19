@@ -912,6 +912,8 @@ fn main() {
         crate::tooltip::suppress_until_move();
         // 把设置里存着的悬浮按钮摆出来（放在设置装好之后）
         crate::floating::restore_all(cx);
+        // 常驻巡检：副屏掉线后把悬浮按钮自动搬回主屏（否则看不见也拖不动）
+        crate::floating::start_monitor(cx);
 
         let sub = cx.on_window_closed(|cx, _id| {
             if !settings_ui::window_alive(cx) {
@@ -1375,13 +1377,17 @@ fn main() {
         // 退出时按设置关掉我们启动的插件进程（已注册 / 未注册分开控制）。
         // 不挂这个的话，插件会变成「孤儿」一直留在托盘里，下次启动还会撞
         // `#SingleInstance`。
-        cx.on_app_quit(|_cx| {
-            let (registered, unregistered) = settings::read(|settings| {
+        cx.on_app_quit(|cx| {
+            let (registered, unregistered, close_floating) = settings::read(|settings| {
                 (
                     settings.plugin_kill_registered,
                     settings.plugin_kill_unregistered,
+                    settings.floating_close_on_quit,
                 )
             });
+            if close_floating {
+                crate::floating::close_all(cx);
+            }
             if registered || unregistered {
                 let killed = crate::runany_plugin::kill_started_plugins(registered, unregistered);
                 if killed > 0 {

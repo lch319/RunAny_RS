@@ -1721,6 +1721,9 @@ pub struct MenuSettings {
     /// 软件启动时是否把上次没关的悬浮按钮一起摆出来
     #[serde(default = "default_true")]
     pub floating_restore: bool,
+    /// 退出本程序时是否把桌面上的悬浮按钮一起收掉（默认不收，按钮留在桌面）
+    #[serde(default)]
+    pub floating_close_on_quit: bool,
     /// 悬浮按钮「算点击」的最大位移（像素）：不超过它 = 执行，超过 = 只拖动
     #[serde(default = "default_floating_slop")]
     pub floating_click_slop: f32,
@@ -1950,13 +1953,13 @@ pub struct OsdSettings {
     pub enabled: bool,
     /// 提示条摆在哪（默认屏幕中央下侧，和 Win11 一样）
     pub position: OsdPosition,
-    /// 提示条宽度（逻辑像素，默认 240）
+    /// 提示条宽度（逻辑像素，默认 200）
     pub width: u32,
-    /// 提示条高度（逻辑像素，默认 48）
+    /// 提示条高度（逻辑像素，默认 45）
     pub height: u32,
-    /// 整体不透明度（百分比，20~100，默认 100）
+    /// 整体不透明度（百分比，20~100，默认 90）
     pub opacity: u32,
-    /// 圆角大小（逻辑像素，0~48，默认 9）
+    /// 圆角大小（逻辑像素，0~48，默认 5）
     pub radius: u32,
     /// 提示条背景色（#rrggbb）
     pub bg_color: String,
@@ -1983,16 +1986,16 @@ impl Default for OsdSettings {
         Self {
             enabled: true,
             position: OsdPosition::BottomCenter,
-            width: 240,
-            height: 48,
-            opacity: 100,
-            radius: 9,
+            width: 200,
+            height: 45,
+            opacity: 90,
+            radius: 5,
             bg_color: "#2b2b2d".to_string(),
             text_color: "#f2f2f2".to_string(),
             track_color: "#5a5a5a".to_string(),
             accent_color: "#60cdff".to_string(),
             mute_color: "#8b8b8b".to_string(),
-            stay_ms: 1800,
+            stay_ms: 1400,
             hover_pause: true,
             interactive: true,
             wheel_scroll: true,
@@ -3001,6 +3004,7 @@ impl MenuSettings {
             repeat_rate_hz: 30,
             floating_topmost_ms: default_floating_topmost_ms(),
             floating_restore: true,
+            floating_close_on_quit: false,
             floating_click_slop: default_floating_slop(),
             ctx_shortcuts: CtxShortcuts::default(),
             floating_ctx: CtxShortcuts::default(),
@@ -8748,16 +8752,16 @@ mod osd_settings_tests {
         let osd = OsdSettings::default();
         assert!(osd.enabled);
         assert_eq!(osd.position, OsdPosition::BottomCenter);
-        assert_eq!(osd.width, 240);
-        assert_eq!(osd.height, 48);
-        assert_eq!(osd.opacity, 100);
-        assert_eq!(osd.radius, 9);
+        assert_eq!(osd.width, 200);
+        assert_eq!(osd.height, 45);
+        assert_eq!(osd.opacity, 90);
+        assert_eq!(osd.radius, 5);
         assert_eq!(osd.bg_color, "#2b2b2d");
         assert_eq!(osd.text_color, "#f2f2f2");
         assert_eq!(osd.track_color, "#5a5a5a");
         assert_eq!(osd.accent_color, "#60cdff");
         assert_eq!(osd.mute_color, "#8b8b8b");
-        assert_eq!(osd.stay_ms, 1800);
+        assert_eq!(osd.stay_ms, 1400);
         assert!(osd.hover_pause);
         assert!(osd.interactive);
         assert!(osd.wheel_scroll);
@@ -8768,12 +8772,12 @@ mod osd_settings_tests {
         let parsed: MenuSettings = serde_json::from_str("{}").unwrap();
         assert!(parsed.osd.enabled);
         assert_eq!(parsed.osd.position, OsdPosition::BottomCenter);
-        assert_eq!(parsed.osd.width, 240);
-        assert_eq!(parsed.osd.height, 48);
-        assert_eq!(parsed.osd.opacity, 100);
-        assert_eq!(parsed.osd.radius, 9);
+        assert_eq!(parsed.osd.width, 200);
+        assert_eq!(parsed.osd.height, 45);
+        assert_eq!(parsed.osd.opacity, 90);
+        assert_eq!(parsed.osd.radius, 5);
         assert_eq!(parsed.osd.bg_color, "#2b2b2d");
-        assert_eq!(parsed.osd.stay_ms, 1800);
+        assert_eq!(parsed.osd.stay_ms, 1400);
     }
 
     #[test]

@@ -692,6 +692,89 @@ pub fn close(item_id: &str, cx: &mut App) {
     ));
 }
 
+/// 退出时把桌面上的悬浮按钮窗口全部收掉（设置里保留记录，下次启动按设置摆回）。
+///
+/// 由「悬浮按钮跟随软件关闭」选项触发：关掉软件时按钮跟着一起消失，
+/// 否则它们会一直留在桌面上（那些窗口是我们进程托管的，进程一退其实也就没了）。
+pub fn close_all(cx: &mut App) {
+    let ids: Vec<String> = OPEN.with(|slot| slot.borrow().iter().map(|o| o.id.clone()).collect());
+    if ids.is_empty() {
+        return;
+    }
+    crate::runlog::note(&format!("[float] close_all 收起 {} 个按钮", ids.len()));
+    for id in ids {
+        close_window_only(&id, cx);
+    }
+}
+
+/// 启动一次「副屏掉线巡检」：主线程每 1 秒扫一遍悬浮按钮，发现哪个不在任何
+/// **当前可见**显示器的工作区内（典型：副屏被关掉 / 断开），就把它搬回主屏
+/// 工作区左上角，并把新位置写回设置。否则按钮停在已经不存在的那块屏上，
+/// 看不见、也拖不动、右键菜单都够不着。
+pub fn start_monitor(cx: &mut App) {
+    cx.spawn(async move |cx| loop {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(1000))
+            .await;
+        let _ = cx.update(|app| relocate_offscreen(app));
+    })
+    .detach();
+}
+
+/// 扫描一遍所有悬浮按钮，把「飘在已关闭副屏」上的搬回主屏工作区。
+fn relocate_offscreen(cx: &mut App) {
+    let work_rects = crate::win32::monitor_work_rects();
+    if work_rects.is_empty() {
+        return;
+    }
+    // 主屏工作区 = 枚举顺序的第一块（EnumDisplayMonitors 主屏在前）
+    let primary = work_rects[0];
+    let entries: Vec<(String, isize)> = OPEN.with(|slot| {
+        slot.borrow()
+            .iter()
+            .map(|o| (o.id.clone(), o.hwnd))
+            .collect()
+    });
+    for (id, hwnd) in entries {
+        if hwnd == 0 || !crate::win32::window_alive(hwnd) {
+            continue;
+        }
+        let Some((left, top, right, bottom)) = crate::win32::window_rect(hwnd) else {
+            continue;
+        };
+        // 按钮矩形和任意一块可见工作区有交集（哪怕只露出一个角）就算「还看得见」，
+        // 不去动它 —— 用户至少还能拖得到。
+        let visible = work_rects.iter().any(|&(wx, wy, ww, wh)| {
+            let wr = wx + ww;
+            let wb = wy + wh;
+            !(right <= wx || left >= wr || bottom <= wy || top >= wb)
+        });
+        if visible {
+            continue;
+        }
+        // 完全飘在已关闭的屏上：搬回主屏工作区左上角，留一点边距。
+        let scale = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(1.0);
+        let margin = (16.0 * scale).round() as i32;
+        let w = right - left;
+        let h = bottom - top;
+        let nx = primary.0 + margin;
+        let ny = primary.1 + margin;
+        crate::win32::move_window_to(hwnd, (nx, ny, w, h));
+        // 写回设置（逻辑坐标），重启后就在主屏原位，不会再飘回副屏。
+        let lx = nx as f32 / scale;
+        let ly = ny as f32 / scale;
+        settings::update(cx, |settings| {
+            if let Some(button) = settings.floating.iter_mut().find(|b| b.id == id) {
+                button.x = lx;
+                button.y = ly;
+            }
+        });
+        crate::runlog::note(&format!(
+            "[float] {id} 落在已关闭的副屏，搬回主屏 ({lx:.0},{ly:.0})"
+        ));
+    }
+}
+
 /// 这一项是「有子项的菜单」（不是可执行动作）吗。
 pub fn is_branch(item_id: &str) -> bool {
     let (profile, raw) = split_profile(item_id);
