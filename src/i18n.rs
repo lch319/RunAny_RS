@@ -984,6 +984,19 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("显示音量 / 亮度提示条", "Show volume / brightness overlay");
         m.insert("执行「调节音量」「调节屏幕亮度」后弹出；关掉就只调数值不弹条", "Appears after the Volume or Brightness action runs. Turn off to adjust without the overlay.");
         m.insert("提示条位置", "Overlay position");
+        m.insert("提示条", "Overlay");
+        m.insert("↺ 默认", "↺ Default");
+        m.insert("提示条透明度", "Overlay opacity");
+        m.insert("提示条圆角", "Overlay corner radius");
+        m.insert("提示条背景色", "Overlay background");
+        m.insert("提示条文字色", "Overlay text color");
+        m.insert("音量条 / 亮度条底色", "Slider track color");
+        m.insert("音量条 / 亮度条强调色", "Slider accent color");
+        m.insert("音量条静音时的颜色", "Muted slider color");
+        m.insert(
+            "点色块打开调色板（可拖色块、手填色号或取色），点「确定」后下次弹出生效",
+            "Click a swatch to open the color picker (drag, type a hex code or pick from screen); takes effect the next time the overlay appears",
+        );
         m.insert("提示条宽度", "Overlay width");
         m.insert("提示条高度", "Overlay height");
         m.insert("逻辑像素（120–900），默认 240；改完下次弹出就按新宽度显示", "Logical pixels (120-900), default 240. Takes effect the next time the overlay appears.");

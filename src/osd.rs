@@ -26,8 +26,9 @@ use crate::settings::OsdPosition;
 /// 提示条默认宽高（设置里可以自由填，创建窗口时先用这个）。
 const DEFAULT_W: f32 = 240.0;
 const DEFAULT_H: f32 = 48.0;
-/// 贴边时离工作区边缘多远
-const EDGE_MARGIN: f32 = 48.0;
+/// 贴边时离工作区边缘多远（底部要贴得近一点，Win11 的 OSD 就在任务栏上方不远处）
+const BOTTOM_MARGIN: f32 = 16.0;
+const TOP_MARGIN: f32 = 48.0;
 
 /// 按设置里的宽高算出来的一套几何（内部间距/图标/字号按高度派生，全部取整）。
 #[derive(Clone, Copy, Debug)]
@@ -48,11 +49,13 @@ struct Metrics {
 }
 
 impl Metrics {
-    fn from_size(width: u32, height: u32) -> Self {
+    fn from_size(width: u32, height: u32, radius_px: u32) -> Self {
         let (min_w, max_w) = crate::settings::OsdSettings::limits_width();
         let (min_h, max_h) = crate::settings::OsdSettings::limits_height();
+        let (min_r, max_r) = crate::settings::OsdSettings::limits_radius();
         let w = (width as f32).clamp(min_w, max_w).round();
         let h = (height as f32).clamp(min_h, max_h).round();
+        let radius = (radius_px as f32).clamp(min_r, max_r).round();
         let pad_x = (h * 0.28).clamp(8.0, 24.0).round();
         let icon_box = (h * 0.57).clamp(18.0, 48.0).round();
         let gap = (h * 0.20).clamp(6.0, 18.0).round();
@@ -70,11 +73,42 @@ impl Metrics {
             track_w,
             track_h: (h * 0.085).clamp(2.0, 6.0).round(),
             thumb: (h * 0.25).clamp(8.0, 24.0).round(),
-            radius: (h * 0.18).clamp(4.0, 20.0).round(),
+            radius,
             icon: (h * 0.40).clamp(12.0, 34.0).round(),
             value_font: (h * 0.23).clamp(9.0, 20.0).round(),
         }
     }
+}
+
+fn hex_of(text: &str, fallback: u32) -> u32 {
+    crate::theme::parse_hex(text).unwrap_or(fallback)
+}
+
+/// 提示条可自定义的几种颜色（都存成 `#rrggbb`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Look {
+    bg: u32,
+    text: u32,
+    track: u32,
+    accent: u32,
+    mute: u32,
+}
+
+impl Look {
+    fn from_settings(osd: &crate::settings::OsdSettings) -> Self {
+        Self {
+            bg: hex_of(&osd.bg_color, 0x2b2b2d),
+            text: hex_of(&osd.text_color, 0xf2f2f2),
+            track: hex_of(&osd.track_color, 0x5a5a5a),
+            accent: hex_of(&osd.accent_color, 0x60cdff),
+            mute: hex_of(&osd.mute_color, 0x8b8b8b),
+        }
+    }
+}
+
+/// `0xRRGGBB` → 不透明 `Rgba`。
+fn solid(rgb: u32) -> gpui::Rgba {
+    rgba((rgb << 8) | 0xff)
 }
 
 /// OSD 现在显示的是谁。
@@ -92,6 +126,7 @@ struct Runtime {
     /// 亮度 OSD：这次动作作用到的显示器（HMONITOR 的裸值；0 个 = DDC 不通，只更新条）
     monitors: Vec<isize>,
     metrics: Metrics,
+    look: Look,
 }
 
 struct WinHandle {
@@ -349,15 +384,21 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
     let Some((handle, hwnd)) = ensure_window(cx) else {
         return;
     };
-    let (position, cfg_w, cfg_h, stay_ms) = crate::settings::read(|settings| {
-        (
-            settings.osd.position,
-            settings.osd.width,
-            settings.osd.height,
-            settings.osd.stay_ms.max(100) as u64,
-        )
-    });
-    let metrics = Metrics::from_size(cfg_w, cfg_h);
+    let (position, cfg_w, cfg_h, cfg_radius, opacity_pct, stay_ms, look) =
+        crate::settings::read(|settings| {
+            let osd = &settings.osd;
+            (
+                osd.position,
+                osd.width,
+                osd.height,
+                osd.radius,
+                osd.opacity,
+                osd.stay_ms.max(100) as u64,
+                Look::from_settings(osd),
+            )
+        });
+    let metrics = Metrics::from_size(cfg_w, cfg_h, cfg_radius);
+    let base_opacity = opacity_pct.clamp(20, 100) as f32 / 100.0;
     let scale = crate::win32::scale_factor_at_cursor()
         .filter(|value| *value > 0.1)
         .unwrap_or(1.0);
@@ -372,11 +413,17 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
         height as f32 / scale,
     );
     let (mut x, mut y) = match position {
-        OsdPosition::BottomCenter => (wl + (ww - metrics.w) / 2.0, wt + wh - metrics.h - EDGE_MARGIN),
-        OsdPosition::TopCenter => (wl + (ww - metrics.w) / 2.0, wt + EDGE_MARGIN),
+        OsdPosition::BottomCenter => (
+            wl + (ww - metrics.w) / 2.0,
+            wt + wh - metrics.h - BOTTOM_MARGIN,
+        ),
+        OsdPosition::TopCenter => (wl + (ww - metrics.w) / 2.0, wt + TOP_MARGIN),
         OsdPosition::Center => (wl + (ww - metrics.w) / 2.0, wt + (wh - metrics.h) / 2.0),
-        OsdPosition::BottomLeft => (wl + EDGE_MARGIN, wt + wh - metrics.h - EDGE_MARGIN),
-        OsdPosition::BottomRight => (wl + ww - metrics.w - EDGE_MARGIN, wt + wh - metrics.h - EDGE_MARGIN),
+        OsdPosition::BottomLeft => (wl + BOTTOM_MARGIN, wt + wh - metrics.h - BOTTOM_MARGIN),
+        OsdPosition::BottomRight => (
+            wl + ww - metrics.w - BOTTOM_MARGIN,
+            wt + wh - metrics.h - BOTTOM_MARGIN,
+        ),
     };
     x = x.clamp(wl, (wl + ww - metrics.w).max(wl));
     y = y.clamp(wt, (wt + wh - metrics.h).max(wt));
@@ -421,7 +468,7 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
         let _ = crate::win32::set_topmost(hwnd, "on");
         GEOM.with(|slot| *slot.borrow_mut() = Some(key));
         crate::runlog::note(&format!(
-            "[osd] 摆窗 kind={kind:?} pos={position:?} x={x:.0} y={y:.0} {:.0}x{:.0} cfg={cfg_w}x{cfg_h} scale={scale} real={real} gpui={gpui_before}->{} hwnd={hwnd:x}",
+            "[osd] 摆窗 kind={kind:?} pos={position:?} x={x:.0} y={y:.0} {:.0}x{:.0} cfg={cfg_w}x{cfg_h} r={cfg_radius} op={opacity_pct}% scale={scale} real={real} gpui={gpui_before}->{} hwnd={hwnd:x}",
             metrics.w,
             metrics.h,
             handle
@@ -441,6 +488,8 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
                     && prev.muted == muted
                     && prev.metrics.w == metrics.w
                     && prev.metrics.h == metrics.h
+                    && prev.metrics.radius == metrics.radius
+                    && prev.look == look
                     && prev.monitors == monitors
             })
             .unwrap_or(false);
@@ -450,6 +499,7 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
             muted,
             monitors,
             metrics,
+            look,
         });
         !same
     });
@@ -469,7 +519,7 @@ fn show(cx: &mut App, kind: OsdKind, percent: f32, muted: bool, monitors: Vec<is
         crate::win32::set_window_opacity(hwnd, 0.0);
         crate::win32::show_window(hwnd);
     } else if opacity_fix {
-        crate::win32::set_window_opacity(hwnd, 1.0);
+        crate::win32::set_window_opacity(hwnd, base_opacity);
     }
     let deadline = Instant::now() + Duration::from_millis(stay_ms);
     TICKER.with(|slot| {
@@ -511,13 +561,15 @@ fn tick(_app: &mut App) {
     if phase == Phase::Hidden {
         return;
     }
-    let (stay_ms, hover_pause, wheel_on) = crate::settings::read(|settings| {
+    let (stay_ms, hover_pause, wheel_on, opacity_pct) = crate::settings::read(|settings| {
         (
             settings.osd.stay_ms.max(100) as u64,
             settings.osd.hover_pause,
             settings.osd.wheel_scroll,
+            settings.osd.opacity,
         )
     });
+    let base_opacity = opacity_pct.clamp(20, 100) as f32 / 100.0;
     WHEEL_ON.store(wheel_on, Ordering::SeqCst);
     let stay = Duration::from_millis(stay_ms);
     let now = Instant::now();
@@ -533,7 +585,7 @@ fn tick(_app: &mut App) {
                 let next = (ticker.opacity + 13).min(100);
                 if next != ticker.opacity {
                     ticker.opacity = next;
-                    crate::win32::set_window_opacity(hwnd, next as f32 / 100.0);
+                    crate::win32::set_window_opacity(hwnd, next as f32 / 100.0 * base_opacity);
                 }
                 if next >= 100 {
                     ticker.phase = Phase::Holding;
@@ -560,7 +612,7 @@ fn tick(_app: &mut App) {
                 let next = (ticker.opacity - 10).max(0);
                 if next != ticker.opacity {
                     ticker.opacity = next;
-                    crate::win32::set_window_opacity(hwnd, next as f32 / 100.0);
+                    crate::win32::set_window_opacity(hwnd, next as f32 / 100.0 * base_opacity);
                 }
                 if next <= 0 {
                     ticker.phase = Phase::Hidden;
@@ -645,16 +697,9 @@ impl Render for OsdView {
             "icons/osd-brightness.svg"
         };
         let interactive = crate::settings::read(|settings| settings.osd.interactive);
-        let fill_color = if is_volume && muted {
-            rgba(0x8b8b8bff)
-        } else {
-            rgba(0x60cdffff)
-        };
-        let thumb_color = if is_volume && muted {
-            rgba(0xd0d0d0ff)
-        } else {
-            rgba(0xffffffff)
-        };
+        let look = rt.look;
+        let fill_color = solid(if is_volume && muted { look.mute } else { look.accent });
+        let thumb_color = solid(look.text);
 
         let mut icon = div()
             .id("osd-icon")
@@ -692,7 +737,7 @@ impl Render for OsdView {
                 .path(icon_path)
                 .size(px(m.icon))
                 .flex_none()
-                .text_color(rgba(0xf2f2f2ff)),
+                .text_color(solid(look.text)),
         );
 
         let fill_w = m.track_w * percent / 100.0;
@@ -713,7 +758,7 @@ impl Render for OsdView {
                     .w(px(m.track_w))
                     .h(px(m.track_h))
                     .rounded(px(m.track_h / 2.0))
-                    .bg(rgba(0x5a5a5aff)),
+                    .bg(solid(look.track)),
             )
             .child(
                 div()
@@ -757,7 +802,7 @@ impl Render for OsdView {
             .child(
                 div()
                     .text_size(px(m.value_font))
-                    .text_color(rgba(0xf2f2f2ff))
+                    .text_color(solid(look.text))
                     .child(value_text),
             );
 
@@ -769,7 +814,7 @@ impl Render for OsdView {
             .items_center()
             .px(px(m.pad_x))
             .gap(px(m.gap))
-            .bg(rgba(0x2b2b2dff))
+            .bg(solid(look.bg))
             .on_mouse_move(cx.listener(
                 |this, event: &MouseMoveEvent, _window, cx| {
                     if !this.dragging {

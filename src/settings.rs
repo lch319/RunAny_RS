@@ -1954,6 +1954,20 @@ pub struct OsdSettings {
     pub width: u32,
     /// 提示条高度（逻辑像素，默认 48）
     pub height: u32,
+    /// 整体不透明度（百分比，20~100，默认 100）
+    pub opacity: u32,
+    /// 圆角大小（逻辑像素，0~48，默认 9）
+    pub radius: u32,
+    /// 提示条背景色（#rrggbb）
+    pub bg_color: String,
+    /// 文字 / 图标颜色
+    pub text_color: String,
+    /// 滑条底色（音量 / 亮度）
+    pub track_color: String,
+    /// 滑条强调色（当前数值填充）
+    pub accent_color: String,
+    /// 音量静音时滑条填充色
+    pub mute_color: String,
     /// 完全显示后停留多久开始淡出（毫秒）
     pub stay_ms: u32,
     /// 鼠标停在提示条上时不消失
@@ -1971,6 +1985,13 @@ impl Default for OsdSettings {
             position: OsdPosition::BottomCenter,
             width: 240,
             height: 48,
+            opacity: 100,
+            radius: 9,
+            bg_color: "#2b2b2d".to_string(),
+            text_color: "#f2f2f2".to_string(),
+            track_color: "#5a5a5a".to_string(),
+            accent_color: "#60cdff".to_string(),
+            mute_color: "#8b8b8b".to_string(),
             stay_ms: 1800,
             hover_pause: true,
             interactive: true,
@@ -1990,6 +2011,14 @@ impl OsdSettings {
 
     pub fn limits_height() -> (f32, f32) {
         (24.0, 200.0)
+    }
+
+    pub fn limits_opacity() -> (f32, f32) {
+        (20.0, 100.0)
+    }
+
+    pub fn limits_radius() -> (f32, f32) {
+        (0.0, 48.0)
     }
 }
 
@@ -8721,6 +8750,13 @@ mod osd_settings_tests {
         assert_eq!(osd.position, OsdPosition::BottomCenter);
         assert_eq!(osd.width, 240);
         assert_eq!(osd.height, 48);
+        assert_eq!(osd.opacity, 100);
+        assert_eq!(osd.radius, 9);
+        assert_eq!(osd.bg_color, "#2b2b2d");
+        assert_eq!(osd.text_color, "#f2f2f2");
+        assert_eq!(osd.track_color, "#5a5a5a");
+        assert_eq!(osd.accent_color, "#60cdff");
+        assert_eq!(osd.mute_color, "#8b8b8b");
         assert_eq!(osd.stay_ms, 1800);
         assert!(osd.hover_pause);
         assert!(osd.interactive);
@@ -8734,6 +8770,9 @@ mod osd_settings_tests {
         assert_eq!(parsed.osd.position, OsdPosition::BottomCenter);
         assert_eq!(parsed.osd.width, 240);
         assert_eq!(parsed.osd.height, 48);
+        assert_eq!(parsed.osd.opacity, 100);
+        assert_eq!(parsed.osd.radius, 9);
+        assert_eq!(parsed.osd.bg_color, "#2b2b2d");
         assert_eq!(parsed.osd.stay_ms, 1800);
     }
 
@@ -8745,13 +8784,20 @@ mod osd_settings_tests {
             assert_eq!(back, place);
         }
         let custom: OsdSettings = serde_json::from_str(
-            r#"{"enabled":false,"position":"bottom_right","width":360,"height":72,"stay_ms":900,"hover_pause":false,"interactive":false,"wheel_scroll":false}"#,
+            r##"{"enabled":false,"position":"bottom_right","width":360,"height":72,"opacity":80,"radius":20,"bg_color":"#112233","text_color":"#ffffff","track_color":"#444444","accent_color":"#00ff88","mute_color":"#777777","stay_ms":900,"hover_pause":false,"interactive":false,"wheel_scroll":false}"##,
         )
         .unwrap();
         assert!(!custom.enabled);
         assert_eq!(custom.position, OsdPosition::BottomRight);
         assert_eq!(custom.width, 360);
         assert_eq!(custom.height, 72);
+        assert_eq!(custom.opacity, 80);
+        assert_eq!(custom.radius, 20);
+        assert_eq!(custom.bg_color, "#112233");
+        assert_eq!(custom.text_color, "#ffffff");
+        assert_eq!(custom.track_color, "#444444");
+        assert_eq!(custom.accent_color, "#00ff88");
+        assert_eq!(custom.mute_color, "#777777");
         assert_eq!(custom.stay_ms, 900);
         assert!(!custom.hover_pause && !custom.interactive && !custom.wheel_scroll);
     }

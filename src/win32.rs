@@ -586,7 +586,7 @@ mod imp {
         }
         use windows_sys::Win32::Foundation::POINT;
         use windows_sys::Win32::Graphics::Gdi::{
-            ClientToScreen, CreateRoundRectRgn, SetWindowRgn,
+            ClientToScreen, CreateRectRgn, CreateRoundRectRgn, SetWindowRgn,
         };
         use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
         unsafe {
@@ -600,7 +600,11 @@ mod imp {
             let w = (width * scale).round().max(1.0) as i32;
             let h = (height * scale).round().max(1.0) as i32;
             let r = (radius * scale).round().max(0.0) as i32;
-            let region = CreateRoundRectRgn(inset_x, inset_y, inset_x + w + 1, inset_y + h + 1, r * 2, r * 2);
+            let region = if r <= 0 {
+                CreateRectRgn(inset_x, inset_y, inset_x + w + 1, inset_y + h + 1)
+            } else {
+                CreateRoundRectRgn(inset_x, inset_y, inset_x + w + 1, inset_y + h + 1, r * 2, r * 2)
+            };
             if !region.is_null() {
                 SetWindowRgn(handle, region, 1);
             }

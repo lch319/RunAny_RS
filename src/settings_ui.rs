@@ -38,7 +38,7 @@ use crate::popup;
 use crate::selection::MultiFileRule;
 use crate::settings::{
     self, AutoAccel, EdgePlacement, ItemKind, ItemSetting, MenuSettings, OsdPosition,
-    PanelWidthMode, SearchPlace, SubmenuAnchor, ThemeMode, TrayLeftClick,
+    OsdSettings, PanelWidthMode, SearchPlace, SubmenuAnchor, ThemeMode, TrayLeftClick,
 };
 use crate::text_input::TextInput;
 use crate::theme::{self, Field, ThemeColors};
@@ -569,9 +569,84 @@ enum PickerDrag {
 ///
 /// 交互是「实时预览 + 显式确定」：拖色块 / 手填 / 取色都会立刻刷到界面上（菜单能看见），
 /// 但只有按「确定」才算数；点面板外面（或 Esc / ✕）一律回滚到打开面板时的颜色。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorTarget {
+    Theme { dark: bool, field: Field },
+    Osd(OsdColorSlot),
+}
+
+/// 提示条（OSD）里可以自定义颜色的几个部位。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OsdColorSlot {
+    Background,
+    Text,
+    Track,
+    Accent,
+    Mute,
+}
+
+impl OsdColorSlot {
+    const ALL: [OsdColorSlot; 5] = [
+        OsdColorSlot::Background,
+        OsdColorSlot::Text,
+        OsdColorSlot::Track,
+        OsdColorSlot::Accent,
+        OsdColorSlot::Mute,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            OsdColorSlot::Background => "background",
+            OsdColorSlot::Text => "text",
+            OsdColorSlot::Track => "track",
+            OsdColorSlot::Accent => "accent",
+            OsdColorSlot::Mute => "mute",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            OsdColorSlot::Background => "提示条背景色",
+            OsdColorSlot::Text => "提示条文字色",
+            OsdColorSlot::Track => "音量条 / 亮度条底色",
+            OsdColorSlot::Accent => "音量条 / 亮度条强调色",
+            OsdColorSlot::Mute => "音量条静音时的颜色",
+        }
+    }
+
+    fn default_hex(self) -> &'static str {
+        match self {
+            OsdColorSlot::Background => "#2b2b2d",
+            OsdColorSlot::Text => "#f2f2f2",
+            OsdColorSlot::Track => "#5a5a5a",
+            OsdColorSlot::Accent => "#60cdff",
+            OsdColorSlot::Mute => "#8b8b8b",
+        }
+    }
+
+    fn get(self, osd: &OsdSettings) -> &str {
+        match self {
+            OsdColorSlot::Background => &osd.bg_color,
+            OsdColorSlot::Text => &osd.text_color,
+            OsdColorSlot::Track => &osd.track_color,
+            OsdColorSlot::Accent => &osd.accent_color,
+            OsdColorSlot::Mute => &osd.mute_color,
+        }
+    }
+
+    fn set(self, osd: &mut OsdSettings, value: String) {
+        match self {
+            OsdColorSlot::Background => osd.bg_color = value,
+            OsdColorSlot::Text => osd.text_color = value,
+            OsdColorSlot::Track => osd.track_color = value,
+            OsdColorSlot::Accent => osd.accent_color = value,
+            OsdColorSlot::Mute => osd.mute_color = value,
+        }
+    }
+}
+
 struct ColorPicker {
-    dark: bool,
-    field: Field,
+    target: ColorTarget,
     input: Entity<TextInput>,
     /// 点 ＋ 时鼠标在窗口里的位置，面板贴着它弹
     anchor: gpui::Point<Pixels>,
@@ -1634,10 +1709,23 @@ impl SettingsView {
 
     // ---- 颜色 ----
 
-    fn set_color(&mut self, dark: bool, field: Field, value: String, cx: &mut App) {
-        settings::update(cx, |settings| {
-            *settings.colors_mut(dark).slot_mut(field) = value;
+    fn set_color(&mut self, target: ColorTarget, value: String, cx: &mut App) {
+        settings::update(cx, |settings| match target {
+            ColorTarget::Theme { dark, field } => {
+                *settings.colors_mut(dark).slot_mut(field) = value;
+            }
+            ColorTarget::Osd(slot) => slot.set(&mut settings.osd, value),
         });
+    }
+
+    fn color_of(settings: &MenuSettings, target: ColorTarget) -> String {
+        match target {
+            ColorTarget::Theme { dark, field } => {
+                let colors = if dark { &settings.dark } else { &settings.light };
+                colors.slot(field).to_string()
+            }
+            ColorTarget::Osd(slot) => slot.get(&settings.osd).to_string(),
+        }
     }
 
     /// 关掉颜色面板。`revert = true` 时把颜色退回打开面板前的值（点外面 / Esc / ✕）。
@@ -1646,15 +1734,14 @@ impl SettingsView {
             return;
         };
         if revert {
-            self.set_color(picker.dark, picker.field, picker.original, cx);
+            self.set_color(picker.target, picker.original, cx);
         }
         cx.notify();
     }
 
     fn open_color_picker(
         &mut self,
-        dark: bool,
-        field: Field,
+        target: ColorTarget,
         current: String,
         anchor: gpui::Point<Pixels>,
         window: &mut Window,
@@ -1663,24 +1750,20 @@ impl SettingsView {
         // 已经开着一个面板：先把它撤回去（换色位也算「点了别处」）
         self.close_color_picker(true, cx);
         self.font_picker = None;
-        let placeholder = match field {
-            Field::Surface => "#ffffff",
-            Field::Accent => "#2f6feb",
-            Field::Selected => "#eaf1ff",
-            Field::Text => "#1f2329",
-            Field::Accel => "#1f2329",
-            Field::Muted | Field::MutedUi => "#8a9099",
-            Field::Border => "#d8dce3",
+        let placeholder = match target {
+            ColorTarget::Theme { field, .. } => match field {
+                Field::Surface => "#ffffff",
+                Field::Accent => "#2f6feb",
+                Field::Selected => "#eaf1ff",
+                Field::Text => "#1f2329",
+                Field::Accel => "#1f2329",
+                Field::Muted | Field::MutedUi => "#8a9099",
+                Field::Border => "#d8dce3",
+            },
+            ColorTarget::Osd(slot) => slot.default_hex(),
         };
         // 原值要留一份：面板上点点点都是「预览」，取消时按它回滚
-        let original = settings::read(|settings| {
-            let colors = if dark {
-                &settings.dark
-            } else {
-                &settings.light
-            };
-            colors.slot(field).to_string()
-        });
+        let original = settings::read(|settings| Self::color_of(settings, target));
         // 调色板的初始位置按当前颜色反算；色值是空串（自动派生）就按派生出来的那个算
         let (hue, sat, val) = hex_hsv(&current).unwrap_or((210.0, 0.5, 0.9));
         let input = cx.new(|cx| TextInput::new(current, placeholder, 12.0, cx));
@@ -1688,7 +1771,7 @@ impl SettingsView {
             let text = input.read(cx).text();
             // 手填也要让调色板的方块 / 色相条跟着动
             if let Some((h, s, v)) = hex_hsv(&text) {
-                this.set_color(dark, field, text, cx);
+                this.set_color(target, text, cx);
                 if let Some(picker) = this.color_picker.as_mut() {
                     picker.hue = h;
                     picker.sat = s;
@@ -1699,8 +1782,7 @@ impl SettingsView {
         });
         window.focus(&input.read(cx).focus_handle(cx), cx);
         self.color_picker = Some(ColorPicker {
-            dark,
-            field,
+            target,
             input,
             anchor,
             original,
@@ -1719,7 +1801,7 @@ impl SettingsView {
 
     /// 拖 / 点调色板：把鼠标位置换算成 (饱和度, 明度) 或色相，写进设置并同步色号输入框。
     fn picker_drag_to(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let (dark, field, hex, input) = {
+        let (target, hex, input) = {
             let Some(picker) = self.color_picker.as_mut() else {
                 return;
             };
@@ -1751,11 +1833,11 @@ impl SettingsView {
                 }
             }
             let hex = hsv_hex(picker.hue, picker.sat, picker.val);
-            (picker.dark, picker.field, hex, picker.input.clone())
+            (picker.target, hex, picker.input.clone())
         };
         // 色号跟着动（拖动时也能看到具体值）
         push_hex_to_input(&input, hex.clone(), cx);
-        self.set_color(dark, field, hex, cx);
+        self.set_color(target, hex, cx);
         cx.notify();
     }
 
@@ -1803,10 +1885,10 @@ impl SettingsView {
 
     /// 取色拿到的颜色：写进设置，调色板和色号输入框一起跟上。
     fn apply_picked_color(&mut self, rgb: u32, cx: &mut Context<Self>) {
-        let Some((dark, field, input)) = self
+        let Some((target, input)) = self
             .color_picker
             .as_ref()
-            .map(|picker| (picker.dark, picker.field, picker.input.clone()))
+            .map(|picker| (picker.target, picker.input.clone()))
         else {
             return;
         };
@@ -1819,7 +1901,7 @@ impl SettingsView {
                 picker.val = v;
             }
         }
-        self.set_color(dark, field, hex, cx);
+        self.set_color(target, hex, cx);
         cx.notify();
     }
 
@@ -2037,7 +2119,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let picker = self.color_picker.as_ref()?;
-        let (dark, field) = (picker.dark, picker.field);
+        let target = picker.target;
         let viewport = window.viewport_size();
         const PANEL_W: f32 = 236.0;
         const PANEL_H: f32 = 286.0;
@@ -2048,16 +2130,26 @@ impl SettingsView {
         let x = x.clamp(8.0, (f32::from(viewport.width) - PANEL_W - 8.0).max(8.0));
         let y = y.clamp(8.0, (f32::from(viewport.height) - PANEL_H - 8.0).max(8.0));
 
-        let field_label = crate::i18n::t(match field {
-            Field::Surface => "背景色",
-            Field::Accent => "强调色",
-            Field::Selected => "选中项",
-            Field::Text => "文字",
-            Field::Accel => "加速键",
-            Field::Muted => "菜单提示",
-            Field::MutedUi => "设置页提示",
-            Field::Border => "边框",
-        });
+        let panel_title = match target {
+            ColorTarget::Theme { dark, field } => {
+                let field_label = crate::i18n::t(match field {
+                    Field::Surface => "背景色",
+                    Field::Accent => "强调色",
+                    Field::Selected => "选中项",
+                    Field::Text => "文字",
+                    Field::Accel => "加速键",
+                    Field::Muted => "菜单提示",
+                    Field::MutedUi => "设置页提示",
+                    Field::Border => "边框",
+                });
+                format!(
+                    "{} · {}",
+                    crate::i18n::t(if dark { "深色" } else { "浅色" }),
+                    field_label
+                )
+            }
+            ColorTarget::Osd(slot) => crate::i18n::t(slot.label()).to_string(),
+        };
 
         // 调色板的两个区域：饱和度/明度方块 + 色相条
         let hue_rgb = theme::parse_hex(&hsv_hex(picker.hue, 1.0, 1.0)).unwrap_or(0);
@@ -2281,11 +2373,7 @@ impl SettingsView {
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text_primary())
-                            .child(format!(
-                                "{} · {}",
-                                crate::i18n::t(if dark { "深色" } else { "浅色" }),
-                                field_label
-                            )),
+                            .child(panel_title),
                     )
                     .child(
                         div()
@@ -2349,13 +2437,20 @@ impl SettingsView {
                                     .text_color(theme::text_primary())
                             })
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                // 清掉覆盖 = 回到自动派生（这是一次明确的操作，直接生效）
-                                this.set_color(dark, field, String::new(), cx);
+                                // 主题色：清掉覆盖 = 回到自动派生；OSD：回到默认色
+                                let value = match target {
+                                    ColorTarget::Theme { .. } => String::new(),
+                                    ColorTarget::Osd(slot) => slot.default_hex().to_string(),
+                                };
+                                this.set_color(target, value, cx);
                                 this.color_picker = None;
                                 window.refresh();
                                 cx.notify();
                             }))
-                            .child(crate::i18n::t("↺ 自动")),
+                            .child(crate::i18n::t(match target {
+                                ColorTarget::Theme { .. } => "↺ 自动",
+                                ColorTarget::Osd(_) => "↺ 默认",
+                            })),
                     )
                     .child(div().flex_1())
                     .child(primary_button(
@@ -3003,8 +3098,10 @@ impl Render for SettingsView {
             self.debug_picker_pending = false;
             let current = settings::read(|settings| settings.light.effective(Field::Surface));
             self.open_color_picker(
-                false,
-                Field::Surface,
+                ColorTarget::Theme {
+                    dark: false,
+                    field: Field::Surface,
+                },
                 current,
                 gpui::point(px(90.), px(220.)),
                 window,
@@ -4056,6 +4153,72 @@ impl SettingsView {
         ]
     }
 
+    /// 提示条某一个颜色部位的设置行：色块 + 十六进制，点开和主题色同款的调色板。
+    fn osd_color_row(
+        &self,
+        slot: OsdColorSlot,
+        settings: &MenuSettings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let raw = slot.get(&settings.osd).to_string();
+        let text = if theme::parse_hex(&raw).is_some() {
+            raw
+        } else {
+            slot.default_hex().to_string()
+        };
+        let rgb = theme::parse_hex(&text).unwrap_or(0);
+        let target = ColorTarget::Osd(slot);
+        let control = div()
+            .id(SharedString::from(format!("osd-color-{}", slot.key())))
+            .h(px(24.))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(6.))
+            .bg(theme::surface_sunken())
+            .border_1()
+            .border_color(theme::border_strong())
+            .cursor_pointer()
+            .hover(|style| style.border_color(theme::accent()))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if this
+                    .color_picker
+                    .as_ref()
+                    .map(|picker| picker.target == target)
+                    .unwrap_or(false)
+                {
+                    this.close_color_picker(true, cx);
+                    return;
+                }
+                let current = crate::settings::read(|settings| {
+                    let raw = slot.get(&settings.osd).to_string();
+                    if theme::parse_hex(&raw).is_some() {
+                        raw
+                    } else {
+                        slot.default_hex().to_string()
+                    }
+                });
+                this.open_color_picker(target, current, event.position(), window, cx);
+            }))
+            .child(
+                div()
+                    .size(px(14.))
+                    .flex_none()
+                    .rounded(px(3.))
+                    .bg(rgba(rgb << 8 | 0xff))
+                    .border_1()
+                    .border_color(theme::border_strong()),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme::ui_text_secondary())
+                    .child(text),
+            );
+        row_with_control(slot.label(), "", control.into_any_element())
+    }
+
     /// 一套配色的编辑块（浅色 / 深色各一块，左右并排）。
     fn color_block(&self, dark: bool, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
         let rows = div()
@@ -4124,6 +4287,7 @@ impl SettingsView {
         let current = colors.slot(field).to_string();
         let fallback = colors.effective(field);
         let is_custom = !current.trim().is_empty();
+        let target = ColorTarget::Theme { dark, field };
 
         let mut swatches = div().flex().items_center().gap(px(3.)).flex_wrap();
         for color in candidates(dark, field) {
@@ -4146,7 +4310,7 @@ impl SettingsView {
                     })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_color(dark, field, value.clone(), cx);
+                        this.set_color(target, value.clone(), cx);
                         window.refresh();
                         cx.notify();
                     })),
@@ -4205,7 +4369,7 @@ impl SettingsView {
                     if this
                         .color_picker
                         .as_ref()
-                        .map(|picker| picker.dark == dark && picker.field == field)
+                        .map(|picker| picker.target == target)
                         .unwrap_or(false)
                     {
                         this.close_color_picker(true, cx);
@@ -4223,7 +4387,13 @@ impl SettingsView {
                     } else {
                         colors.slot(field).to_string()
                     };
-                    this.open_color_picker(dark, field, text, event.position(), window, cx);
+                    this.open_color_picker(
+                        ColorTarget::Theme { dark, field },
+                        text,
+                        event.position(),
+                        window,
+                        cx,
+                    );
                 }))
                 .child("+"),
         );
@@ -4244,7 +4414,7 @@ impl SettingsView {
                     .cursor_pointer()
                     .hover(|style| style.text_color(theme::text_primary()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_color(dark, field, String::new(), cx);
+                        this.set_color(target, String::new(), cx);
                         window.refresh();
                         cx.notify();
                     }))
@@ -6677,6 +6847,42 @@ impl SettingsView {
                         "逻辑像素（24–200），默认 48；滑条、图标、数值文字都按高度自动缩放",
                         number_field(self.osd_height.clone()),
                     ),
+                    self.slider(
+                        "osd-opacity",
+                        "提示条透明度",
+                        settings.osd.opacity as f32,
+                        settings::OsdSettings::limits_opacity().0,
+                        settings::OsdSettings::limits_opacity().1,
+                        1.0,
+                        "%",
+                        |settings, value| settings.osd.opacity = value.round() as u32,
+                        cx,
+                    ),
+                    self.slider(
+                        "osd-radius",
+                        "提示条圆角",
+                        settings.osd.radius as f32,
+                        settings::OsdSettings::limits_radius().0,
+                        settings::OsdSettings::limits_radius().1,
+                        1.0,
+                        "px",
+                        |settings, value| settings.osd.radius = value.round() as u32,
+                        cx,
+                    ),
+                    self.osd_color_row(OsdColorSlot::Background, settings, cx),
+                    self.osd_color_row(OsdColorSlot::Text, settings, cx),
+                    self.osd_color_row(OsdColorSlot::Track, settings, cx),
+                    self.osd_color_row(OsdColorSlot::Accent, settings, cx),
+                    self.osd_color_row(OsdColorSlot::Mute, settings, cx),
+                    div()
+                        .px(px(9.))
+                        .pb(px(5.))
+                        .text_size(px(10.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(crate::i18n::t(
+                            "点色块打开调色板（可拖色块、手填色号或取色），点「确定」后下次弹出生效",
+                        ))
+                        .into_any_element(),
                     self.slider(
                         "osd-stay",
                         "停留时长",
