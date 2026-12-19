@@ -124,6 +124,9 @@ impl Render for FloatingView {
                 // 尺寸一变，之前的区域裁剪就失效了（区域不跟着缩放）——
                 // 不重设的话四个角又会露白（用户截图里那个白角）
                 crate::win32::clip_round_region(self.hwnd, self.size.max(MIN_SIZE) * 0.18, scale);
+                // Win11 的 DWM 会在顶层窗口周围描一圈可见边框（暗色模式下像套了个灰框），
+                // 颜色设 NONE + 粗细 0 关掉它（Win10 上无效，无害）
+                let _ = crate::win32::set_window_border(self.hwnd, None, 0);
                 self.applied = Some(key);
             }
         }
@@ -548,6 +551,8 @@ fn spawn(
         // 去掉 DWM 给这扇窗画的那圈系统阴影：用户要的是「可见部分 = 窗口大小」
         crate::win32::disable_window_shadow(hwnd);
         crate::win32::clip_round_region(hwnd, size * 0.18, scale);
+        // Win11 另一圈外框：DWM 对顶层窗口画的 1px 可见边框
+        let _ = crate::win32::set_window_border(hwnd, None, 0);
         // 只挪位置，尺寸交给 gpui（它已按 bounds 建好）：
         // 以前这里又 fit_client_size 又按 size 重设窗口，客户区和窗口矩形
         // 差了一圈，卡片就被裁了个角、还会闪。

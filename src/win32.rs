@@ -4014,15 +4014,15 @@ mod imp {
                 &value as *const u32 as *const _,
                 4,
             ) == 0;
-            if thickness > 0 {
-                let width = thickness.clamp(1, 12);
-                let _ = DwmSetWindowAttribute(
-                    hwnd as HWND,
-                    DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
-                    &width as *const u32 as *const _,
-                    4,
-                );
-            }
+            // 0 = 隐藏 Win11 的 1px 可见边框（DWMWA_COLOR_NONE 只是把颜色去掉，
+            // 有些版本仍会画一条透明/默认色外框，两者一起设才干净）
+            let width = thickness.min(12);
+            let _ = DwmSetWindowAttribute(
+                hwnd as HWND,
+                DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+                &width as *const u32 as *const _,
+                4,
+            );
             ok
         }
     }

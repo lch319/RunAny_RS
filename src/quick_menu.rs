@@ -172,16 +172,36 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
             crate::win32::px_to_physical(y, scale),
         );
         let real = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(scale);
+        if (real - scale).abs() > 0.05 {
+            crate::win32::move_window(
+                hwnd,
+                crate::win32::px_to_physical(x, real),
+                crate::win32::px_to_physical(y, real),
+            );
+        }
+        // **把 GPUI 内部的 scale_factor / border_offset 也同步到这块屏的真实 DPI。**
+        // 窗口是在主屏藏着建出来的，副屏上可能收不到 WM_DPICHANGED；不跟的话
+        // `window.resize` 会按旧屏比例/旧边框厚度算外框 → 客户区比内容大出十几像素，
+        // GPUI 的 Opaque 清屏色是白色，就在右侧/底部露出一圈白底（暗色菜单最明显）。
+        let gpui_before = handle
+            .update(cx, |_view, window, _cx| window.scale_factor())
+            .unwrap_or(real);
+        if (gpui_before - real).abs() > 0.01 {
+            let _ = handle.update(cx, |_view, window, _cx| window.sync_scale_factor(real));
+        }
         let gpui_scale = handle
             .update(cx, |_view, window, _cx| window.scale_factor())
-            .unwrap_or(scale);
+            .unwrap_or(real);
         crate::runlog::note(&format!(
-            "[quick] 定位 x={x:.0} y={y:.0} {width:.0}x{height:.0} scale={scale} real={real} gpui={gpui_scale} hwnd={hwnd:x}"
+            "[quick] 定位 x={x:.0} y={y:.0} {width:.0}x{height:.0} scale={scale} real={real} gpui={gpui_before}->{gpui_scale} hwnd={hwnd:x}"
         ));
-        crate::win32::fit_client_size(hwnd, width, height, scale);
+        crate::win32::fit_client_size(hwnd, width, height, real);
+        // 尺寸落好之后再设圆角/边框（区域裁剪按当时客户区算，先设会被旧尺寸带偏）
         let _ = handle.update(cx, |_view, window, _cx| {
             window.resize(size(px(width), px(height)));
         });
+        crate::win32::set_rounded_corners(hwnd, real);
+        let _ = crate::win32::set_window_border(hwnd, None, 0);
         crate::win32::show_window(hwnd);
         // 主菜单本身是 TOPMOST，右键菜单不跟着置顶就会被它盖住（用户报的
         // 「右键菜单被置顶菜单挡住」）。这里也设 TOPMOST —— 但**不**代表「钉住」，
@@ -328,8 +348,7 @@ impl Render for QuickMenu {
             .bg(theme::surface_elevated())
             .border_1()
             .border_color(theme::border())
-            .shadow_sm()
-            .rounded(px(8.));
+            .rounded(px(crate::layout::radius()));
 
         for (index, item) in items.into_iter().enumerate() {
 
