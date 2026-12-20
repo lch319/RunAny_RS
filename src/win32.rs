@@ -3095,6 +3095,21 @@ mod imp {
         keybd_event(VK_NONAME, 0, KEYEVENTF_KEYUP, INJECT_MAGIC);
     }
 
+    /// 注入一次 CapsLock 的按下+抬起（带 `INJECT_MAGIC`，自己的钩子会直接放行）。
+    ///
+    /// 用在 `CapsLock+J` 这种前缀热键命中时：按下 CapsLock 时系统已经切换过一次
+    /// （灯亮），热键一触发再翻一次把状态撤回（灯灭），组合键就不会切换大小写；
+    /// 单按 CapsLock 时没人调用它，切换保留（AHK 的 `CapsLock & J` 语义）。
+    pub fn toggle_caps_lock_injected() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
+        const VK_CAPITAL: u8 = 0x14;
+        const SCAN_CAPITAL: u8 = 0x3A;
+        unsafe {
+            keybd_event(VK_CAPITAL, SCAN_CAPITAL, 0, INJECT_MAGIC);
+            keybd_event(VK_CAPITAL, SCAN_CAPITAL, KEYEVENTF_KEYUP, INJECT_MAGIC);
+        }
+    }
+
     /// 鼠标按下 / 滚轮：热字符串的缓冲区该清掉了（光标可能已经挪到别处）。
     ///
     /// 只装一份、只处理「按下」这几种消息；鼠标移动一律直接放行（那是每秒上百次的东西）。
@@ -6209,7 +6224,7 @@ pub use imp::{
     split_command_raw, enable_window, set_no_activate,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
-    install_input_hooks, set_key_gate, set_mouse_gate, add_mouse_sink, numlock_on, press_numlock, set_window_icon,
+    install_input_hooks, set_key_gate, set_mouse_gate, add_mouse_sink, numlock_on, press_numlock, set_window_icon, toggle_caps_lock_injected,
     modifier_state, click_tick, send_backspaces, send_virtual_key,
     ime_composing, caret_rect,
     window_is_self, cursor_over_self, input_target, caret_index,

@@ -180,7 +180,7 @@ impl Combo {
     }
 
     /// 只管「修饰键是否满足」（Ctrl / Shift / Alt / Win，含左右约定），
-    /// 不看主键 / 第二颗。判断「CapsLock 按下该不该吞掉」时用。
+    /// 不看主键 / 第二颗。
     fn mods_fit(&self, physical: &[bool; 8], sided: bool) -> bool {
         let family = |requirement: Option<Side>, left: bool, right: bool| -> bool {
             match requirement {
@@ -965,18 +965,29 @@ fn hook_watchdog(started: std::time::Instant, what: &str) {
     }
 }
 
-/// 按下 CapsLock 这一下要不要吞掉（阻止系统切换大小写）？
+/// 「按下 CapsLock 被当作前缀吞掉了，还没决定要不要补切换」。
 ///
-/// 只有表里有「CapsLock 当第一颗、且有第二颗」（`CapsLock+J` 这种）并且
-/// **没写 `~`** 的绑定、修饰键与生效条件都满足、前台也不在禁用应用里时才吞。
-/// 没配这种热键（或写了 `~CapsLock+J` 想保留 CapsLock 切大小写）时照常放行。
-fn caps_lock_down_swallowed() -> bool {
+/// `CapsLock+J` 这种前缀热键：按下先吞（不切大小写）。
+/// - 若只是**单按** CapsLock：松手时（抬起分支）补发一次 CapsLock → 正常切换；
+/// - 若按住期间按了 `CapsLock+J`：命中处把这里清掉 → 不补发 → 不切大小写。
+static CAPS_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 一条组合是不是「CapsLock 当前缀键 + 第二颗」（`CapsLock+J` 这种）。
+fn is_caps_prefix(combo: &Combo) -> bool {
     const VK_CAPITAL: u16 = 0x14;
-    // 前台在禁用名单里：什么都不吞，按键照常输出
+    combo.key == Key::Vk(VK_CAPITAL) && combo.second.is_some()
+}
+
+/// 按下 CapsLock 这一下能不能吞（当作前缀键）？
+///
+/// 表里有「CapsLock 前缀 + 第二颗」并且**没写 `~`** 的绑定、修饰键和生效条件
+/// 满足、前台也不在禁用应用里时吞。没这类绑定（含只配了 `~CapsLock+J` 想保留
+/// 原功能）时照常放行。
+fn caps_lock_prefix_active() -> bool {
+    const VK_CAPITAL: u16 = 0x14;
     if crate::settings::foreground_blocked() {
         return false;
     }
-    // 钩子里只能 try_lock：拿不到表就当没这回事（放行 CapsLock，绝不阻塞钩子）
     let Ok(table) = TABLE.try_lock() else {
         return false;
     };
@@ -1001,7 +1012,22 @@ fn caps_lock_down_swallowed() -> bool {
     false
 }
 
+/// 单按 CapsLock 的补发：松手后隔几毫秒注入一次 CapsLock 按下+抬起。
+///
+/// 要在**物理键抬起之后**再注入（那时系统认为 CapsLock 是 up，注入的 down 才算
+/// 一次新的按下 → 才会切换）。钩子里直接注入时物理键还按着，系统当成 auto-repeat
+/// 不切换（实测状态翻不回来）。注入带 `INJECT_MAGIC`，我们自己的钩子看到标记
+/// 会直接放行。
+fn schedule_caps_fixup() {
+    crate::runlog::note("[hotkey] CapsLock 单按：补发大小写切换");
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        win32::toggle_caps_lock_injected();
+    });
+}
+
 fn on_key(raw: RawKey) -> bool {
+    const VK_CAPITAL: u16 = 0x14;
     // 暂停中：一颗键都不碰（不执行、也不吞），行为回到「没装这个软件」
     if crate::suspend::active() {
         return false;
@@ -1009,6 +1035,13 @@ fn on_key(raw: RawKey) -> bool {
     let started = std::time::Instant::now();
     // 抬起：先看有没有「`Up` 后缀」的条目要在这一刻触发，再维护按住表
     if !raw.down {
+        // CapsLock 抬起：按下的那一下被吞了（当前缀），如果期间没被前缀热键
+        // 用掉（pending 仍为 true）= 单按 —— 现在补发一次，正常切换大小写。
+        if raw.vk == VK_CAPITAL
+            && CAPS_PENDING.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            schedule_caps_fixup();
+        }
         let fired = on_key_up(raw);
         // 松手立刻停掉连发（不等连发线程下一轮醒来）；清掉状态也避免再按同键时
         // 撞上旧线程的清理窗口。
@@ -1031,12 +1064,16 @@ fn on_key(raw: RawKey) -> bool {
     }
     // CapsLock 自己永远不触发（它只是开关键）。
     //
-    // 但按下这一下**要不要放给系统**得看情况：表里有拿 CapsLock 当前缀键、且
-    // 没写 `~` 的绑定（`CapsLock+J` 这种）时，就该把 CapsLock 按住当「前缀」用，
-    // 不能顺手切了大小写（AHK 的 `CapsLock & J` 语义）。没有这种绑定时照常放行。
-    const VK_CAPITAL: u16 = 0x14;
+    // 有 CapsLock 前缀热键时先吞下这一下（别立刻切大小写）：若只是单按，
+    // 抬起分支会补发切换（照常切大小写）；若按住期间按了 `CapsLock+J`，
+    // 命中处清掉 pending、不补发（组合键不切大小写），和 AHK 的 `CapsLock & J`
+    // 一个效果。没有这类绑定时照常放行。
     if raw.vk == VK_CAPITAL {
-        return caps_lock_down_swallowed();
+        if caps_lock_prefix_active() {
+            CAPS_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+            return true;
+        }
+        return false;
     }
     // 修饰键本身不触发（`Ctrl+Alt+M` 里的 Ctrl 不能算「按下了 M」）
     if is_modifier_vk(raw.vk) {
@@ -1121,6 +1158,11 @@ fn on_key(raw: RawKey) -> bool {
         ));
         if debug {
             hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
+        }
+        // CapsLock 前缀热键命中（`CapsLock+J`，没写 `~`）：这次按下就不算「单按」了，
+        // 清掉 pending —— 松手时不补发切换，组合键不切大小写。`~` 的不清（保留原功能）。
+        if !binding.combo.gentle && is_caps_prefix(&binding.combo) {
+            CAPS_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
         send(binding.id);
         // 「按住连发」：按住不放就按设置里的延迟 / 速率反复执行这一项
@@ -1324,6 +1366,11 @@ fn on_mouse(raw: RawMouse) -> bool {
         }
         if debug {
             hotkey_log(&format!("[hotkey] 命中 #{} -> {:?}", binding.id, binding.target));
+        }
+        // CapsLock 前缀热键命中（`CapsLock+J`，没写 `~`）：这次按下就不算「单按」了，
+        // 清掉 pending —— 松手时不补发切换，组合键不切大小写。`~` 的不清（保留原功能）。
+        if !binding.combo.gentle && is_caps_prefix(&binding.combo) {
+            CAPS_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
         send(binding.id);
         return !binding.combo.gentle;
@@ -2151,23 +2198,28 @@ mod tests {
     }
 
     #[test]
-    fn caps_lock_prefix_only_needs_mods_and_second_key() {
-        // `CapsLock+J`（没写 `~`）：CapsLock 是第一颗（前缀）+ 第二颗 J
+    fn caps_lock_prefix_combo_is_recognized() {
+        // `CapsLock+J`：CapsLock 是第一颗（前缀）+ 第二颗 J
         let combo = parse("CapsLock+J").expect("CapsLock+J");
         assert_eq!(combo.key, Key::Vk(0x14));
         assert_eq!(combo.second, Some(Key::Vk(0x4A)));
-        assert!(!combo.gentle, "没写 ~ 时按下 CapsLock 要被吞掉（不切大小写）");
-        // 修饰键条件：没有任何修饰键时成立，按住 Ctrl 就不是这一条了
+        assert!(is_caps_prefix(&combo));
+        assert!(!combo.gentle, "没写 ~：命中前缀热键时把 CapsLock 的切换撤回");
+        // 写了 `~`：保留 CapsLock 原功能（照常切大小写）
+        let gentle = parse("~CapsLock+J").expect("~CapsLock+J");
+        assert!(gentle.gentle && is_caps_prefix(&gentle));
+        // 单按 CapsLock 不是前缀组合（放行给系统 → 单按照常切换大小写）
+        let alone = parse("CapsLock").expect("CapsLock");
+        assert_eq!(alone.key, Key::Vk(0x14));
+        assert!(alone.second.is_none());
+        assert!(!is_caps_prefix(&alone));
+        // 普通键不是前缀组合
+        assert!(!is_caps_prefix(&parse("J").expect("J")));
+        // 修饰键条件：没有修饰键时成立，按住 Ctrl 就不是这一条了
         let none = [false; 8];
         assert!(combo.mods_fit(&none, false));
         let mut ctrl = [false; 8];
         ctrl[0] = true;
         assert!(!combo.mods_fit(&ctrl, false));
-        // 写了 `~`：保留 CapsLock 原功能（照常切大小写）
-        assert!(parse("~CapsLock+J").expect("~CapsLock+J").gentle);
-        // 单按 CapsLock 不是「前缀 + 第二颗」，不算要吞的绑定
-        let alone = parse("CapsLock").expect("CapsLock");
-        assert_eq!(alone.key, Key::Vk(0x14));
-        assert!(alone.second.is_none());
     }
 }
