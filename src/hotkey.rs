@@ -176,6 +176,12 @@ impl Combo {
                 }
             }
         }
+        self.mods_fit(physical, sided)
+    }
+
+    /// 只管「修饰键是否满足」（Ctrl / Shift / Alt / Win，含左右约定），
+    /// 不看主键 / 第二颗。判断「CapsLock 按下该不该吞掉」时用。
+    fn mods_fit(&self, physical: &[bool; 8], sided: bool) -> bool {
         let family = |requirement: Option<Side>, left: bool, right: bool| -> bool {
             match requirement {
                 None => !left && !right,
@@ -959,6 +965,42 @@ fn hook_watchdog(started: std::time::Instant, what: &str) {
     }
 }
 
+/// 按下 CapsLock 这一下要不要吞掉（阻止系统切换大小写）？
+///
+/// 只有表里有「CapsLock 当第一颗、且有第二颗」（`CapsLock+J` 这种）并且
+/// **没写 `~`** 的绑定、修饰键与生效条件都满足、前台也不在禁用应用里时才吞。
+/// 没配这种热键（或写了 `~CapsLock+J` 想保留 CapsLock 切大小写）时照常放行。
+fn caps_lock_down_swallowed() -> bool {
+    const VK_CAPITAL: u16 = 0x14;
+    // 前台在禁用名单里：什么都不吞，按键照常输出
+    if crate::settings::foreground_blocked() {
+        return false;
+    }
+    // 钩子里只能 try_lock：拿不到表就当没这回事（放行 CapsLock，绝不阻塞钩子）
+    let Ok(table) = TABLE.try_lock() else {
+        return false;
+    };
+    let physical = win32::modifier_state();
+    let mut cx = CtxOnce::new();
+    for binding in table.iter() {
+        if binding.combo.key != Key::Vk(VK_CAPITAL) || binding.combo.second.is_none() {
+            continue;
+        }
+        // `~` = 保留按键原有功能（CapsLock 照常切大小写）
+        if binding.combo.gentle {
+            continue;
+        }
+        if !binding.combo.mods_fit(&physical, binding.sided) {
+            continue;
+        }
+        if !cx.ok(&binding.when) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 fn on_key(raw: RawKey) -> bool {
     // 暂停中：一颗键都不碰（不执行、也不吞），行为回到「没装这个软件」
     if crate::suspend::active() {
@@ -987,10 +1029,14 @@ fn on_key(raw: RawKey) -> bool {
     {
         set.insert(raw.vk);
     }
-    // CapsLock 自己永远不触发（它只是开关键）
+    // CapsLock 自己永远不触发（它只是开关键）。
+    //
+    // 但按下这一下**要不要放给系统**得看情况：表里有拿 CapsLock 当前缀键、且
+    // 没写 `~` 的绑定（`CapsLock+J` 这种）时，就该把 CapsLock 按住当「前缀」用，
+    // 不能顺手切了大小写（AHK 的 `CapsLock & J` 语义）。没有这种绑定时照常放行。
     const VK_CAPITAL: u16 = 0x14;
     if raw.vk == VK_CAPITAL {
-        return false;
+        return caps_lock_down_swallowed();
     }
     // 修饰键本身不触发（`Ctrl+Alt+M` 里的 Ctrl 不能算「按下了 M」）
     if is_modifier_vk(raw.vk) {
@@ -2102,5 +2148,26 @@ mod tests {
         assert!(reason("1+2+3").is_some(), "三颗主键要说清楚");
         assert!(reason("1+2").is_none(), "双键组合是合法的");
         assert!(reason("Ctrl+Alt+M").is_none());
+    }
+
+    #[test]
+    fn caps_lock_prefix_only_needs_mods_and_second_key() {
+        // `CapsLock+J`（没写 `~`）：CapsLock 是第一颗（前缀）+ 第二颗 J
+        let combo = parse("CapsLock+J").expect("CapsLock+J");
+        assert_eq!(combo.key, Key::Vk(0x14));
+        assert_eq!(combo.second, Some(Key::Vk(0x4A)));
+        assert!(!combo.gentle, "没写 ~ 时按下 CapsLock 要被吞掉（不切大小写）");
+        // 修饰键条件：没有任何修饰键时成立，按住 Ctrl 就不是这一条了
+        let none = [false; 8];
+        assert!(combo.mods_fit(&none, false));
+        let mut ctrl = [false; 8];
+        ctrl[0] = true;
+        assert!(!combo.mods_fit(&ctrl, false));
+        // 写了 `~`：保留 CapsLock 原功能（照常切大小写）
+        assert!(parse("~CapsLock+J").expect("~CapsLock+J").gentle);
+        // 单按 CapsLock 不是「前缀 + 第二颗」，不算要吞的绑定
+        let alone = parse("CapsLock").expect("CapsLock");
+        assert_eq!(alone.key, Key::Vk(0x14));
+        assert!(alone.second.is_none());
     }
 }

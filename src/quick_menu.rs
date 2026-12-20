@@ -144,7 +144,6 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
         }
     };
     WINDOW.with(|slot| slot.set(Some(gpui::AnyWindowHandle::from(handle))));
-    let _ = scale;
     // 用「创建前后差集」拿到这扇窗的 HWND（和菜单窗口池同一套办法）
     let hwnd = crate::win32::zed_window_handles()
         .into_iter()
@@ -157,50 +156,42 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
         // 圆角是**窗口裁剪区域**实现的（不是 GPUI 的 rounded）：
         // 不设就成了直角方块，和主菜单放一起看着像另一个软件
         crate::win32::set_rounded_corners(hwnd, scale);
-        // 位置 / 尺寸按**光标所在那块屏**的 DPI 落下去。
+        // 位置 / 尺寸一律按**光标所在那块屏**的 DPI（`cursor::anchor` 的 `scale`，
+        // 来自 `GetDpiForMonitor`，这个才准）落下去。
         //
-        // **先搬过去，再读真实 DPI**：窗口建窗时在主屏，`GetDpiForWindow` 只会
-        // 给 1.0 —— 先读再算的话，x=1118 这种「按 2.0 算出来的一半」就成了物理
-        // 坐标，窗口落在主屏（日志里 `scale=2 real=1` 就是这个），尺寸也按 1.0
-        // 设小了，露出来的就是那一点点白底。
-        // 位置一律用**锚点给的 scale**（它来自 `GetDpiForMonitor`，是那块屏的
-        // 真实比例）。窗口自己的 `GetDpiForWindow` 在本进程里一直报 1.0
-        // （GPUI 的窗口没跟着系统 DPI 走），拿它换算等于把坐标砍半、又落回主屏。
+        // **别再读这扇窗自己的 `scale_factor_of_hwnd`（GetDpiForWindow）**：
+        // 它刚在主屏藏着建出来，这个值一直报主屏的比例（主屏 1.5、副屏 1.0），
+        // 拿它当「真实 DPI」会连环出错：
+        //   - 按 real 再 move 一次：坐标乘了两遍 1.5 → 菜单整体错位（x=-699 变 -1048）；
+        //   - GPUI 内部 scale 也正好是 1.5，跟这个假 real 判等 → `sync_scale_factor`
+        //     被跳过，客户区按 1.5 算，右边 / 底部露出一圈白底（Opaque 清屏色）；
+        //   - 圆角、区域裁剪也全是错比例。
+        // 所以：只算一次位置（用 scale），GPUI 内部无脑对齐到 scale。
         crate::win32::move_window(
             hwnd,
             crate::win32::px_to_physical(x, scale),
             crate::win32::px_to_physical(y, scale),
         );
-        let real = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(scale);
-        if (real - scale).abs() > 0.05 {
-            crate::win32::move_window(
-                hwnd,
-                crate::win32::px_to_physical(x, real),
-                crate::win32::px_to_physical(y, real),
-            );
-        }
-        // **把 GPUI 内部的 scale_factor / border_offset 也同步到这块屏的真实 DPI。**
-        // 窗口是在主屏藏着建出来的，副屏上可能收不到 WM_DPICHANGED；不跟的话
-        // `window.resize` 会按旧屏比例/旧边框厚度算外框 → 客户区比内容大出十几像素，
-        // GPUI 的 Opaque 清屏色是白色，就在右侧/底部露出一圈白底（暗色菜单最明显）。
         let gpui_before = handle
             .update(cx, |_view, window, _cx| window.scale_factor())
-            .unwrap_or(real);
-        if (gpui_before - real).abs() > 0.01 {
-            let _ = handle.update(cx, |_view, window, _cx| window.sync_scale_factor(real));
+            .unwrap_or(scale);
+        if (gpui_before - scale).abs() > 0.01 {
+            let _ = handle.update(cx, |_view, window, _cx| window.sync_scale_factor(scale));
         }
         let gpui_scale = handle
             .update(cx, |_view, window, _cx| window.scale_factor())
-            .unwrap_or(real);
+            .unwrap_or(scale);
         crate::runlog::note(&format!(
-            "[quick] 定位 x={x:.0} y={y:.0} {width:.0}x{height:.0} scale={scale} real={real} gpui={gpui_before}->{gpui_scale} hwnd={hwnd:x}"
+            "[quick] 定位 x={x:.0} y={y:.0} {width:.0}x{height:.0} scale={scale} gpui={gpui_before}->{gpui_scale} hwnd={hwnd:x}"
         ));
-        crate::win32::fit_client_size(hwnd, width, height, real);
+        // 客户区按光标屏比例同步改好（不能用 `fit_client_size`：它会优先读窗口自己的
+        // GetDpiForWindow，那个还是旧屏的 1.5，会把窗口放大 1.5 倍）
+        crate::win32::fit_client_size_at(hwnd, width, height, scale);
         // 尺寸落好之后再设圆角/边框（区域裁剪按当时客户区算，先设会被旧尺寸带偏）
         let _ = handle.update(cx, |_view, window, _cx| {
             window.resize(size(px(width), px(height)));
         });
-        crate::win32::set_rounded_corners(hwnd, real);
+        crate::win32::set_rounded_corners(hwnd, scale);
         let _ = crate::win32::set_window_border(hwnd, None, 0);
         crate::win32::show_window(hwnd);
         // 主菜单本身是 TOPMOST，右键菜单不跟着置顶就会被它盖住（用户报的

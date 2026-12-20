@@ -1013,6 +1013,40 @@ mod imp {
         }
     }
 
+    /// 同 [`fit_client_size`]，但**只按传入的 `scale`** 算目标物理尺寸，不读窗口自己的
+    /// `GetDpiForWindow`。
+    ///
+    /// 刚刚藏在主屏建出来、又搬到副屏的窗口，`GetDpiForWindow` 仍可能报主屏的比例
+    /// （1.5 而副屏是 1.0）：`fit_client_size` 会优先用它，于是客户区按错误比例放大，
+    /// 屏幕右边 / 底下就露出一圈白底。光标屏比例我们确切知道（`cursor::anchor` 的
+    /// `GetDpiForMonitor`）时走这个。
+    pub fn fit_client_size_at(hwnd: isize, width: f32, height: f32, scale: f32) {
+        if hwnd == 0 {
+            return;
+        }
+        let scale = scale.max(0.5);
+        unsafe {
+            let hwnd = hwnd as HWND;
+            let mut window = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetWindowRect(hwnd, &mut window);
+            GetClientRect(hwnd, &mut client);
+            let extra_w = (window.right - window.left) - (client.right - client.left);
+            let extra_h = (window.bottom - window.top) - (client.bottom - client.top);
+            let want_w = (width * scale).ceil() as i32;
+            let want_h = (height * scale).ceil() as i32;
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                want_w + extra_w,
+                want_h + extra_h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     /// 客户区尺寸（物理像素）。判断「窗口是不是真的变成了我们要的高度」用。
     ///
     /// `window.resize()` 只是**请求**，系统那一侧可能因为窗口刚显示、正被
@@ -4166,6 +4200,40 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         list
     }
 
+    /// 所有**当前活跃**显示器的整屏矩形（`(x, y, w, h)`，物理像素，含任务栏）。
+    ///
+    /// 和 [`monitor_work_rects`] 的区别只是这个含任务栏。悬浮按钮「还在不在看得见
+    /// 的屏幕上」用它判：按钮允许压在任务栏那一小条上，用工作区判会被误当成掉线。
+    pub fn monitor_rects() -> Vec<(i32, i32, i32, i32)> {
+        use windows_sys::Win32::Foundation::{LPARAM, RECT, TRUE};
+        use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MONITORINFO};
+        unsafe extern "system" fn each(
+            monitor: *mut std::ffi::c_void,
+            _dc: *mut std::ffi::c_void,
+            _rect: *mut RECT,
+            data: LPARAM,
+        ) -> windows_sys::Win32::Foundation::BOOL {
+            let list = &mut *(data as *mut Vec<(i32, i32, i32, i32)>);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) != 0 {
+                let r = info.rcMonitor;
+                list.push((r.left, r.top, r.right - r.left, r.bottom - r.top));
+            }
+            TRUE
+        }
+        let mut list: Vec<(i32, i32, i32, i32)> = Vec::new();
+        unsafe {
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                Some(each),
+                &mut list as *mut Vec<(i32, i32, i32, i32)> as LPARAM,
+            );
+        }
+        list
+    }
+
     /// 显示器数量。
     pub fn monitor_count() -> usize {
         monitor_areas().len().max(1)
@@ -4314,6 +4382,25 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         let mut point = POINT { x: 0, y: 0 };
         unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point);
+            let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+            if monitor.is_null() {
+                return None;
+            }
+            let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) != 0 {
+                return None;
+            }
+            Some(dpi_x as f32 / 96.0)
+        }
+    }
+
+    /// 某个**物理像素点**所在那块屏的 DPI 比例（`GetDpiForMonitor`）。
+    pub fn scale_factor_at_point(x: i32, y: i32) -> Option<f32> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        let point = POINT { x, y };
+        unsafe {
             let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
             if monitor.is_null() {
                 return None;
@@ -6113,7 +6200,7 @@ pub use imp::{
     process_name_of_window, input_context, preview_context, context_of_window,
     foreground_process_name, window_at_cursor, selection_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, capture_screen, clip_region_size, disable_window_shadow, window_title, clip_round_region, pick_folder_for, other_instance_count, scale_factor_at_cursor, signal_command_event, wait_command_event, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_work_rects, monitor_rect_at_cursor, monitor_work_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, capture_screen, clip_region_size, disable_window_shadow, window_title, clip_round_region, pick_folder_for, other_instance_count, scale_factor_at_cursor, signal_command_event, wait_command_event, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_work_rects, monitor_rects, scale_factor_at_point, monitor_rect_at_cursor, monitor_work_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
     sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
@@ -6130,7 +6217,7 @@ pub use imp::{
     process_ids, top_windows, activate_or_minimize, close_window, launch_as, split_command,
     monitor_off, empty_recycle_bin, ahk_from_registry,
     make_click_through, set_click_through,
-    resize_window, fit_client_size, ime_composition_len, send_text_with_keys, paste_text,
+    resize_window, fit_client_size, fit_client_size_at, ime_composition_len, send_text_with_keys, paste_text,
     cursor_position_physical, screen_size_physical, set_topmost, set_window_border, cursor_in_window,
     running_process_names,
     parse_hex_color, clipboard_snapshot, clipboard_restore,

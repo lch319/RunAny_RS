@@ -2725,6 +2725,12 @@ pub struct FloatingButton {
     /// 边长（逻辑像素，正方形）
     #[serde(default = "default_floating_size")]
     pub size: f32,
+    /// x / y 是按**哪块屏的 DPI** 算的逻辑坐标（`GetDpiForMonitor` 的正比例）。
+    ///
+    /// 0 = 旧版本存的数据（当时按窗口 `GetDpiForWindow` 存，多屏不同 DPI 下不准），
+    /// 恢复时沿用旧规则；新写的一律带上，跨屏（主屏 150% / 副屏 100%）也能落回原位。
+    #[serde(default)]
+    pub screen_scale: f32,
 }
 
 fn default_floating_size() -> f32 {
@@ -8804,5 +8810,22 @@ mod osd_settings_tests {
         assert_eq!(custom.mute_color, "#777777");
         assert_eq!(custom.stay_ms, 900);
         assert!(!custom.hover_pause && !custom.interactive && !custom.wheel_scroll);
+    }
+
+    #[test]
+    fn old_floating_button_without_screen_scale_still_loads() {
+        // 旧版本存的悬浮按钮没 screen_scale 字段：反序列化要能过（默认 0 = 走旧规则）
+        let old: FloatingButton =
+            serde_json::from_str(r##"{"id":"x","x":10.0,"y":20.0,"size":64.0}"##).unwrap();
+        assert_eq!(old.screen_scale, 0.0);
+        // 新写的带屏 DPI，原样读回
+        let new: FloatingButton = serde_json::from_str(
+            r##"{"id":"x","x":10.0,"y":20.0,"size":64.0,"screen_scale":1.5}"##,
+        )
+        .unwrap();
+        assert_eq!(new.screen_scale, 1.5);
+        // 序列化不丢
+        let text = serde_json::to_string(&new).unwrap();
+        assert!(text.contains("\"screen_scale\":1.5"));
     }
 }

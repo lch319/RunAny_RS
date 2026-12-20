@@ -98,6 +98,9 @@ struct FloatingView {
     badge: Option<String>,
     hwnd: isize,
     size: f32,
+    /// 目标屏的真实 DPI（`GetDpiForMonitor`，add / 拖动保存时记下）。
+    /// 裁剪与圆角按它算，别再问窗口自己的 GetDpiForWindow（多屏下可能是旧屏的）。
+    scale: f32,
     /// 按下那一刻的鼠标位置（判断「是否只是点了一下」）
     pressed_at: Option<Point<Pixels>>,
     /// 按下那一刻的修饰键（松手时用来判断「是不是按住 Ctrl 点的」）
@@ -119,7 +122,11 @@ impl Render for FloatingView {
                 f32::from(viewport.height).round() as u32,
             );
             if self.applied != Some(key) && key.0 > 0 && key.1 > 0 {
-                let scale = crate::win32::scale_factor_of_hwnd(self.hwnd).unwrap_or(1.0);
+                let scale = if self.scale > 0.0 {
+                    self.scale
+                } else {
+                    crate::win32::scale_factor_of_hwnd(self.hwnd).unwrap_or(1.0)
+                };
                 crate::win32::set_rounded_corners(self.hwnd, scale);
                 // 尺寸一变，之前的区域裁剪就失效了（区域不跟着缩放）——
                 // 不重设的话四个角又会露白（用户截图里那个白角）
@@ -343,23 +350,32 @@ impl FloatingView {
 
     fn save_position(&mut self, cx: &mut App) {
         let id = self.item_id.clone();
-        let (x, y) = save_origin_of(self.hwnd);
+        let (x, y, scale) = save_origin_of(self.hwnd);
+        self.scale = scale;
         settings::update(cx, |settings| {
             if let Some(button) = settings.floating.iter_mut().find(|b| b.id == id) {
                 button.x = x;
                 button.y = y;
+                button.screen_scale = scale;
             }
         });
     }
 }
 
-/// 读窗口在屏幕上的逻辑坐标（左上角）。
-fn save_origin_of(hwnd: isize) -> (f32, f32) {
-    let Some((left, top, _, _)) = crate::win32::window_rect(hwnd) else {
-        return (100.0, 100.0);
+/// 读窗口左上角的逻辑坐标 + 这块屏的真实 DPI。
+///
+/// `scale` 用 `GetDpiForMonitor`（窗口中心在哪块屏）而不是窗口自己的
+/// `GetDpiForWindow`：多屏不同 DPI 时后者对刚建出来 / 刚搬过去的窗口可能还报
+/// 主屏的比例，拿它换算坐标会存错（副屏 100% 被当 150% 算 → 重启后位置跑回主屏）。
+fn save_origin_of(hwnd: isize) -> (f32, f32, f32) {
+    let Some((left, top, w, h)) = crate::win32::window_rect(hwnd) else {
+        return (100.0, 100.0, 1.0);
     };
-    let scale = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(1.0);
-    (left as f32 / scale, top as f32 / scale)
+    let scale = crate::win32::scale_factor_at_point(left + w / 2, top + h / 2)
+        .or_else(|| crate::win32::scale_factor_of_hwnd(hwnd))
+        .unwrap_or(1.0)
+        .max(0.5);
+    (left as f32 / scale, top as f32 / scale, scale)
 }
 
 /// 系统拖动结束后把位置写回设置：拖动期间 gpui 一直在改窗口位置，
@@ -380,26 +396,17 @@ fn schedule_save(item_id: String, cx: &mut App) {
             if hwnd == 0 {
                 return;
             }
-            let (x, y) = save_origin_of(hwnd);
+            let (x, y, scale) = save_origin_of(hwnd);
             settings::update(app, |settings| {
                 if let Some(button) = settings.floating.iter_mut().find(|b| b.id == item_id) {
                     button.x = x;
                     button.y = y;
+                    button.screen_scale = scale;
                 }
             });
         });
     })
     .detach();
-}
-
-/// 屏幕逻辑尺寸
-fn screen_logical(cx: &mut App) -> (f32, f32) {
-    let (_, screen, scale) = crate::cursor::anchor(cx);
-    let scale = scale.max(0.5);
-    (
-        f32::from(screen.size.width) / scale,
-        f32::from(screen.size.height) / scale,
-    )
 }
 
 /// 把某一项悬浮出来（已经在悬浮就抬起来）。
@@ -416,8 +423,11 @@ pub fn add(item_id: &str, cx: &mut App) {
         "[float] add id={item_id} label={label:?} 解析={:?}",
         split_profile(item_id)
     ));
-    let (cursor, _screen, scale) = crate::cursor::anchor(cx);
-    let (sw, sh) = screen_logical(cx);
+    // anchor 的 cursor / screen 已经是「光标所在屏」的逻辑坐标（已除过该屏 DPI），
+    // 别再除一次 scale —— 双重除会把位置算小；也别拿「屏宽」当右边界：副屏有
+    // 原点偏移（右侧是 +1920+，左侧是负数），用 0..宽 去夹等于把按钮拽回主屏。
+    let (cursor, screen, scale) = crate::cursor::anchor(cx);
+    let scale = scale.max(0.5);
     let size = settings::read(|settings| {
         settings
             .floating
@@ -427,16 +437,20 @@ pub fn add(item_id: &str, cx: &mut App) {
             .unwrap_or(settings.floating_size.clamp(MIN_SIZE, MAX_SIZE))
     });
     // 默认摆位：**避开菜单那一块** —— 往右让出一个菜单宽 + 空隙，
-    // 右边放不下就翻到左边，最后按屏幕边界夹一下。
+    // 右边放不下就翻到左边，最后按光标所在屏的实际范围夹一下。
     let menu_w = crate::layout::panel_width() + 24.0;
-    let cursor_x = f32::from(cursor.x) / scale;
-    let cursor_y = f32::from(cursor.y) / scale;
+    let cursor_x = f32::from(cursor.x);
+    let cursor_y = f32::from(cursor.y);
+    let left = f32::from(screen.origin.x);
+    let top = f32::from(screen.origin.y);
+    let right = left + f32::from(screen.size.width);
+    let bottom = top + f32::from(screen.size.height);
     let mut x = cursor_x + menu_w;
-    if x + size > sw - 8.0 {
+    if x + size > right - 8.0 {
         x = cursor_x - size - 40.0;
     }
-    let x = x.clamp(8.0, (sw - size - 8.0).max(8.0));
-    let y = cursor_y.clamp(8.0, (sh - size - 8.0).max(8.0));
+    let x = x.clamp(left + 8.0, (right - size - 8.0).max(left + 8.0));
+    let y = cursor_y.clamp(top + 8.0, (bottom - size - 8.0).max(top + 8.0));
     if !settings::read(|settings| settings.floating.iter().any(|b| b.id == item_id)) {
         settings::update(cx, |settings| {
             settings.floating.push(FloatingButton {
@@ -444,10 +458,11 @@ pub fn add(item_id: &str, cx: &mut App) {
                 x,
                 y,
                 size,
+                screen_scale: scale,
             });
         });
     }
-    spawn(item_id.to_string(), label, badge, x, y, size, cx);
+    spawn(item_id.to_string(), label, badge, x, y, size, scale, cx);
 }
 
 /// 悬浮按钮的 id 可能是「别的配置」里的项，编码成 `配置名::项id`。
@@ -494,6 +509,7 @@ fn spawn(
     x: f32,
     y: f32,
     size: f32,
+    screen_scale: f32,
     cx: &mut App,
 ) {
     let bounds = Bounds::new(
@@ -525,6 +541,7 @@ fn spawn(
                 badge: badge.clone(),
                 hwnd: 0,
                 size,
+                scale: 0.0,
                 pressed_at: None,
                 pressed_mods: None,
                 dragging_window: false,
@@ -540,9 +557,26 @@ fn spawn(
         .find(|candidate| !before.contains(candidate))
         .unwrap_or(0);
     if hwnd != 0 {
-        let scale = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(1.0);
+        // 目标屏的真实 DPI：调用方给的（add / 拖动保存 / restore 都知道按钮该在哪块屏）；
+        // 旧版本存的数据（screen_scale = 0）才退回窗口自己的 GetDpiForWindow。
+        // **不读 GetDpiForWindow 当准**：窗口刚在主屏建出来，它报主屏比例（1.5），
+        // 副屏实际是 1.0 —— 拿它乘坐标/裁圆角，副屏上位置跑回主屏、尺寸放大 1.5 倍。
+        let scale = if screen_scale > 0.0 {
+            screen_scale
+        } else {
+            crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(1.0)
+        }
+        .max(0.5);
         // 不进 Alt+Tab、不抢焦点
         crate::win32::set_tool_window(hwnd, true);
+        // GPUI 内部 scale / border_offset 先对齐到目标屏：建窗时 GPUI 记的是主屏比例，
+        // 不对齐的话 `window.resize` 会按旧比例算外框/尺寸（同 quick_menu 的问题）。
+        let gpui_before = handle
+            .update(cx, |_view, window, _cx| window.scale_factor())
+            .unwrap_or(scale);
+        if (gpui_before - scale).abs() > 0.01 {
+            let _ = handle.update(cx, |_view, window, _cx| window.sync_scale_factor(scale));
+        }
         // 尺寸交给 gpui 自己设（`window.resize` 会同时更新它记的 bounds 和真实窗口）。
         // 以前用 fit_client_size 只改了系统窗口，gpui 那边还以为窗口是建窗时的
         // 默认大小 —— 它下一次重排（拖动结束 / 失焦）就把窗口「恢复」成那么大，
@@ -550,6 +584,9 @@ fn spawn(
         let _ = handle.update(cx, |_view, window, _cx| {
             window.resize(gpui::size(gpui::px(size), gpui::px(size)));
         });
+        // 同步把客户区定成「size × 目标屏比例」：`fit_client_size` 会优先读窗口
+        // 自己的 GetDpiForWindow（还是旧屏的），这里改用传入的比例。
+        crate::win32::fit_client_size_at(hwnd, size, size, scale);
         // DWM 圆角对 WS_POPUP/TOOLWINDOW 不一定生效，角落会露白；
         // 再用窗口区域硬裁一次，保证四个角一定是透明的（用户截图的白角）
         crate::win32::set_rounded_corners(hwnd, scale);
@@ -558,16 +595,17 @@ fn spawn(
         crate::win32::clip_round_region(hwnd, size * 0.18, scale);
         // Win11 另一圈外框：DWM 对顶层窗口画的 1px 可见边框
         let _ = crate::win32::set_window_border(hwnd, None, 0);
-        // 只挪位置，尺寸交给 gpui（它已按 bounds 建好）：
-        // 以前这里又 fit_client_size 又按 size 重设窗口，客户区和窗口矩形
-        // 差了一圈，卡片就被裁了个角、还会闪。
+        // 位置（物理像素）= 逻辑坐标 × 目标屏比例。尺寸用窗口当前实际
+        // （上面 fit_client_size_at 已按目标比例设好，客户区 = 窗口，无装饰）。
+        let phys = |value: f32| (value * scale).round() as i32;
         if let Some((_, _, w, h)) = crate::win32::window_rect(hwnd) {
-            crate::win32::move_window_to(hwnd, ((x * scale) as i32, (y * scale) as i32, w, h));
+            crate::win32::move_window_to(hwnd, (phys(x), phys(y), w, h));
         }
         let _ = crate::win32::set_topmost(hwnd, "on");
         handle
             .update(cx, |view, _window, cx| {
                 view.hwnd = hwnd;
+                view.scale = scale;
                 cx.notify();
             })
             .ok();
@@ -605,13 +643,13 @@ fn open_menu(item_id: &str, cx: &mut App) {
 /// 改尺寸：**重建**那扇窗（窗口尺寸是手工摆的，重建最省事）。
 pub fn resize(item_id: &str, delta: f32, cx: &mut App) {
     crate::runlog::note(&format!("[float] resize {item_id} {delta:+}"));
-    let (current, pos) = settings::read(|settings| {
+    let (current, pos, screen_scale) = settings::read(|settings| {
         settings
             .floating
             .iter()
             .find(|b| b.id == item_id)
-            .map(|b| (b.size, (b.x, b.y)))
-            .unwrap_or((DEFAULT_SIZE, (100.0, 100.0)))
+            .map(|b| (b.size, (b.x, b.y), b.screen_scale))
+            .unwrap_or((DEFAULT_SIZE, (100.0, 100.0), 0.0))
     });
     let next = (current + delta).clamp(MIN_SIZE, MAX_SIZE);
     settings::update(cx, |settings| {
@@ -635,7 +673,7 @@ pub fn resize(item_id: &str, delta: f32, cx: &mut App) {
             match lookup(&id) {
                 Some((label, badge)) => {
                     crate::runlog::note(&format!("[float] resize 重建 {id} 尺寸={next}"));
-                    spawn(id.clone(), label, badge, pos.0, pos.1, next, app);
+                    spawn(id.clone(), label, badge, pos.0, pos.1, next, screen_scale, app);
                 }
                 None => crate::runlog::note(&format!("[float] resize 重建失败：lookup({id}) 为空")),
             }
@@ -727,6 +765,9 @@ fn relocate_offscreen(cx: &mut App) {
     if work_rects.is_empty() {
         return;
     }
+    // 用整屏矩形（含任务栏）判「还在不在看得见的屏上」：按钮允许压到任务栏那一小条，
+    // 用工作区判会把那当成掉线、误搬回主屏。
+    let screens = crate::win32::monitor_rects();
     // 主屏工作区 = 枚举顺序的第一块（EnumDisplayMonitors 主屏在前）
     let primary = work_rects[0];
     let entries: Vec<(String, isize)> = OPEN.with(|slot| {
@@ -742,35 +783,40 @@ fn relocate_offscreen(cx: &mut App) {
         let Some((left, top, right, bottom)) = crate::win32::window_rect(hwnd) else {
             continue;
         };
-        // 按钮矩形和任意一块可见工作区有交集（哪怕只露出一个角）就算「还看得见」，
+        // 按钮矩形和任意一块可见屏有交集（哪怕只露出一个角）就算「还看得见」，
         // 不去动它 —— 用户至少还能拖得到。
-        let visible = work_rects.iter().any(|&(wx, wy, ww, wh)| {
-            let wr = wx + ww;
-            let wb = wy + wh;
-            !(right <= wx || left >= wr || bottom <= wy || top >= wb)
+        let visible = screens.iter().any(|&(sx, sy, sw, sh)| {
+            let sr = sx + sw;
+            let sb = sy + sh;
+            !(right <= sx || left >= sr || bottom <= sy || top >= sb)
         });
         if visible {
             continue;
         }
         // 完全飘在已关闭的屏上：搬回主屏工作区左上角，留一点边距。
-        let scale = crate::win32::scale_factor_of_hwnd(hwnd).unwrap_or(1.0);
+        // 目标屏真实 DPI 用 GetDpiForMonitor（主屏），不用窗口自己的旧比例。
+        let scale = crate::win32::scale_factor_at_point(primary.0 + 1, primary.1 + 1)
+            .or_else(|| crate::win32::scale_factor_of_hwnd(hwnd))
+            .unwrap_or(1.0)
+            .max(0.5);
         let margin = (16.0 * scale).round() as i32;
         let w = right - left;
         let h = bottom - top;
         let nx = primary.0 + margin;
         let ny = primary.1 + margin;
         crate::win32::move_window_to(hwnd, (nx, ny, w, h));
-        // 写回设置（逻辑坐标），重启后就在主屏原位，不会再飘回副屏。
+        // 写回设置（按主屏 DPI 的逻辑坐标 + 记住是哪块屏的比例），重启不飘回副屏。
         let lx = nx as f32 / scale;
         let ly = ny as f32 / scale;
         settings::update(cx, |settings| {
             if let Some(button) = settings.floating.iter_mut().find(|b| b.id == id) {
                 button.x = lx;
                 button.y = ly;
+                button.screen_scale = scale;
             }
         });
         crate::runlog::note(&format!(
-            "[float] {id} 落在已关闭的副屏，搬回主屏 ({lx:.0},{ly:.0})"
+            "[float] {id} 落在已关闭的副屏，搬回主屏 ({lx:.0},{ly:.0}) dpi={scale}"
         ));
     }
 }
@@ -849,6 +895,7 @@ pub fn restore_all(cx: &mut App) {
             button.x,
             button.y,
             button.size.max(MIN_SIZE),
+            button.screen_scale,
             cx,
         );
     }
