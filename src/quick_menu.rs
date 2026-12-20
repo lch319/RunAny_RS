@@ -131,7 +131,10 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
             // `CW_USEDEFAULT` 建出来的窗口默认在主屏 —— 右键菜单会跑到主屏上
             // （用户报的「右键菜单位置还是错的，显示在主屏」）。
             show: false,
-            window_background: gpui::WindowBackgroundAppearance::Opaque,
+            // **透明清屏**（不是 Opaque）：Opaque 时 GPUI 用白色清屏，窗口比内容
+            // 多出几个像素（高 DPI / 副屏下客户区略大）时会在右边 / 底下露出白条，
+            // 圆角抗锯齿也会混进白色。清成透明后多余处 / 圆角外都是真透明。
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
         |_window, cx| cx.new(QuickMenu::new),

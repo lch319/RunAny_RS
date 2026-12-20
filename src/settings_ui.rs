@@ -6601,6 +6601,17 @@ impl SettingsView {
                         |settings, value| settings.floating_size = value,
                         cx,
                     ),
+                    self.slider(
+                        "float-radius",
+                        "圆角",
+                        settings.floating_radius,
+                        0.0,
+                        48.0,
+                        1.0,
+                        "px",
+                        |settings, value| settings.floating_radius = value,
+                        cx,
+                    ),
                     toggle_row(
                         "跟随软件启动",
                         "关掉：软件重启后不摆出上次没关的悬浮按钮（记录还在，手动悬浮仍是原位）",

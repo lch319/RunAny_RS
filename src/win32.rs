@@ -570,6 +570,38 @@ mod imp {
         };
     }
 
+    /// 关掉 Win11 给窗口自动加的圆角（让窗口形状完全由自定义圆形区域决定）。
+    ///
+    /// 悬浮按钮的圆角半径是可在设置里调的（用 `SetWindowRgn` 区域实现）；不关掉
+    /// DWM 的话它会再叠一层固定半径的圆角，和自定义半径对不上反而把形状弄怪。
+    pub fn disable_dwm_round_corners(hwnd: isize) {
+        if !is_windows_11() || hwnd == 0 {
+            return;
+        }
+        /// DWMWCP_DONOTROUND
+        const DWMWCP_DONOTROUND: u32 = 1;
+        let value = DWMWCP_DONOTROUND;
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd as HWND,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &value as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+    }
+
+    /// 清掉窗口的区域裁剪（恢复整块矩形形状）。
+    pub fn clear_window_region(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        use windows_sys::Win32::Graphics::Gdi::SetWindowRgn;
+        unsafe {
+            SetWindowRgn(hwnd as HWND, std::ptr::null_mut(), 1);
+        }
+    }
+
     /// 圆角：Win11 交给 DWM（平滑抗锯齿）；Win10 没有这个能力，
     /// 退回「窗口区域裁剪」（边缘是硬裁剪，但确实是圆角，且不会露出直角像素）。
     /// `scale` 用于把逻辑半径换成物理像素。
@@ -6209,7 +6241,7 @@ pub use imp::{
     pick_image_file, pick_program_file, pick_ini_file, pick_script_file, decode_ansi, raise_above, raise_window, read_clipboard_files, read_clipboard_text,
     bring_to_front, restore_clipboard, client_size,
     restore_window, screen_color_at_cursor, send_keys, send_text, set_foreground,
-    set_rounded_corners, set_window_opacity, show_window, snapshot_clipboard, start_system_drag,
+    set_rounded_corners, disable_dwm_round_corners, clear_window_region, set_window_opacity, show_window, snapshot_clipboard, start_system_drag,
     wait_foreground, wait_modifiers_released, release_modifiers, win_key_down,
     watch_foreground, window_process_id,
     process_name_of_window, input_context, preview_context, context_of_window,

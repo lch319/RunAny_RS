@@ -107,13 +107,33 @@ struct FloatingView {
     pressed_mods: Option<gpui::Modifiers>,
     /// 已交给系统拖动（这时候松手不再算点击）
     dragging_window: bool,
-    /// 上一次按哪个尺寸设的圆角裁剪区（尺寸一变就得重设，否则只露出一个角）
+    /// 上一次按哪个尺寸设的区域裁剪（尺寸一变就得重设，否则只露出一个角）
     applied: Option<(u32, u32)>,
+    /// 上一次设区域裁剪时用的圆角（圆角设置一改也要重设）
+    applied_radius: f32,
+}
+
+/// 悬浮按钮圆角（逻辑像素）：取设置里的值，夹到 0 ~ 边长的一半。
+fn button_radius(size: f32) -> f32 {
+    settings::read(|settings| settings.floating_radius)
+        .clamp(0.0, (size.max(MIN_SIZE) * 0.5).max(0.0))
+}
+
+/// 按圆角裁窗口区域：半径 > 0 用圆角矩形区域；0 = 直角（把区域清掉恢复矩形）。
+fn apply_radius(hwnd: isize, radius: f32, scale: f32) {
+    if radius > 0.01 {
+        crate::win32::clip_round_region(hwnd, radius, scale);
+    } else {
+        crate::win32::clear_window_region(hwnd);
+    }
 }
 
 impl Render for FloatingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 窗口尺寸变了就重设圆形裁剪区：OS 的区域裁剪是按**当时的客户区**算的，
+        let size = self.size.max(MIN_SIZE);
+        // 圆角可自定义（设置 → 行为 → 悬浮按钮「圆角」）
+        let radius = button_radius(size);
+        // 窗口尺寸 / 圆角变了就重设区域裁剪：OS 的区域裁剪是按**当时的客户区**算的，
         // 尺寸一变（拖动 / 改大小 / gpui 重排）不重设，整个窗口就只剩一个角能看见。
         if self.hwnd != 0 {
             let viewport = window.viewport_size();
@@ -121,23 +141,26 @@ impl Render for FloatingView {
                 f32::from(viewport.width).round() as u32,
                 f32::from(viewport.height).round() as u32,
             );
-            if self.applied != Some(key) && key.0 > 0 && key.1 > 0 {
+            let radius_changed = (self.applied_radius - radius).abs() > 0.01;
+            if (self.applied != Some(key) || radius_changed) && key.0 > 0 && key.1 > 0 {
                 let scale = if self.scale > 0.0 {
                     self.scale
                 } else {
                     crate::win32::scale_factor_of_hwnd(self.hwnd).unwrap_or(1.0)
                 };
-                crate::win32::set_rounded_corners(self.hwnd, scale);
+                // 关掉 Win11 DWM 的固定圆角：按钮的自定义圆角全靠窗口区域裁剪 +
+                // GPUI 画的圆角，DWM 的固定半径只会把形状搅乱（还会清掉区域）。
+                crate::win32::disable_dwm_round_corners(self.hwnd);
                 // 尺寸一变，之前的区域裁剪就失效了（区域不跟着缩放）——
                 // 不重设的话四个角又会露白（用户截图里那个白角）
-                crate::win32::clip_round_region(self.hwnd, self.size.max(MIN_SIZE) * 0.18, scale);
+                apply_radius(self.hwnd, radius, scale);
                 // Win11 的 DWM 会在顶层窗口周围描一圈可见边框（暗色模式下像套了个灰框），
                 // 颜色设 NONE + 粗细 0 关掉它（Win10 上无效，无害）
                 let _ = crate::win32::set_window_border(self.hwnd, None, 0);
                 self.applied = Some(key);
+                self.applied_radius = radius;
             }
         }
-        let size = self.size.max(MIN_SIZE);
         let label_size = (size * 0.17).clamp(9.0, 15.0);
         let icon_size = (size * 0.32).clamp(14.0, 44.0);
         let label = self.label.clone();
@@ -160,7 +183,7 @@ impl Render for FloatingView {
             .id(SharedString::from(format!("float-{}", self.item_id)))
             .relative()
             .size_full()
-            .rounded(px(size * 0.18))
+            .rounded(px(radius))
             .bg(crate::theme::surface_elevated())
             .border_1()
             // 边框用最**弱**的那一档：以前用 border_strong，暗色模式下就是一圈
@@ -531,7 +554,10 @@ fn spawn(
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Opaque,
+            // **透明清屏**：Opaque 的时候 GPUI 用白色清屏（clear color = [1;4]），
+            // 圆角的抗锯齿边缘会混进白色 → 4K / 高缩放下四角一圈白边，多余的
+            // 客户区也会露白条。改成 Transparent，角落/未画到的地方是真透明。
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
         move |_window, cx| {
@@ -542,6 +568,7 @@ fn spawn(
                 hwnd: 0,
                 size,
                 scale: 0.0,
+                applied_radius: -1.0,
                 pressed_at: None,
                 pressed_mods: None,
                 dragging_window: false,
@@ -587,12 +614,12 @@ fn spawn(
         // 同步把客户区定成「size × 目标屏比例」：`fit_client_size` 会优先读窗口
         // 自己的 GetDpiForWindow（还是旧屏的），这里改用传入的比例。
         crate::win32::fit_client_size_at(hwnd, size, size, scale);
-        // DWM 圆角对 WS_POPUP/TOOLWINDOW 不一定生效，角落会露白；
-        // 再用窗口区域硬裁一次，保证四个角一定是透明的（用户截图的白角）
-        crate::win32::set_rounded_corners(hwnd, scale);
+        // 圆角：可自定义半径靠**窗口区域裁剪**（`apply_radius`）+ GPUI 画的 rounded；
+        // 先把 Win11 DWM 的固定圆角关掉（它不认自定义半径，还会清掉区域裁剪）。
+        crate::win32::disable_dwm_round_corners(hwnd);
         // 去掉 DWM 给这扇窗画的那圈系统阴影：用户要的是「可见部分 = 窗口大小」
         crate::win32::disable_window_shadow(hwnd);
-        crate::win32::clip_round_region(hwnd, size * 0.18, scale);
+        apply_radius(hwnd, button_radius(size), scale);
         // Win11 另一圈外框：DWM 对顶层窗口画的 1px 可见边框
         let _ = crate::win32::set_window_border(hwnd, None, 0);
         // 位置（物理像素）= 逻辑坐标 × 目标屏比例。尺寸用窗口当前实际

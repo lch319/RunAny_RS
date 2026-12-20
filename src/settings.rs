@@ -1724,6 +1724,9 @@ pub struct MenuSettings {
     /// 退出本程序时是否把桌面上的悬浮按钮一起收掉（默认不收，按钮留在桌面）
     #[serde(default)]
     pub floating_close_on_quit: bool,
+    /// 悬浮桌面按钮的圆角（逻辑像素，0 = 直角，最大按边长一半夹）
+    #[serde(default = "default_floating_radius")]
+    pub floating_radius: f32,
     /// 悬浮按钮「算点击」的最大位移（像素）：不超过它 = 执行，超过 = 只拖动
     #[serde(default = "default_floating_slop")]
     pub floating_click_slop: f32,
@@ -2737,6 +2740,11 @@ fn default_floating_size() -> f32 {
     64.0
 }
 
+/// 悬浮按钮圆角默认值（逻辑像素）：约等于老版本 64px 边长时的 18%（11.5）
+fn default_floating_radius() -> f32 {
+    12.0
+}
+
 fn default_floating_slop() -> f32 {
     2.0
 }
@@ -3011,6 +3019,7 @@ impl MenuSettings {
             floating_topmost_ms: default_floating_topmost_ms(),
             floating_restore: true,
             floating_close_on_quit: false,
+            floating_radius: default_floating_radius(),
             floating_click_slop: default_floating_slop(),
             ctx_shortcuts: CtxShortcuts::default(),
             floating_ctx: CtxShortcuts::default(),
