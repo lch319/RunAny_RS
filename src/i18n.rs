@@ -1015,6 +1015,10 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("屏幕居中", "Center");
         m.insert("左下角", "Bottom left");
         m.insert("右下角", "Bottom right");
+        m.insert("快捷键 / 热字符串总览", "Hotkeys & hotstrings overview");
+        m.insert("总览全部配置", "Overview (all profiles)");
+        m.insert("来源配置", "Profile");
+        m.insert("没有配过触发快捷键 / 局部快捷键 / 热字符串的菜单项", "No items have a trigger hotkey, local hotkey, or hotstring");
         m
     })
 }

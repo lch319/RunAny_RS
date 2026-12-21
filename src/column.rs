@@ -194,8 +194,10 @@ impl ColumnView {
     /// 慢得像是程序卡了（用户报的「子菜单展开速度慢了非常多」）。真正防误触的是
     /// 「指针离开这一行就作废」那一条 —— 快速划过去时每行都撑不满 25ms，
     /// 一个都不会被打开，所以不需要用长延迟去堵。
-    const HOVER_REST_NEAR: Duration = Duration::from_millis(25);
-    const HOVER_REST_FAR: Duration = Duration::from_millis(70);
+    // 原本 25 / 70ms，快速移动鼠标时高亮明显慢半拍（用户反馈「跟不上」）：
+    // 防误触主要靠「离开这一行就作废」，延时只留一点点即可。
+    const HOVER_REST_NEAR: Duration = Duration::from_millis(12);
+    const HOVER_REST_FAR: Duration = Duration::from_millis(40);
 
     fn hover(&mut self, idx: usize, cx: &mut Context<Self>) {
         // 指针**真的没动**就别处理：只是重绘带来的重发事件
@@ -347,6 +349,7 @@ impl ColumnView {
             eprintln!("[hover] level={} apply idx={}", self.level, idx);
         }
         let state = self.state.clone();
+        let before_len = state.read(cx).path.len();
         let changed = state.update(cx, |state, cx| {
             let changed = state.hover(level, idx);
             if changed {
@@ -355,7 +358,13 @@ impl ColumnView {
             changed
         });
         if changed {
-            popup::sync(cx);
+            // **只是同一列里换高亮**（没有展开 / 收起子菜单，列数没变）：几何完全
+            // 一样，不必走整轮 `popup::sync`（重新算列宽 / 摆放 / 抬窗 / 区域裁剪，
+            // 一轮几十毫秒）—— 快速划鼠标时高亮就「跟不上、卡卡的」。
+            let after_len = state.read(cx).path.len();
+            if after_len != before_len || after_len > level + 1 {
+                popup::sync(cx);
+            }
         }
     }
 

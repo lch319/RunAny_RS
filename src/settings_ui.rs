@@ -7228,13 +7228,10 @@ impl SettingsView {
                             }),
                     )
                     .child(ghost_button_if(
-                        "筛选出有快捷键的项",
+                        "总览全部配置",
                         true,
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.page = Page::Items;
-                            this.items_tree.update(cx, |tree, cx| {
-                                tree.filter_hotkeys(cx);
-                            });
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            crate::hotkey_overview::open(cx);
                             window.refresh();
                             cx.notify();
                         }),
@@ -7291,13 +7288,10 @@ impl SettingsView {
                         }),
                 )
                 .child(ghost_button_if(
-                    "筛选出局部快捷键的项",
+                    "总览全部配置",
                     true,
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.page = Page::Items;
-                        this.items_tree.update(cx, |tree, cx| {
-                            tree.filter_local_hotkeys(cx);
-                        });
+                    cx.listener(|_this, _: &ClickEvent, window, cx| {
+                        crate::hotkey_overview::open(cx);
                         window.refresh();
                         cx.notify();
                     }),
@@ -10899,13 +10893,10 @@ impl SettingsView {
                                     }),
                             )
                             .child(ghost_button_if(
-                                "筛出有热字符串的项",
+                                "总览全部配置",
                                 true,
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.page = Page::Items;
-                                    this.items_tree.update(cx, |tree, cx| {
-                                        tree.filter_hotstrings(cx);
-                                    });
+                                cx.listener(|_this, _: &ClickEvent, window, cx| {
+                                    crate::hotkey_overview::open(cx);
                                     window.refresh();
                                     cx.notify();
                                 }),

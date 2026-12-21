@@ -3920,8 +3920,14 @@ fn place(
     // 圆角裁剪区域是按**当时的客户区大小**算的：这里刚 resize 过，
     // 不补一次就会用上一轮的小区域去裁 —— 右侧/底部被切掉一块，或者
     // 圆角只剩两个（用户报的「偶尔右侧没显示完整 / 没有圆角」）。
+    //
+    // **只在刚改过尺寸 / 刚从隐藏出来时补**：悬停换行这种每轮都来的 sync 里
+    // 几何没变，还每轮 SetWindowRgn(NULL)+DwmSetWindowAttribute 会把高亮刷新拖慢
+    // （快速移动鼠标时高亮「跟不上、卡卡的」）。
     if let Some(hwnd) = slot.hwnd {
-        win32::set_rounded_corners(hwnd, geom_scale);
+        if resized || was_hidden {
+            win32::set_rounded_corners(hwnd, geom_scale);
+        }
     }
     // 子菜单刚露脸会顶到最前，把右键小窗盖住（它俩都是 TOPMOST，谁后抬谁在上）。
     // 这里把右键小窗重新抬一次，保持「右键菜单永远在最上层」。

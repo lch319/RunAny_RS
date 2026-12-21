@@ -1297,25 +1297,44 @@ impl Render for KeyPadView {
                             .child("+"),
                     );
                 }
+                // 点预览里选中的键帽 = 把这颗从已选里去掉（不用回键盘上再找一遍）
+                let token_owned = token.clone();
+                let is_mod = *is_mod;
                 preview = preview.child(
                     div()
+                        .id(SharedString::from(format!("kp-unpick-{index}-{token}")))
                         .flex_none()
                         .h(px(22.))
                         .px(px(7.))
                         .flex()
                         .items_center()
                         .rounded(px(5.))
-                        .bg(if *is_mod {
+                        .bg(if is_mod {
                             theme::accent_soft()
                         } else {
                             theme::accent()
                         })
-                        .text_color(if *is_mod {
+                        .text_color(if is_mod {
                             theme::accent()
                         } else {
                             theme::surface_elevated()
                         })
                         .text_size(px(11.5))
+                        .cursor_pointer()
+                        .hover(|style| style.opacity(0.8))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if is_mod {
+                                if let Some(at) = this.mods.iter().position(|seen| seen == &token_owned) {
+                                    this.mods.remove(at);
+                                }
+                            } else if let Some(at) =
+                                this.mains.iter().position(|seen| seen == &token_owned)
+                            {
+                                this.mains.remove(at);
+                            }
+                            window.refresh();
+                            cx.notify();
+                        }))
                         .child(label_of(token)),
                 );
             }

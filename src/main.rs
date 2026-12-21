@@ -26,6 +26,7 @@ mod floating;
 mod hint;
 mod host;
 mod hotkey;
+mod hotkey_overview;
 mod hotstring;
 mod i18n;
 mod actions;
@@ -890,6 +891,8 @@ fn main() {
         // 「键盘」面板：点着键往快捷键 / 发送按键里填，Win 键和左右修饰键都认
         keypad::install(cx);
         boot_mark("install: keypad");
+        hotkey_overview::install(cx);
+        boot_mark("install: hotkey_overview");
         // 「生效条件」窗口（AHK 的 #If）：这条快捷键只在哪些窗口里生效
         when_ui::install(cx);
         boot_mark("install: when_ui");

@@ -14,8 +14,8 @@ use std::cell::RefCell;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, size, App, Bounds, Context, IntoElement, MouseButton, Render, SharedString,
-    Styled, Window, WindowBounds, WindowOptions,
+    div, px, size, AnyWindowHandle, App, Bounds, Context, IntoElement, MouseButton, Render,
+    SharedString, Styled, Window, WindowBounds, WindowOptions,
 };
 
 use crate::menu::{MenuEntry, MenuItem};
@@ -196,11 +196,34 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
         });
         crate::win32::set_rounded_corners(hwnd, scale);
         let _ = crate::win32::set_window_border(hwnd, None, 0);
+        // **先在 alpha=0 下显示、刷出一帧再恢复不透明度**：GPUI 的 DirectComposition
+        // 交换链在第一次合成前还没有画面，直接显示会在副屏上闪一下黑框
+        // （用户反馈）。和主菜单 place/settle_frame 的「先透明 → 画好 → 再显示」
+        // 同一套做法。
+        crate::win32::set_window_opacity(hwnd, 0.0);
         crate::win32::show_window(hwnd);
         // 主菜单本身是 TOPMOST，右键菜单不跟着置顶就会被它盖住（用户报的
         // 「右键菜单被置顶菜单挡住」）。这里也设 TOPMOST —— 但**不**代表「钉住」，
         // 它照样点外面就关。
         let _ = crate::win32::set_topmost(hwnd, "on");
+        // 刷第一帧（16ms）→ 恢复不透明度 → 再刷一帧（等异步 resize 落地）
+        let any: AnyWindowHandle = handle.into();
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+            let _ = cx.update(|app| {
+                let _ = any.update(app, |_, window, _| window.refresh());
+                crate::win32::set_window_opacity(hwnd, crate::layout::menu_opacity());
+            });
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(32))
+                .await;
+            let _ = cx.update(|app| {
+                let _ = any.update(app, |_, window, _| window.refresh());
+            });
+        })
+        .detach();
     }
 
     // 点自己外面就关：用**独立线程**轮询，全程不碰 App。
