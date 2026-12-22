@@ -53,6 +53,8 @@ const SCROLLBAR_GUTTER: f32 = 10.0;
 /// 滚动条看着多粗 / 鼠标热区多宽
 const BAR_W: f32 = 4.0;
 const BAR_HIT_W: f32 = 10.0;
+/// 备份列表滚动框的最大高度（约 8 条，超出就框内滚）
+const BACKUP_LIST_MAX_H: f32 = 224.0;
 /// 滑块最短长度
 const MIN_BAR_THUMB: f32 = 28.0;
 const NAV_H: f32 = 32.0;
@@ -829,6 +831,9 @@ pub struct SettingsView {
     backup_note: String,
     /// 「恢复这一份」第一次点击的时间（3 秒内再点同一份才真恢复）
     confirm_restore: Option<(String, std::time::Instant)>,
+    /// 备份列表自己的滚动位置 / 滑块拖动（条目多时列表里滚，不动整页）
+    backup_scroll: ScrollHandle,
+    backup_bar_drag: Option<(f32, f32)>,
     /// 打开窗口 / 上次「应用」时的配置，取消就回滚到它
     committed: MenuSettings,
     /// 调试用：还没自动弹过调色板（`GPUI_MENU_DEBUG_PICKER=1`）
@@ -1425,6 +1430,8 @@ impl SettingsView {
             backups_loaded: false,
             backup_note: String::new(),
             confirm_restore: None,
+            backup_scroll: ScrollHandle::new(),
+            backup_bar_drag: None,
             committed,
             debug_picker_pending: std::env::var_os("GPUI_MENU_DEBUG_PICKER").is_some(),
             chrome: Chrome::new(hwnd),
@@ -11443,20 +11450,30 @@ impl SettingsView {
                     .into_any_element(),
             );
         } else {
-            for entry in self.backups.iter().take(6).cloned() {
+            // 显示**全部**备份；条目多时在这个框里自己滚（最多约 8 行高），
+            // 右边带细滚动条，不去把整页拉长。
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .py(px(2.))
+                .pr(px(10.))
+                .pl(px(4.));
+            for entry in self.backups.iter().cloned() {
                 let armed = self
                     .confirm_restore
                     .as_ref()
                     .is_some_and(|(name, at)| name == &entry.name && at.elapsed() < CONFIRM_WINDOW);
                 let name = entry.name.clone();
-                rows.push(
+                list = list.child(
                     div()
                         .id(SharedString::from(format!("backup-row-{name}")))
-                        .px(px(9.))
+                        .px(px(5.))
                         .py(px(3.))
                         .flex()
                         .items_center()
                         .gap(px(8.))
+                        .rounded(px(4.))
+                        .hover(|style| style.bg(theme::surface_hover()))
                         .child(
                             div()
                                 .flex_1()
@@ -11511,10 +11528,24 @@ impl SettingsView {
                                 this.backups_loaded = false;
                                 cx.notify();
                             }),
-                        ))
-                        .into_any_element(),
+                        )),
                 );
             }
+            rows.push(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("backup-list-scroll")
+                            .max_h(px(BACKUP_LIST_MAX_H))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.backup_scroll)
+                            .child(list),
+                    )
+                    .child(self.backup_scrollbar(cx))
+                    .into_any_element(),
+            );
         }
 
         section(
@@ -11522,6 +11553,89 @@ impl SettingsView {
             "换电脑 / 手滑删了菜单",
             rows,
         )
+    }
+
+    /// 备份列表那条细滚动条（和整页那条同一套手感：点轨道跳、拖滑块走）。
+    fn backup_scrollbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let viewport = f32::from(self.backup_scroll.bounds().size.height);
+        let max = f32::from(self.backup_scroll.max_offset().y);
+        if max <= 1.0 || viewport <= 1.0 {
+            return div().into_any_element();
+        }
+        const PAD: f32 = 4.0;
+        let track_h = (viewport - PAD * 2.0).max(1.0);
+        let offset = (-f32::from(self.backup_scroll.offset().y)).clamp(0.0, max);
+        let thumb_h =
+            (viewport * viewport / (viewport + max)).clamp(MIN_BAR_THUMB.min(track_h), track_h);
+        let top = offset / max * (track_h - thumb_h);
+        let dragging = self.backup_bar_drag.is_some();
+        div()
+            .id("backup-scrollbar")
+            .occlude()
+            .absolute()
+            .right(px(PAD))
+            .top(px(PAD))
+            .w(px(BAR_HIT_W))
+            .h(px(track_h))
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .right(px(0.))
+                    .top(px(top))
+                    .w(px(BAR_W))
+                    .h(px(thumb_h))
+                    .rounded(px(BAR_W / 2.0))
+                    .bg(if dragging {
+                        theme::accent()
+                    } else {
+                        theme::scrollbar()
+                    }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    let base = f32::from(this.backup_scroll.bounds().origin.y) + PAD;
+                    let y = f32::from(event.position.y) - base;
+                    let offset_now = -f32::from(this.backup_scroll.offset().y);
+                    let thumb_top = offset_now / max * (track_h - thumb_h);
+                    if y >= thumb_top && y <= thumb_top + thumb_h {
+                        this.backup_bar_drag = Some((y, offset_now));
+                    } else {
+                        let ratio = ((y - thumb_h / 2.0) / (track_h - thumb_h)).clamp(0.0, 1.0);
+                        this.backup_scroll
+                            .set_offset(gpui::point(px(0.), px(-ratio * max)));
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                if let Some((grab_y, start)) = this.backup_bar_drag {
+                    let y = f32::from(event.position.y)
+                        - (f32::from(this.backup_scroll.bounds().origin.y) + PAD);
+                    let span = (track_h - thumb_h).max(1.0);
+                    let target = (start + (y - grab_y) / span * max).clamp(0.0, max);
+                    this.backup_scroll.set_offset(gpui::point(px(0.), px(-target)));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if this.backup_bar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if this.backup_bar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .into_any_element()
     }
 
     /// 悬停提示的模板编辑器：一行一条 → 占位符胶囊 → 实时预览。

@@ -710,7 +710,18 @@ mod imp {
     ///
     /// 用 `SHBrowseForFolderW`：不需要 COM 初始化，也不像 `IFileOpenDialog`
     /// 那样在托盘程序里偶发卡住。
+    ///
+    /// **必须放到独立线程里开**（和 `pick_ini_file` 它们同一条路）：它自己开
+    /// 模态消息循环，直接在主线程点回调里调会把 GPUI 的事件循环卡在模态里、
+    /// 重入渲染直接闪退（用户报「点备份目录的选择… 闪退」）。
     pub fn pick_folder_for(title: &str, initial: &str) -> Option<String> {
+        let title = title.to_string();
+        let initial = initial.to_string();
+        in_dialog_thread(move || pick_folder_for_dialog(&title, &initial))
+    }
+
+    /// 真正开对话框的那一半（只在独立线程里跑）。
+    fn pick_folder_for_dialog(title: &str, initial: &str) -> Option<String> {
         use windows_sys::Win32::System::Com::CoTaskMemFree;
         use windows_sys::Win32::UI::Shell::{
             SHBrowseForFolderW, SHGetPathFromIDListW, BROWSEINFOW,
