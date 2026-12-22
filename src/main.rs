@@ -917,6 +917,18 @@ fn main() {
         crate::floating::restore_all(cx);
         // 常驻巡检：副屏掉线后把悬浮按钮自动搬回主屏（否则看不见也拖不动）
         crate::floating::start_monitor(cx);
+        // 调试：`GPUI_MENU_TEST_OVERVIEW=1` —— 3 秒后直接打开「快捷键总览」窗口
+        if std::env::var_os("GPUI_MENU_TEST_OVERVIEW").is_some() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = cx.update(|cx| {
+                    crate::hotkey_overview::open(cx);
+                });
+            })
+            .detach();
+        }
 
         let sub = cx.on_window_closed(|cx, _id| {
             if !settings_ui::window_alive(cx) {

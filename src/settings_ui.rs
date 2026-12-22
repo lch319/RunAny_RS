@@ -7209,10 +7209,28 @@ impl SettingsView {
             (real, hint)
         });
 
-        let item_rows: Vec<AnyElement> = vec![
+        let local = settings::read(|settings| {
+            let mut count = 0usize;
+            fn walk(items: &[ItemSetting], count: &mut usize) {
+                for item in items {
+                    if !item.hotkey_local.trim().is_empty()
+                        || !item.hotkey_local_when.trim().is_empty()
+                    {
+                        *count += 1;
+                    }
+                    walk(&item.children, count);
+                }
+            }
+            walk(&settings.items, &mut count);
+            count
+        });
+        // 触发快捷键 + 局部快捷键合并成同一张卡片：两者都是「菜单项自己的键」，
+        // 以前拆成两张各带一个「总览全部配置」按钮，看着像两个入口，按钮打开的还是
+        // 同一扇总览窗口。
+        let key_rows: Vec<AnyElement> = vec![
             row_with_control(
-                "有触发快捷键的菜单项",
-                "普通项按下就直接执行；子菜单按下只弹这一支。配置入口在「菜单项」页的 ✎ 里",
+                "触发快捷键 / 局部快捷键",
+                "普通项按下就直接执行；子菜单按下只弹这一支。局部快捷键只在特定窗口里才生效：每条都写着生效条件（exe: / title: / mouse.exe: …），条件不满足时不吞键，那个组合在别的程序里还是它本来的意思。配置入口在「菜单项」页的 ✎ 里",
                 div()
                     .flex()
                     .items_center()
@@ -7222,9 +7240,9 @@ impl SettingsView {
                             .text_size(px(10.5))
                             .text_color(theme::ui_text_tertiary())
                             .child(if crate::i18n::is_english() {
-                                format!("{with_hotkey} items")
+                                format!("trigger {with_hotkey} · local {local}")
                             } else {
-                                format!("现在 {with_hotkey} 条")
+                                format!("触发 {with_hotkey} 条 · 局部 {local} 条")
                             }),
                     )
                     .child(ghost_button_if(
@@ -7247,57 +7265,6 @@ impl SettingsView {
                 },
             ),
         ];
-
-        // ---- 局部快捷键 ----
-        // 原来这里有一块「匹配规则 / 区分左右 / 鼠标键」的说明，已经删掉：
-        // 「区分左右修饰键」是每条快捷键自己的开关（在键盘面板里拨），写法说明
-        // 也在面板底下，这一页再列一遍只是噪音。
-        //
-        // 换成汇总：有几条局部快捷键（带生效条件的），点一下跳去「菜单项」页
-        // 并按「局部快捷键」筛出来 —— 以前这一页压根找不到这些项。
-        let local = settings::read(|settings| {
-            let mut count = 0usize;
-            fn walk(items: &[ItemSetting], count: &mut usize) {
-                for item in items {
-                    if !item.hotkey_local.trim().is_empty()
-                        || !item.hotkey_local_when.trim().is_empty()
-                    {
-                        *count += 1;
-                    }
-                    walk(&item.children, count);
-                }
-            }
-            walk(&settings.items, &mut count);
-            count
-        });
-        let local_rows: Vec<AnyElement> = vec![row_with_control(
-            "局部快捷键",
-            "只在特定窗口里才生效的触发键：每一条都写着生效条件（exe: / title: / mouse.exe: …），条件不满足时不吞键，那个组合在别的程序里还是它本来的意思",
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(theme::ui_text_tertiary())
-                        .child(if crate::i18n::is_english() {
-                            format!("{local} items")
-                        } else {
-                            format!("现在 {local} 条")
-                        }),
-                )
-                .child(ghost_button_if(
-                    "总览全部配置",
-                    true,
-                    cx.listener(|_this, _: &ClickEvent, window, cx| {
-                        crate::hotkey_overview::open(cx);
-                        window.refresh();
-                        cx.notify();
-                    }),
-                ))
-                .into_any_element(),
-        )];
 
         // ---- 冲突：同一个键被两处用 ----
         let clashes = crate::hotkey::conflicts();
@@ -7557,12 +7524,7 @@ impl SettingsView {
                 "每套菜单配置各挂一颗键（原版「菜单1 / 菜单2」同时可用的那种）：按下就切到这套配置并弹菜单，输入框留空 = 不单独设键；左边那个勾 = 这套菜单不是当前配置时，它的快捷键还要不要生效（默认不生效）",
                 profile_rows,
             ),
-            section("菜单项自己的键", "点进去就能改，改完立刻生效", item_rows),
-            section(
-                "局部快捷键",
-                "带生效条件的触发键，这一页看汇总",
-                local_rows,
-            ),
+            section("菜单项自己的键", "点进去就能改，改完立刻生效", key_rows),
             section(
                 "重复的快捷键",
                 "同一个组合键只能有一处生效，先设置的赢",

@@ -1873,6 +1873,17 @@ fn foreign_context_action(profile: &str, command: &str, id: &str, cx: &mut App) 
             .and_then(|item| crate::settings::clipboard_payload(std::slice::from_ref(item)))
             .map(|text| win32::write_clipboard_text(&text))
             .is_some(),
+        "duplicate" => match detached.find_path(id) {
+            Some(path) => {
+                let Some(item) = detached.node(&path).cloned() else {
+                    return false;
+                };
+                let container = path[..path.len().saturating_sub(1)].to_vec();
+                detached.paste_items(&container, Some(&path), vec![item]);
+                true
+            }
+            None => false,
+        },
         "delete" => match detached.find_path(id) {
             Some(path) => {
                 detached.remove_at(&path);
@@ -1968,6 +1979,9 @@ fn run_context_action(rest: &str, cx: &mut App) {
             return;
         } else {
             foreign_context_action(&profile, command, id, cx);
+            // 跨配置写的是另一份 `.runa`，`settings::update` 不会跑；手动让开着的窗口
+            // （快捷键总览表格等）刷一帧，按新文件重新收表
+            cx.refresh_windows();
             return;
         }
     }
