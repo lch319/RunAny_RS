@@ -1020,6 +1020,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("来源配置", "Profile");
         m.insert("没有配过触发快捷键 / 局部快捷键 / 热字符串的菜单项", "No items have a trigger hotkey, local hotkey, or hotstring");
         m.insert("双击编辑 · 右键更多", "Double-click to edit · Right-click for more");
+        m.insert("仅生效", "Active only");
         m.insert("原地复制一份", "Duplicate below");
         m.insert("触发快捷键 / 局部快捷键", "Trigger hotkeys / local hotkeys");
         m

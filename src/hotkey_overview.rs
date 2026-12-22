@@ -10,8 +10,9 @@ use std::cell::Cell;
 use gpui::prelude::*;
 use gpui::{
     div, px, size, AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context,
-    FontWeight, Global, IntoElement, MouseButton, MouseUpEvent, Render, SharedString, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    FontWeight, Global, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Render, ScrollHandle, SharedString, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions,
 };
 
 use crate::settings::{ItemKind, ItemSetting};
@@ -22,6 +23,11 @@ const HEIGHT: f32 = 580.0;
 const MIN_WIDTH: f32 = 640.0;
 const MIN_HEIGHT: f32 = 340.0;
 const ROW_H: f32 = 28.0;
+/// 自定义滚动条（和设置页同一套尺寸）
+const BAR_W: f32 = 4.0;
+const BAR_HIT_W: f32 = 10.0;
+const MIN_BAR_THUMB: f32 = 28.0;
+const BAR_PAD: f32 = 4.0;
 
 /// 当前总览窗口的句柄（同一时间只开一扇）。
 pub struct Handle(Cell<Option<AnyWindowHandle>>);
@@ -77,9 +83,21 @@ struct OverviewView {
     stamp: u64,
     /// 选中的那一行（`(配置名, 项id)`），右键菜单弹出来前也先选上
     selected: Option<(String, String)>,
+    /// 只显示「快捷键生效」的项（当前配置 + 勾了「非当前配置也生效」的配置里的启用项）；
+    /// 默认是。点顶部「全部」切到看所有配置。
+    only_active: bool,
+    scroll: ScrollHandle,
+    /// 滚动条滑块拖动：按下时的 (鼠标 y, 当时的滚动偏移)
+    bar_drag: Option<(f32, f32)>,
 }
 
 impl OverviewView {
+    fn reload(&mut self) {
+        self.stamp = menus_stamp();
+        self.rows = collect_rows(self.only_active);
+        self.apply_sort();
+    }
+
     fn apply_sort(&mut self) {
         let sort = self.sort;
         let ascending = self.ascending;
@@ -100,13 +118,22 @@ impl OverviewView {
 }
 
 /// 收所有配置（`menus/*.runa`）里配了触发键 / 局部快捷键 / 热字符串的菜单项。
-fn collect_rows() -> Vec<Row> {
+///
+/// `only_active` = 只收「快捷键真的生效」的：当前配置里的启用项，加上
+/// 勾了「非当前配置也生效」(`hotkeys_when_inactive`) 的那几套里的启用项 ——
+/// 和 `hotkey::sync` 真正去注册键盘钩子的口径一致。没勾的配置收进来也是
+/// 不会触发的，混在表里只会看花眼。
+fn collect_rows(only_active: bool) -> Vec<Row> {
+    let current = crate::settings::read(|settings| settings.effective_profile());
     let mut rows = Vec::new();
     for name in crate::menu_files::list() {
         let Some(file) = crate::menu_files::load(&name) else {
             continue;
         };
-        walk(&file.items, &name, &mut rows);
+        if only_active && name != current && !file.hotkeys_when_inactive {
+            continue;
+        }
+        walk(&file.items, &name, &mut rows, only_active);
     }
     rows
 }
@@ -157,7 +184,7 @@ fn menus_stamp() -> u64 {
 /// 一行的右键菜单条目。走主菜单那套 `__ctx:` 命令分发，跨配置也能用：
 /// - 当前配置的项用裸 id；
 /// - 别的配置写成 `配置名::项id`，命令处理器会拆开前缀，在它自己那份 `.runa` 上做。
-fn overview_ctx_entries(profile: &str, id: &str, enabled: bool) -> Vec<crate::menu::MenuEntry> {
+fn overview_ctx_entries(profile: &str, id: &str) -> Vec<crate::menu::MenuEntry> {
     use crate::settings::ctx_entry;
     let current = crate::settings::read(|settings| settings.effective_profile());
     let qid = if profile == current {
@@ -165,7 +192,6 @@ fn overview_ctx_entries(profile: &str, id: &str, enabled: bool) -> Vec<crate::me
     } else {
         format!("{profile}::{id}")
     };
-    let dir_arrow = crate::i18n::t("粘贴到这一项下面").to_string();
     vec![
         ctx_entry(
             format!("__ctx:edit:{qid}"),
@@ -183,22 +209,6 @@ fn overview_ctx_entries(profile: &str, id: &str, enabled: bool) -> Vec<crate::me
             "▣",
         ),
         ctx_entry(
-            format!("__ctx:duplicate:{qid}"),
-            crate::i18n::t("原地复制一份").to_string(),
-            "⎘",
-        ),
-        ctx_entry(format!("__ctx:paste:{qid}"), dir_arrow, "↓"),
-        ctx_entry(
-            format!("__ctx:toggle:{qid}"),
-            crate::i18n::t(if enabled {
-                "在菜单里隐藏"
-            } else {
-                "重新显示"
-            })
-            .to_string(),
-            if enabled { "◌" } else { "◉" },
-        ),
-        ctx_entry(
             format!("__ctx:delete:{qid}"),
             crate::i18n::t("删除这一项").to_string(),
             "✕",
@@ -206,9 +216,9 @@ fn overview_ctx_entries(profile: &str, id: &str, enabled: bool) -> Vec<crate::me
     ]
 }
 
-fn walk(items: &[ItemSetting], profile: &str, rows: &mut Vec<Row>) {
+fn walk(items: &[ItemSetting], profile: &str, rows: &mut Vec<Row>, only_active: bool) {
     for item in items {
-        if item.kind != ItemKind::Separator {
+        if item.kind != ItemKind::Separator && !(only_active && !item.enabled) {
             let hotkey = item.hotkey.trim().to_string();
             let local_key = item.hotkey_local.trim();
             let hotstring = item.hotstring.trim().to_string();
@@ -236,7 +246,7 @@ fn walk(items: &[ItemSetting], profile: &str, rows: &mut Vec<Row>) {
                 });
             }
         }
-        walk(&item.children, profile, rows);
+        walk(&item.children, profile, rows, only_active);
     }
 }
 
@@ -264,7 +274,7 @@ impl Render for OverviewView {
         let stamp = menus_stamp();
         if stamp != self.stamp {
             self.stamp = stamp;
-            self.rows = collect_rows();
+            self.rows = collect_rows(self.only_active);
             self.apply_sort();
         }
         let total = self.rows.len();
@@ -345,6 +355,7 @@ impl Render for OverviewView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .px(px(8.))
@@ -373,7 +384,6 @@ impl Render for OverviewView {
             let click_profile = row.profile.clone();
             let rclick_id = row.id.clone();
             let rclick_profile = row.profile.clone();
-            let rclick_enabled = row.enabled;
             body = body.child(
                 div()
                     .id(SharedString::from(format!("ov-row-{index}")))
@@ -399,14 +409,13 @@ impl Render for OverviewView {
                         }
                         cx.notify();
                     }))
-                    // 右键：复制 / 原地复制 / 粘贴 / 隐藏 / 删除（和主菜单右键同一套命令，
+                    // 右键：编辑 / 复制名称 / 复制整项 / 删除（和主菜单右键同一套命令，
                     // 用鼠标抬起避免紧跟着的松开被菜单当成「点了外面」）
                     .on_mouse_up(
                         MouseButton::Right,
                         cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
                             this.selected = Some((rclick_profile.clone(), rclick_id.clone()));
-                            let entries =
-                                overview_ctx_entries(&rclick_profile, &rclick_id, rclick_enabled);
+                            let entries = overview_ctx_entries(&rclick_profile, &rclick_id);
                             crate::quick_menu::open(entries, cx);
                             cx.notify();
                         }),
@@ -451,6 +460,9 @@ impl Render for OverviewView {
                             .child(crate::i18n::t("双击编辑 · 右键更多")),
                     )
                     .child(div().flex_1())
+                    // 只看「快捷键生效」的项 / 全部配置（默认只看生效的）
+                    .child(self.mode_button("仅生效", true, cx))
+                    .child(self.mode_button("全部", false, cx))
                     .child(
                         div()
                             .id("ov-refresh")
@@ -468,7 +480,7 @@ impl Render for OverviewView {
                             .child(crate::i18n::t("刷新"))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.stamp = menus_stamp();
-                                this.rows = collect_rows();
+                                this.rows = collect_rows(this.only_active);
                                 this.apply_sort();
                                 window.refresh();
                                 cx.notify();
@@ -493,7 +505,137 @@ impl Render for OverviewView {
                     ),
             )
             .child(head)
-            .child(body)
+            // 表格 + 自定义细滚动条（gpui 的 overflow_y_scroll 自己不画条）
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .child(body)
+                    .child(self.scrollbar(cx)),
+            )
+    }
+}
+
+impl OverviewView {
+    /// 顶部的「仅生效 / 全部」切换按钮：`active_only` = 这个按钮代表「仅生效」模式。
+    fn mode_button(&self, label: &'static str, active_only: bool, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.only_active == active_only;
+        div()
+            .id(SharedString::from(format!("ov-mode-{label}")))
+            .h(px(22.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(px(5.))
+            .border_1()
+            .border_color(if selected {
+                theme::accent()
+            } else {
+                theme::border_strong()
+            })
+            .when(selected, |style| style.bg(theme::accent_soft()))
+            .text_size(px(10.5))
+            .text_color(if selected {
+                theme::accent()
+            } else {
+                theme::ui_text_secondary()
+            })
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::surface_hover()))
+            .child(crate::i18n::t(label))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if this.only_active != active_only {
+                    this.only_active = active_only;
+                    this.reload();
+                    window.refresh();
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// 自定义细滚动条：照 `ScrollHandle` 的偏移量手画，支持点轨道跳转 / 拖滑块。
+    fn scrollbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let viewport = f32::from(self.scroll.bounds().size.height);
+        let max = f32::from(self.scroll.max_offset().y);
+        if max <= 1.0 || viewport <= 1.0 {
+            return div().into_any_element();
+        }
+        let track_h = (viewport - BAR_PAD * 2.0).max(1.0);
+        // 注意 `offset().y` 是负数（往下滚越来越负），位置要用 -offset
+        let offset = (-f32::from(self.scroll.offset().y)).clamp(0.0, max);
+        let thumb_h = (viewport * viewport / (viewport + max)).clamp(MIN_BAR_THUMB.min(track_h), track_h);
+        let top = offset / max * (track_h - thumb_h);
+        let dragging = self.bar_drag.is_some();
+        div()
+            .id("ov-scrollbar")
+            .occlude()
+            .absolute()
+            .right(px(BAR_PAD))
+            .top(px(BAR_PAD))
+            .w(px(BAR_HIT_W))
+            .h(px(track_h))
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .right(px(0.))
+                    .top(px(top))
+                    .w(px(BAR_W))
+                    .h(px(thumb_h))
+                    .rounded(px(BAR_W / 2.0))
+                    .bg(if dragging {
+                        theme::accent()
+                    } else {
+                        theme::scrollbar()
+                    }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    let base = f32::from(this.scroll.bounds().origin.y) + BAR_PAD;
+                    let y = f32::from(event.position.y) - base;
+                    let offset_now = -f32::from(this.scroll.offset().y);
+                    let thumb_top = offset_now / max * (track_h - thumb_h);
+                    if y >= thumb_top && y <= thumb_top + thumb_h {
+                        this.bar_drag = Some((y, offset_now));
+                    } else {
+                        let ratio = ((y - thumb_h / 2.0) / (track_h - thumb_h)).clamp(0.0, 1.0);
+                        this.scroll
+                            .set_offset(gpui::point(px(0.), px(-ratio * max)));
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                if let Some((grab_y, start)) = this.bar_drag {
+                    let y = f32::from(event.position.y)
+                        - (f32::from(this.scroll.bounds().origin.y) + BAR_PAD);
+                    let span = (track_h - thumb_h).max(1.0);
+                    let target = (start + (y - grab_y) / span * max).clamp(0.0, max);
+                    this.scroll.set_offset(gpui::point(px(0.), px(-target)));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if this.bar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if this.bar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .into_any_element()
     }
 }
 
@@ -503,7 +645,7 @@ pub fn open(cx: &mut App) {
     if let Some(old) = handle(cx) {
         let _ = old.update(cx, |_, window, _| window.remove_window());
     }
-    let rows = collect_rows();
+    let rows = collect_rows(true);
     let mut width = WIDTH;
     let mut height = HEIGHT;
     if let Some(display) = cx.primary_display() {
@@ -533,6 +675,9 @@ pub fn open(cx: &mut App) {
                     ascending: true,
                     stamp: menus_stamp(),
                     selected: None,
+                    only_active: true,
+                    scroll: ScrollHandle::new(),
+                    bar_drag: None,
                 };
                 view.apply_sort();
                 view
