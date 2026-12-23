@@ -77,9 +77,12 @@ struct Slot {
     /// 内容换了但窗口尺寸恰好没变时（比如「显示全部菜单」换出来的树刚好一样高），
     /// 光看尺寸不会重画 —— 屏幕上就会留着旧内容。
     revision: u64,
-    /// 当前是不是「临时退出置顶层」的状态（输入法候选窗期间）。
+    /// 当前是不是「临时退出置顶层」的状态（输入法候选窗期间 / 编辑模式）。
     /// 只有它为真时，下一次 sync 才需要把置顶重新按上去。
     topmost_off: bool,
+    /// 当前是不是「编辑模式的任务栏窗口」（`WS_EX_APPWINDOW` + 标题）。
+    /// 退出编辑模式 / 关菜单时要按它恢复成普通工具窗。
+    edit_chrome: bool,
 }
 
 pub(crate) struct Live {
@@ -217,6 +220,24 @@ pub(crate) fn edit_columns(menu_index: usize, cx: &App) -> Vec<(usize, isize)> {
 
 /// 进入 / 退出「编辑模式」（在弹出菜单里直接拖动菜单项调整布局）。
 pub fn set_edit_mode(cx: &mut App, on: bool) {
+    set_edit_mode_exit(cx, on, false);
+}
+
+/// 编辑模式点「✓」：保留改动，退出编辑模式。
+pub fn confirm_edit_mode(cx: &mut App) {
+    if crate::menu_edit::active() {
+        set_edit_mode_exit(cx, false, false);
+    }
+}
+
+/// 编辑模式点「✕」：把菜单还原回进入编辑模式前的样子，再退出。
+pub fn cancel_edit_mode(cx: &mut App) {
+    if crate::menu_edit::active() {
+        set_edit_mode_exit(cx, false, true);
+    }
+}
+
+fn set_edit_mode_exit(cx: &mut App, on: bool, revert: bool) {
     let Some(state) = cx
         .try_global::<MenuHost>()
         .and_then(|host| host.live.as_ref().map(|_| host.state.clone()))
@@ -231,6 +252,19 @@ pub fn set_edit_mode(cx: &mut App, on: bool) {
         return;
     }
     crate::menu_edit::cancel();
+    if on {
+        // 进编辑模式前先把整棵菜单树留一份，点「取消」时原样还原
+        let (items, next_id) = settings::read(|settings| (settings.items.clone(), settings.next_id));
+        crate::menu_edit::store_snapshot(items, next_id);
+    } else if revert {
+        if let Some((items, next_id)) = crate::menu_edit::take_snapshot() {
+            crate::settings::restore_items_snapshot(cx, items, next_id);
+            // 预览别的配置时 update 不写 `.runa`：这里显式写回去
+            crate::settings::persist_edit_preview(cx);
+        }
+    } else {
+        crate::menu_edit::clear_snapshot();
+    }
     crate::menu_edit::set_active(on);
     if on {
         // 搜索框先清空：编辑模式按完整菜单来，不让搜索词筛掉项
@@ -242,6 +276,8 @@ pub fn set_edit_mode(cx: &mut App, on: bool) {
             state.enter_edit_mode();
         } else {
             state.set_edit_mode(false);
+            // 退出编辑（含「取消」还原了设置）：菜单树按最新设置重收，别留着旧项
+            state.reload_after_edit();
         }
         cx.notify();
     });
@@ -251,10 +287,65 @@ pub fn set_edit_mode(cx: &mut App, on: bool) {
         }
         for slot in host.slots.iter_mut() {
             slot.revision = 0;
+            if on {
+                // 编辑模式：全部列先退出置顶层（不再压着别的窗口）
+                if let Some(hwnd) = slot.hwnd {
+                    let _ = win32::set_topmost(hwnd, "off");
+                }
+                slot.topmost_off = true;
+            }
         }
     });
     sync(cx);
+    if on {
+        apply_edit_chrome(cx, true);
+    } else {
+        apply_edit_chrome(cx, false);
+        // 退出编辑模式后恢复置顶 / 尺寸（标题栏没了，行区域变高）
+        sync(cx);
+    }
     cx.refresh_windows();
+}
+
+/// 编辑模式的任务栏 / 标题栏：只给第 0 列开（其它列仍是工具窗）。
+///
+/// `on=true` 时把第 0 列变成任务栏窗口并改标题；`on=false` 时所有列恢复成
+/// 普通菜单窗口（工具窗、恢复置顶、按设置恢复不抢焦点）。
+fn apply_edit_chrome(cx: &mut App, on: bool) {
+    let no_activate = settings::read(|settings| settings.menu_no_focus);
+    cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+        for menu in host.menus.iter_mut() {
+            for (level, slot) in menu.slots.iter_mut().enumerate() {
+                let Some(hwnd) = slot.hwnd else {
+                    continue;
+                };
+                let want = on && slot.on_screen && level == 0;
+                if want && !slot.edit_chrome {
+                    win32::set_edit_taskbar(
+                        hwnd,
+                        true,
+                        crate::i18n::t("菜单编辑模式 - RunAny_RS"),
+                        false,
+                    );
+                    slot.edit_chrome = true;
+                } else if !want && slot.edit_chrome {
+                    win32::set_edit_taskbar(hwnd, false, "", no_activate);
+                    slot.edit_chrome = false;
+                }
+                if on {
+                    if slot.on_screen {
+                        let _ = win32::set_topmost(hwnd, "off");
+                        slot.topmost_off = true;
+                    }
+                } else {
+                    slot.topmost_off = false;
+                    if slot.on_screen {
+                        let _ = win32::set_topmost(hwnd, "on");
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// 编辑模式下拖完一项：设置已经改了，把窗口尺寸/重画对齐到新的菜单树。
@@ -893,6 +984,11 @@ pub fn set_search_ime_mode(on: bool) {
 /// 只在 `place()` 里改是不够的：用户点进搜索框之后往往还没触发重新摆放，
 /// 候选窗就已经被压住了。这里在每次文本变化时直接改，不依赖 sync。
 pub fn apply_search_ime_layers(cx: &mut App) {
+    // 编辑模式：菜单故意不置顶（切去别的窗口后让别的窗口盖住它、任务栏点回来）。
+    // 进编辑模式时清空搜索框会触发这里，若不跳过就把置顶又按回去了。
+    if crate::menu_edit::active() {
+        return;
+    }
     let on = search_ime_active();
     let Some(host) = cx.try_global::<MenuHost>() else {
         return;
@@ -1371,10 +1467,12 @@ pub fn open_item_context(cx: &mut App, id: &str) {
 }
 
 /// 编辑模式下右键某个菜单项的菜单：只放编辑布局用的几条
-/// （编辑 / 复制 / 粘贴 / 删除 / 添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符）。
+/// （编辑 / 复制 / 粘贴 / 删除 / 添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符）；
+/// 如果上下紧挨着分隔线 / 分隔标记 / 多列符，再自动补上删除它们的条目 ——
+/// 这些东西本身不是菜单项，不能直接右键。
 pub fn open_edit_item_context(cx: &mut App, id: &str) {
     use crate::settings::ctx_entry;
-    let entries = vec![
+    let mut entries = vec![
         ctx_entry(
             format!("__ctx:edit:{id}"),
             crate::i18n::t("编辑").to_string(),
@@ -1421,6 +1519,56 @@ pub fn open_edit_item_context(cx: &mut App, id: &str) {
             "⫼",
         ),
     ];
+    // 紧挨着的分隔线 / 分隔标记 / 多列符：给个删除入口（它们自己不能右键）
+    let neighbors: Vec<(String, String)> = settings::read(|settings| {
+        let Some(path) = settings.find_path(id) else {
+            return Vec::new();
+        };
+        let Some((&index, parent)) = path.split_last() else {
+            return Vec::new();
+        };
+        let list: &[settings::ItemSetting] = if parent.is_empty() {
+            &settings.items
+        } else {
+            settings
+                .node(parent)
+                .map(|node| node.children.as_slice())
+                .unwrap_or(&[])
+        };
+        let classify = |item: &settings::ItemSetting| -> Option<&'static str> {
+            match item.kind {
+                settings::ItemKind::Separator if item.column_break => Some("多列符"),
+                settings::ItemKind::Separator => Some("分隔线"),
+                settings::ItemKind::Label => Some("分隔标记"),
+                _ => None,
+            }
+        };
+        let prev = index
+            .checked_sub(1)
+            .and_then(|i| list.get(i))
+            .and_then(|item| classify(item).map(|kind| (item.id.clone(), kind, true)));
+        let next = list
+            .get(index + 1)
+            .and_then(|item| classify(item).map(|kind| (item.id.clone(), kind, false)));
+        let both = prev.is_some() && next.is_some();
+        let mut out = Vec::new();
+        for (sep_id, kind, is_prev) in prev.into_iter().chain(next) {
+            let label = match (both, is_prev) {
+                (true, true) => format!("删除上方{kind}"),
+                (true, false) => format!("删除下方{kind}"),
+                (false, _) => format!("删除{kind}"),
+            };
+            out.push((sep_id, label));
+        }
+        out
+    });
+    for (sep_id, label) in neighbors {
+        entries.push(ctx_entry(
+            format!("__ctx:delete:{sep_id}"),
+            label,
+            "✕",
+        ));
+    }
     crate::quick_menu::open(entries, cx);
 }
 
@@ -3549,8 +3697,15 @@ pub fn close_all(cx: &mut App) {
 }
 
 pub(crate) fn close_active_menu(cx: &mut App) {
+    let was_editing = crate::menu_edit::active();
     crate::menu_edit::cancel();
+    crate::menu_edit::clear_snapshot();
     crate::menu_edit::set_active(false);
+    if was_editing {
+        // 编辑模式没点确定就关了菜单：任务栏按钮 / 置顶状态要还原，
+        // 否则窗口池里的这扇窗下次复用还会挂在任务栏上
+        apply_edit_chrome(cx, false);
+    }
     if let Some(host) = cx.try_global::<MenuHost>() {
         let menu = host.a();
         crate::runlog::note(&format!(
@@ -3994,7 +4149,7 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
                     if !slot.on_screen {
                         churn = true;
                     }
-                    if place(cx, slot, x, y, width, height, scale, revision) {
+                    if place(cx, slot, level, x, y, width, height, scale, revision) {
                         resized_any = true;
                     }
                 }
@@ -4023,7 +4178,13 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
                 // **始终置顶**：降到普通层会被别的置顶窗口直接盖掉（用户实测
                 // 「菜单直接消失」）。输入法候选窗靠 `raise_ime_windows()` 压上来，
                 // 不靠我们让位。
-                win32::raise_window(hwnd);
+                // 编辑模式：菜单本来就不置顶，这里也只能抬到普通窗口最上面
+                // （用 HWND_TOPMOST 会把「取消置顶」又顶回去）。
+                if crate::menu_edit::active() {
+                    win32::raise_window_soft(hwnd);
+                } else {
+                    win32::raise_window(hwnd);
+                }
                 if timing_enabled() {
                     println!("[timing]     raise 一列 {}ms", t_one.elapsed().as_millis());
                 }
@@ -4137,6 +4298,7 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
 fn place(
     cx: &mut App,
     slot: &mut Slot,
+    level: usize,
     x: f32,
     y: f32,
     width: f32,
@@ -4146,20 +4308,29 @@ fn place(
 ) -> bool {
     // 先把「不抢焦点」按到这一列上：必须在 ShowWindow 之前生效，
     // 否则新露脸的子菜单窗口照样会抢一次前台（用户的焦点就丢了）
-    if settings::read(|settings| settings.menu_no_focus) {
+    // 编辑模式第 0 列要在任务栏出现、点了能激活，不能挂 NOACTIVATE
+    if settings::read(|settings| settings.menu_no_focus)
+        && !(crate::menu_edit::active() && level == 0)
+    {
         if let Some(hwnd) = slot.hwnd {
             win32::set_no_activate(hwnd, true);
         }
     }
-    // 「搜索框正在输入」：菜单退出置顶层（但有前台窗口的身份，仍压着别的程序），
-    // 输入法候选窗在置顶层，就能盖在菜单上了。
+    // 「搜索框正在输入」/「编辑模式」：菜单退出置顶层（但有前台窗口的身份，仍压着别的程序），
+    // 输入法候选窗在置顶层，就能盖在菜单上了；编辑模式还允许别的窗口盖在菜单上，
+    // 方便切到别的程序后用任务栏按钮再叫回来。
     // **只有第一次显示（或刚从 IME 状态回来）才动置顶属性**。
     //
     // 以前每一轮 sync 对每一列都调 `set_topmost(on)`：`HWND_TOPMOST` 会把窗口
     // 移到置顶层最前面，于是「子菜单盖住父列」的相对顺序每帧翻一次 ——
     // 用户看到的就是「子菜单底下压着菜单的那一块一直在闪」。
     if let Some(hwnd) = slot.hwnd {
-        if search_ime_active() {
+        if crate::menu_edit::active() {
+            if !slot.topmost_off || !slot.on_screen {
+                let _ = win32::set_topmost(hwnd, "off");
+                slot.topmost_off = true;
+            }
+        } else if search_ime_active() {
             let _ = win32::set_topmost(hwnd, "off");
             slot.topmost_off = true;
             win32::bring_to_front(hwnd);
@@ -4414,7 +4585,10 @@ fn place(
     // 不抢焦点模式下，每一列**刚显示**时都要补一次 NOACTIVATE：
     // 窗口池里的窗口是新建/复用的，只在打开菜单那一刻设过，
     // 展开子菜单时新露出来的那列还是会抢前台（用户报的就是这个）
-    if settings::read(|settings| settings.menu_no_focus) {
+    // 编辑模式第 0 列要出现在任务栏、可被激活，例外
+    if settings::read(|settings| settings.menu_no_focus)
+        && !(crate::menu_edit::active() && level == 0)
+    {
         if let Some(hwnd) = slot.hwnd {
             win32::set_no_activate(hwnd, true);
         }
@@ -4434,6 +4608,24 @@ fn place(
     // 子菜单刚露脸会顶到最前，把右键小窗盖住（它俩都是 TOPMOST，谁后抬谁在上）。
     // 这里把右键小窗重新抬一次，保持「右键菜单永远在最上层」。
     crate::quick_menu::raise_if_open();
+    // 编辑模式的任务栏窗口：只给第 0 列开（切到别的窗口后能从任务栏点回来）
+    if let Some(hwnd) = slot.hwnd {
+        let want_taskbar = crate::menu_edit::active() && level == 0;
+        if want_taskbar != slot.edit_chrome {
+            if want_taskbar {
+                win32::set_edit_taskbar(
+                    hwnd,
+                    true,
+                    crate::i18n::t("菜单编辑模式 - RunAny_RS"),
+                    false,
+                );
+            } else {
+                let no_activate = settings::read(|settings| settings.menu_no_focus);
+                win32::set_edit_taskbar(hwnd, false, "", no_activate);
+            }
+            slot.edit_chrome = want_taskbar;
+        }
+    }
     slot.x = x;
     slot.y = y;
     slot.on_screen = true;
@@ -4606,6 +4798,7 @@ fn create_slot(
             on_screen: at.is_some(),
             revision: 0,
             topmost_off: false,
+            edit_chrome: false,
         });
     });
     Some(())
@@ -5084,6 +5277,8 @@ fn spawn_watchdog(cx: &mut App) {
             clicks = crate::win32::click_tick();
         }
         let mut misses = 0u8;
+        // 编辑模式：上一拍的前台窗口。切回菜单（点任务栏按钮）时把非置顶的各列一起抬上来
+        let mut edit_fg: isize = 0;
         loop {
             if WATCHDOG_GEN.load(std::sync::atomic::Ordering::Relaxed) != generation {
                 return;
@@ -5097,6 +5292,31 @@ fn spawn_watchdog(cx: &mut App) {
             // 同时盯着设置版本号 —— 编辑窗口保存、别处改了配置时把菜单原地重收一遍。
             if crate::menu_edit::active() {
                 let _ = CLOSE_REQUEST.swap(false, std::sync::atomic::Ordering::SeqCst);
+                // 从别的窗口点任务栏按钮切回来：菜单各列已不置顶，要一起抬回前台之上
+                let fg_now = win32::foreground_window();
+                if fg_now != edit_fg {
+                    edit_fg = fg_now;
+                    if fg_now != 0 {
+                        let hwnds: Vec<isize> = cx
+                            .update(|app| {
+                                app.try_global::<MenuHost>()
+                                    .map(|host| {
+                                        host.menus
+                                            .iter()
+                                            .flat_map(|menu| menu.slots.iter())
+                                            .filter(|slot| slot.on_screen)
+                                            .filter_map(|slot| slot.hwnd)
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .unwrap_or_default()
+                            });
+                        if hwnds.contains(&fg_now) {
+                            for hwnd in hwnds {
+                                win32::raise_window_soft(hwnd);
+                            }
+                        }
+                    }
+                }
                 let stale = cx.update(|app| {
                     let state = app
                         .try_global::<MenuHost>()

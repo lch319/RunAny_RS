@@ -432,21 +432,35 @@ pub fn tab_side_w(_level: usize) -> f32 {
     0.0
 }
 
+/// 编辑模式顶部标题栏的高度（只在第一列、完整菜单编辑时占位）
+pub const EDIT_BAR_H: f32 = 32.0;
+
+/// 编辑模式顶部标题栏要不要占位（第一列、完整菜单、正在编辑）
+pub fn edit_bar_h(level: usize) -> f32 {
+    if level == 0 && is_full_menu() && crate::menu_edit::active() {
+        EDIT_BAR_H
+    } else {
+        0.0
+    }
+}
+
 pub fn header_h(level: usize) -> f32 {
     // 判断依据必须是「搜索框这一步真的会画出来」（`search_top`），
     // 而不是「设置里选了顶部」——右键菜单 / 托盘菜单不画搜索框，
     // 但以前的写法照样给它留了 31px，那就是用户看到的「顶部空白」
-    let search = if search_top(level).is_some() {
+    //
+    // 编辑模式：搜索框不画（清空了也会挡住标题栏），换成顶部的编辑标题栏
+    let search = if !crate::menu_edit::active() && search_top(level).is_some() {
         SEARCH_H + SEARCH_GAP
     } else {
         0.0
     };
-    search + tab_top_h(level)
+    edit_bar_h(level) + search + tab_top_h(level)
 }
 
 /// 第 `level` 列底部的额外留白（搜索框放底部时）。
 pub fn footer_h(level: usize) -> f32 {
-    let search = if search_bottom(level).is_some() {
+    let search = if !crate::menu_edit::active() && search_bottom(level).is_some() {
         SEARCH_H + SEARCH_GAP
     } else {
         0.0
@@ -825,5 +839,23 @@ mod tests {
         assert!(min >= row_top(0) + row_height());
         // `popup::sync` 就是这么兜的：内容高度和「最少一行」取大的那个
         assert_eq!(column_height(0, &[]).max(min), min);
+    }
+
+    /// 编辑模式：只有第 0 列在顶部多留一条标题栏的高度，子菜单列不受影响。
+    #[test]
+    fn edit_mode_reserves_only_the_first_column_header() {
+        crate::menu_edit::set_active(false);
+        let base0 = row_top(0);
+        let base1 = row_top(1);
+        crate::menu_edit::set_active(true);
+        let edit0 = row_top(0);
+        let edit1 = row_top(1);
+        let bar = edit_bar_h(0);
+        let sub_bar = edit_bar_h(1);
+        crate::menu_edit::set_active(false);
+        assert!((edit0 - base0 - EDIT_BAR_H).abs() < 0.01);
+        assert!((edit1 - base1).abs() < 0.01);
+        assert_eq!(bar, EDIT_BAR_H);
+        assert_eq!(sub_bar, 0.0);
     }
 }

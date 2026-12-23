@@ -772,7 +772,8 @@ impl Render for ColumnView {
         let state = self.state.clone();
         let level = self.level;
         // 搜索框先建好：它要 `&mut Context`，而下面 `snapshot` 一直借着 `cx`
-        let search_elements: Vec<AnyElement> = if level == 0 {
+        // 编辑模式：搜索框不画（上面换成了编辑标题栏）
+        let search_elements: Vec<AnyElement> = if level == 0 && !crate::menu_edit::active() {
             let mut elements = Vec::new();
             if let Some(top) = layout::search_top(0) {
                 let input = self.search.clone();
@@ -1069,37 +1070,99 @@ impl Render for ColumnView {
                 ));
             }
         }
-        // 编辑模式提示条：点一下退出（Esc / F2 也行）
+        // 编辑模式标题栏：单独占最上面一行（高度由 layout::EDIT_BAR_H 预留），
+        // 左侧提示 + 右侧 ✕ 取消 / ✓ 完成（不再浮在底部盖住最后一项）
         if editing && level == 0 && crate::layout::is_full_menu() {
-            card = card.child(
-                div()
-                    .id(ElementId::Name("menu-edit-badge".into()))
-                    .occlude()
-                    .absolute()
-                    .right(px(6.0))
-                    .bottom(px(4.0))
-                    .h(px(22.0))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .rounded(px(6.0))
-                    .bg(theme::accent())
-                    .text_size(px(10.5))
-                    .text_color(theme::surface_elevated())
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.9))
-                    .child(crate::i18n::t("编辑模式 · 拖动调整布局"))
-                    .on_click(cx.listener(|_this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        crate::popup::set_edit_mode(cx, false);
-                        window.refresh();
-                        cx.notify();
-                    })),
-            );
+            card = card.child(edit_title_bar(cx));
         }
         card
     }
+}
+
+/// 编辑模式顶部标题栏：提示 + 取消（✕ 还原进入前的菜单）/ 确定（✓ 保留并退出）。
+fn edit_title_bar(cx: &Context<ColumnView>) -> AnyElement {
+    let icon_button = |id: &'static str, glyph: &'static str, primary: bool| {
+        div()
+            .id(ElementId::Name(format!("menu-edit-{id}").into()))
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(20.0))
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .when(primary, |button| {
+                button
+                    .bg(theme::accent())
+                    .text_color(theme::text_on_accent())
+            })
+            .when(!primary, |button| {
+                button
+                    .bg(theme::surface_elevated())
+                    .text_color(theme::text_secondary())
+                    .hover(|style| style.bg(theme::row_selected()))
+            })
+            .child(glyph)
+    };
+    div()
+        .id(ElementId::Name("menu-edit-titlebar".into()))
+        .occlude()
+        .absolute()
+        .left(px(4.0))
+        .right(px(4.0))
+        .top(px(layout::chrome() + 2.0))
+        .h(px(layout::EDIT_BAR_H - 4.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .rounded(px(6.0))
+        .bg(theme::surface_hover())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+            }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.0))
+                .text_color(theme::accent())
+                .child("✎"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(theme::text_primary())
+                .child(crate::i18n::t("编辑模式 · 拖动调整布局")),
+        )
+        .child(
+            icon_button("cancel", "✕", false).on_click(cx.listener(
+                |_this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    crate::popup::cancel_edit_mode(cx);
+                    window.refresh();
+                    cx.notify();
+                },
+            )),
+        )
+        .child(
+            icon_button("confirm", "✓", true).on_click(cx.listener(
+                |_this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    crate::popup::confirm_edit_mode(cx);
+                    window.refresh();
+                    cx.notify();
+                },
+            )),
+        )
+        .into_any_element()
 }
 
 /// 菜单边缘那条浮层快捷栏（置顶 / 明暗 / 设置 / 收藏）。

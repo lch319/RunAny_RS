@@ -4187,12 +4187,19 @@ impl MenuSettings {
     }
 
     /// 往 `container` 这一层加一个子菜单。
+    /// 往 `container` 这一层的选中项后面加一个子菜单。
+    ///
+    /// 会自动在它下面放一个「新建菜单项」：空子菜单在菜单里是自动隐藏的
+    /// （加了项才出现），只建一个空壳的话用户点了「添加子菜单」什么也看不到。
     pub fn add_submenu_in(&mut self, container: &[usize], after: Option<&[usize]>) -> String {
         let id = self.next_item_id();
         let mut node = ItemSetting::item(id.clone(), "新建子菜单");
         node.kind = ItemKind::Submenu;
-        // 不再塞「新建子项（改个名字，或者删掉）」占位：空子菜单是允许的，
-        // 界面上会给提示，菜单里则自动隐藏（加了项才出现）
+        let child_id = self.next_item_id();
+        let mut child = ItemSetting::item(child_id, crate::i18n::t("新建菜单项"));
+        // 和「添加菜单项」一致：先摆一条空的运行程序动作，打开编辑窗口直接填路径
+        child.actions = vec![ActionStep::new(ActionKind::Run, String::new())];
+        node.children.push(child);
         self.insert_sibling_in(container, after, node)
     }
 
@@ -5691,6 +5698,15 @@ pub fn persist_edit_preview(_cx: &mut App) {
         )),
         Err(err) => crate::runlog::note(&format!("[edit] 写回配置 {profile} 失败：{err}")),
     }
+}
+
+/// 编辑模式点「取消」：把菜单项树还原回进入编辑模式时的快照（不算一步撤销）。
+pub fn restore_items_snapshot(cx: &mut App, items: Vec<ItemSetting>, next_id: u32) {
+    without_undo(|| {
+        update(cx, |settings| {
+            settings.adopt_profile_items(items, next_id);
+        });
+    });
 }
 
 /// 把当前这份复制成新的一份，然后切过去（原配置一个字都不动）。
@@ -8142,6 +8158,22 @@ mod tests {
         // 托盘本身也不能被拖走
         let tray = settings.find_path(TRAY_ID).expect("托盘还在");
         assert!(!settings.move_node(&tray, &DropTarget::After(vec![0])));
+    }
+
+    /// 添加子菜单时自动带一个空的「新建菜单项」：空子菜单在菜单里会被隐藏，
+    /// 没有子项的话用户点了「添加子菜单」什么也看不到。
+    #[test]
+    fn add_submenu_comes_with_a_child_item() {
+        let mut settings = MenuSettings::default();
+        let id = settings.add_submenu_in(&[], None);
+        let path = settings.find_path(&id).expect("新子菜单应该找得到");
+        let node = settings.node(&path).unwrap();
+        assert_eq!(node.kind, ItemKind::Submenu);
+        assert_eq!(node.children.len(), 1, "应自动带一个子项");
+        assert_eq!(node.children[0].kind, ItemKind::Item);
+        assert_eq!(node.children[0].actions.len(), 1);
+        assert_eq!(node.children[0].actions[0].kind, ActionKind::Run);
+        assert_ne!(node.children[0].id, id, "子项 id 不能和父项重复");
     }
 
     /// 多列符：JSON 里就是一条 `Separator` 加个标记，存得住、读得回。

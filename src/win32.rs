@@ -5110,6 +5110,44 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         }
     }
 
+    /// 编辑模式：让菜单窗口出现在**任务栏**（可从别的窗口点回来），标题显示成
+    /// 「菜单编辑模式」；`on=false` 恢复成工具窗（不进任务栏、按设置决定不抢焦点）。
+    ///
+    /// GPUI 的 `WindowKind::PopUp` 带 `WS_EX_TOOLWINDOW`，天生不进任务栏。
+    /// 这里改成 `WS_EX_APPWINDOW` 并摘掉 `WS_EX_NOACTIVATE`（否则任务栏点了也不激活）；
+    /// 改完样式在同一个调用栈里隐藏再显示一次，任务栏按钮才会立刻跟着出现 / 消失。
+    pub fn set_edit_taskbar(hwnd: isize, on: bool, title: &str, no_activate: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, GWL_EXSTYLE,
+            SW_HIDE, SW_SHOWNOACTIVATE,
+        };
+        const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+        const WS_EX_APPWINDOW: isize = 0x0004_0000;
+        const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let hwnd = hwnd as HWND;
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = if on {
+                (style & !(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW
+            } else {
+                (style & !WS_EX_APPWINDOW)
+                    | WS_EX_TOOLWINDOW
+                    | if no_activate { WS_EX_NOACTIVATE } else { 0 }
+            };
+            if next != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            }
+            let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+            SetWindowTextW(hwnd, wide.as_ptr());
+            // 样式改了不会立刻反映到任务栏：藏一下再亮出来
+            ShowWindow(hwnd, SW_HIDE);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+
     /// 让一扇窗口「暂时不能点」（弹确认框时把设置页冻住）。
     pub fn enable_window(hwnd: isize, enabled: bool) {
         // EnableWindow 这个 feature 没开，自己声明（user32）
@@ -6264,7 +6302,7 @@ pub use imp::{
     process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute, reg_write_last_key, resolve_on_path, create_process, spawn_hidden,
     ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
-    split_command_raw, enable_window, set_no_activate,
+    split_command_raw, enable_window, set_no_activate, set_edit_taskbar,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
     window_scale,
     install_input_hooks, set_key_gate, set_mouse_gate, add_mouse_sink, numlock_on, press_numlock, set_window_icon, toggle_caps_lock_injected,
@@ -6583,6 +6621,9 @@ pub fn is_desktop_window(_hwnd: isize) -> bool {
 pub fn window_title(_hwnd: isize) -> String {
     String::new()
 }
+
+#[cfg(not(windows))]
+pub fn set_edit_taskbar(_hwnd: isize, _on: bool, _title: &str, _no_activate: bool) {}
 
 #[cfg(not(windows))]
 pub fn wait_foreground(_hwnd: isize, _max_ms: u64) -> bool {

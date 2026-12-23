@@ -84,6 +84,16 @@ impl MenuState {
         self.restore_path_ids(&ids);
     }
 
+    /// 退出编辑模式时（尤其点「取消」还原了设置）按最新设置重收菜单树。
+    /// 编辑模式里状态里的树是按每次改动收的，取消还原后要跟着换回原样。
+    pub fn reload_after_edit(&mut self) {
+        let ids = self.path_ids();
+        self.base = settings::menu_items_for(None);
+        self.menu = self.base.clone();
+        self.revision = settings::revision();
+        self.restore_path_ids(&ids);
+    }
+
     /// 拖完一项、设置已经改过：按最新设置重新收菜单树，但不退出编辑模式。
     pub fn reload_for_edit(&mut self) {
         if !self.edit {

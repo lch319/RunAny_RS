@@ -40,6 +40,28 @@ thread_local! {
     static DWELL_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// 各列最近一次渲染量出来的列宽：拖拽轮询（定时器里没有 Window）要用它分列
     static WIDTHS: RefCell<HashMap<(usize, usize), (u64, Vec<f32>)>> = RefCell::new(HashMap::new());
+    /// 进入编辑模式那一刻的菜单项树快照：「取消」时还原用
+    static SNAPSHOT: RefCell<Option<(Vec<crate::settings::ItemSetting>, u32)>> =
+        const { RefCell::new(None) };
+}
+
+/// 记下进入编辑模式前的菜单树（取消时还原）。
+pub fn store_snapshot(items: Vec<crate::settings::ItemSetting>, next_id: u32) {
+    SNAPSHOT.with(|slot| {
+        *slot.borrow_mut() = Some((items, next_id));
+    });
+}
+
+/// 取走编辑快照（点「取消」时用）。
+pub fn take_snapshot() -> Option<(Vec<crate::settings::ItemSetting>, u32)> {
+    SNAPSHOT.with(|slot| slot.borrow_mut().take())
+}
+
+/// 清掉编辑快照（确认 / 直接退出 / 菜单关闭）。
+pub fn clear_snapshot() {
+    SNAPSHOT.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
 }
 
 pub fn cache_widths(menu_index: usize, level: usize, revision: u64, widths: &[f32]) {
