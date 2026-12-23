@@ -5146,6 +5146,11 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
             ShowWindow(hwnd, SW_HIDE);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
+        // exe 里虽然嵌了图标资源，但 GPUI 建窗时没给窗口挂图标（弹窗类窗口在任务栏
+        // 上就是一块白板）：这里把内置的 RA 图标按大/小两枚设到窗口上
+        if on {
+            set_window_icon(hwnd);
+        }
     }
 
     /// 让一扇窗口「暂时不能点」（弹确认框时把设置页冻住）。

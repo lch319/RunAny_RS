@@ -4445,6 +4445,7 @@ name = "runany_rs"
 version = "0.3.5"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "fancy-regex",
  "gpui-ce",
  "gpui_ce_platform",

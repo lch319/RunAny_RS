@@ -654,6 +654,8 @@ pub fn open(cx: &mut App) {
         height = height.min(f32::from(screen.size.height) - 60.0);
     }
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    // 任务栏 / Alt+Tab 的窗口图标：GPUI 建窗不挂 WM_SETICON，要自己补
+    let before = crate::win32::zed_window_handles();
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -687,6 +689,12 @@ pub fn open(cx: &mut App) {
     if let Ok(opened) = opened {
         if let Some(slot) = cx.try_global::<Handle>() {
             slot.0.set(Some(AnyWindowHandle::from(opened)));
+        }
+        if let Some(hwnd) = crate::win32::zed_window_handles()
+            .into_iter()
+            .find(|candidate| !before.contains(candidate))
+        {
+            crate::win32::set_window_icon(hwnd);
         }
     }
 }

@@ -671,6 +671,7 @@ pub fn open(target: Entity<TextInput>, append: bool, sided: Option<SidedTarget>,
         (tilde, up)
     };
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    let before = crate::win32::zed_window_handles();
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -706,6 +707,12 @@ pub fn open(target: Entity<TextInput>, append: bool, sided: Option<SidedTarget>,
         let any: AnyWindowHandle = opened.into();
         if let Some(slot) = cx.try_global::<KeyPadHandle>() {
             slot.0.set(Some(any));
+        }
+        if let Some(hwnd) = crate::win32::zed_window_handles()
+            .into_iter()
+            .find(|candidate| !before.contains(candidate))
+        {
+            crate::win32::set_window_icon(hwnd);
         }
     }
 }

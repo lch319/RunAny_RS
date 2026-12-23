@@ -30,6 +30,10 @@ fancy-regex = "0.21.0"
 # 仅 Windows 需要：
 # - 读光标全局坐标、EnumWindows 找窗口、SetWindowPos 移动窗口
 # - DwmSetWindowAttribute 让 DWM 给窗口裁圆角
+[build-dependencies]
+# 把 assets/icon.ico 嵌进 exe 资源（Explorer / 任务栏 / Alt+Tab 的软件图标）
+embed-resource = "3"
+
 [target.'cfg(windows)'.dependencies]
 # 从 gpui 的窗口拿到原生 HWND（取消输入法组字要用它）
 raw-window-handle = "0.6"

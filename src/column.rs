@@ -77,7 +77,12 @@ pub struct ColumnView {
     edit_press: Option<(usize, gpui::Point<gpui::Pixels>, String)>,
     edit_origin: bool,
     edit_swallow_click: bool,
+    /// 编辑模式 «✕ 取消» 的二次确认：第一次点 ✕ 的时刻，限时内再点一次才真取消
+    cancel_armed_at: Option<std::time::Instant>,
 }
+
+/// 编辑模式点 ✕ 后，隔多久内再点一次才算确认取消
+const CANCEL_CONFIRM_WINDOW: Duration = Duration::from_secs(6);
 
 impl ColumnView {
     pub fn new(
@@ -106,6 +111,7 @@ impl ColumnView {
             edit_press: None,
             edit_origin: false,
             edit_swallow_click: false,
+            cancel_armed_at: None,
             _obs,
         }
     }
@@ -657,6 +663,7 @@ impl ColumnView {
             return;
         }
         crate::menu_edit::cancel();
+        self.cancel_armed_at = None;
         self.edit_press = Some((idx, pos, id));
         self.edit_origin = false;
         self.edit_swallow_click = false;
@@ -791,6 +798,14 @@ impl Render for ColumnView {
         let entries = snapshot.entries(level);
         let selected = snapshot.path.get(level).copied();
         let editing = snapshot.edit_mode();
+        // ✕ 二次确认状态：超时（或没在编辑）就清掉
+        let cancel_armed = editing
+            && self
+                .cancel_armed_at
+                .is_some_and(|at| at.elapsed() < CANCEL_CONFIRM_WINDOW);
+        if !cancel_armed {
+            self.cancel_armed_at = None;
+        }
         let drag_source_id = crate::menu_edit::source_id(self.menu_index);
         let edit_hint = crate::menu_edit::hint_for(self.menu_index, level);
 
@@ -1073,15 +1088,16 @@ impl Render for ColumnView {
         // 编辑模式标题栏：单独占最上面一行（高度由 layout::EDIT_BAR_H 预留），
         // 左侧提示 + 右侧 ✕ 取消 / ✓ 完成（不再浮在底部盖住最后一项）
         if editing && level == 0 && crate::layout::is_full_menu() {
-            card = card.child(edit_title_bar(cx));
+            card = card.child(edit_title_bar(self.hwnd, cancel_armed, cx));
         }
         card
     }
 }
 
-/// 编辑模式顶部标题栏：提示 + 取消（✕ 还原进入前的菜单）/ 确定（✓ 保留并退出）。
-fn edit_title_bar(cx: &Context<ColumnView>) -> AnyElement {
-    let icon_button = |id: &'static str, glyph: &'static str, primary: bool| {
+/// 编辑模式顶部标题栏：提示 + 取消（✕ 需二次确认，还原进入前的菜单）/ 确定（✓ 保留并退出）。
+/// 按住标题栏空白处可拖动移动整个菜单（走系统拖动，停稳后校正菜单原点、子列跟着走）。
+fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnView>) -> AnyElement {
+    let icon_button = |id: &'static str, glyph: &'static str, primary: bool, danger: bool| {
         div()
             .id(ElementId::Name(format!("menu-edit-{id}").into()))
             .occlude()
@@ -1093,18 +1109,45 @@ fn edit_title_bar(cx: &Context<ColumnView>) -> AnyElement {
             .rounded(px(5.0))
             .cursor_pointer()
             .text_size(px(11.0))
+            .when(danger, |button| {
+                button
+                    .bg(theme::danger())
+                    .text_color(theme::text_on_accent())
+                    .hover(|style| style.opacity(0.88))
+            })
             .when(primary, |button| {
                 button
                     .bg(theme::accent())
                     .text_color(theme::text_on_accent())
+                    .hover(|style| style.opacity(0.88))
             })
-            .when(!primary, |button| {
+            .when(!primary && !danger, |button| {
                 button
                     .bg(theme::surface_elevated())
                     .text_color(theme::text_secondary())
                     .hover(|style| style.bg(theme::row_selected()))
             })
+            // 按钮自己吃掉按下事件，别冒泡到标题栏触发「拖动窗口」
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
             .child(glyph)
+    };
+    let (lead, text, text_color) = if cancel_armed {
+        (
+            "⚠",
+            crate::i18n::t("再点一次 ✕ 将不保存已更改内容"),
+            theme::danger(),
+        )
+    } else {
+        (
+            "✎",
+            crate::i18n::t("编辑模式 · 拖动调整布局"),
+            theme::text_primary(),
+        )
     };
     div()
         .id(ElementId::Name("menu-edit-titlebar".into()))
@@ -1122,16 +1165,56 @@ fn edit_title_bar(cx: &Context<ColumnView>) -> AnyElement {
         .bg(theme::surface_hover())
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
+            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                 cx.stop_propagation();
+                this.cancel_armed_at = None;
+                // 按住标题栏 = 移动整个菜单窗口。
+                //
+                // 不用 `start_system_drag`（SC_MOUSEMOVE 是「不用按着键也跟着鼠标走」，
+                // 松手后窗口还会追着光标再跳到下一次点击才停）：这里直接轮询左键 +
+                // 光标位置，按位移搬窗口；松手后再把菜单原点校正过去，子列由 sync 跟着搬。
+                let Some(hwnd) = hwnd else {
+                    return;
+                };
+                let (cx0, cy0) = crate::win32::cursor_position();
+                let Some((left, top, _, _)) = crate::win32::window_rect(hwnd) else {
+                    return;
+                };
+                let task = cx.spawn(async move |_this, cx| {
+                    let mut last = (left, top);
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(15))
+                            .await;
+                        if !crate::win32::window_alive(hwnd) {
+                            return;
+                        }
+                        if !crate::win32::left_button_down() {
+                            break;
+                        }
+                        let (nx, ny) = crate::win32::cursor_position();
+                        let target = (left + (nx - cx0), top + (ny - cy0));
+                        if target != last {
+                            crate::win32::move_window(hwnd, target.0, target.1);
+                            last = target;
+                        }
+                    }
+                    // 松手：按窗口的真实位置校正菜单原点（sync 会把子菜单一起摆到新位置）
+                    let _ = cx.update(|app| crate::popup::rebase_origin(hwnd, app));
+                });
+                task.detach();
             }),
         )
         .child(
             div()
                 .flex_none()
                 .text_size(px(11.0))
-                .text_color(theme::accent())
-                .child("✎"),
+                .text_color(if cancel_armed {
+                    theme::danger()
+                } else {
+                    theme::accent()
+                })
+                .child(lead),
         )
         .child(
             div()
@@ -1139,23 +1222,34 @@ fn edit_title_bar(cx: &Context<ColumnView>) -> AnyElement {
                 .min_w_0()
                 .truncate()
                 .text_size(px(11.5))
-                .text_color(theme::text_primary())
-                .child(crate::i18n::t("编辑模式 · 拖动调整布局")),
+                .text_color(text_color)
+                .child(text),
         )
         .child(
-            icon_button("cancel", "✕", false).on_click(cx.listener(
-                |_this, _: &ClickEvent, window, cx| {
+            icon_button("cancel", "✕", false, cancel_armed).on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    crate::popup::cancel_edit_mode(cx);
+                    let now = std::time::Instant::now();
+                    let armed = this
+                        .cancel_armed_at
+                        .is_some_and(|at| now.duration_since(at) < CANCEL_CONFIRM_WINDOW);
+                    if armed {
+                        this.cancel_armed_at = None;
+                        crate::popup::cancel_edit_mode(cx);
+                    } else {
+                        // 第一次点 ✕：只进入二次确认状态，提示这一下会丢弃未保存的更改
+                        this.cancel_armed_at = Some(now);
+                    }
                     window.refresh();
                     cx.notify();
                 },
             )),
         )
         .child(
-            icon_button("confirm", "✓", true).on_click(cx.listener(
-                |_this, _: &ClickEvent, window, cx| {
+            icon_button("confirm", "✓", true, false).on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
+                    this.cancel_armed_at = None;
                     crate::popup::confirm_edit_mode(cx);
                     window.refresh();
                     cx.notify();

@@ -1025,6 +1025,10 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("编辑模式（拖动布局）", "Edit mode (drag to lay out)");
         m.insert("退出编辑模式", "Exit edit mode");
         m.insert("编辑模式 · 拖动调整布局", "Edit mode · drag to rearrange");
+        m.insert(
+            "再点一次 ✕ 将不保存已更改内容",
+            "Click ✕ again to discard unsaved changes",
+        );
         m.insert("只有完整菜单可以编辑布局", "Only the full menu supports layout editing");
         m.insert("原地复制一份", "Duplicate below");
         m.insert("触发快捷键 / 局部快捷键", "Trigger hotkeys / local hotkeys");
