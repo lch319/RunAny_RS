@@ -119,6 +119,10 @@ impl MenuState {
     }
 
     /// 按项 id 把展开路径摆回去（找不到就退到第一项）。
+    ///
+    /// `ids` 里某一层找不到时（那一项被删了 / 被拖到别处了）：如果它的父级还在、
+    /// 还有子项，就**继续把这个子菜单开着**（落到第一个可选项），只收起那一层以下；
+    /// 以前是直接 break → 在展开的子菜单里删掉/拖走当前项，整个子菜单就折叠了。
     fn restore_path_ids(&mut self, ids: &[String]) {
         let mut path: Vec<usize> = Vec::new();
         let mut scroll: Vec<f32> = Vec::new();
@@ -132,6 +136,13 @@ impl MenuState {
                         .unwrap_or(false)
                 });
                 let Some(idx) = found else {
+                    if !path.is_empty() {
+                        // 父级还在展开：它还有可选项就留在展开状态
+                        if let Some(first) = current.iter().position(|entry| entry.is_selectable()) {
+                            path.push(first);
+                            scroll.push(0.0);
+                        }
+                    }
                     break;
                 };
                 path.push(idx);
@@ -152,6 +163,33 @@ impl MenuState {
         self.path = path;
         self.scroll = scroll;
         self.normalize();
+    }
+
+    /// 编辑模式：这一行（等同「不可点的分隔线 / 分隔标记 / 多列符」）在设置里的 id。
+    pub fn edit_id_at(&self, level: usize, idx: usize) -> Option<&str> {
+        self.entries(level).get(idx).and_then(|entry| entry.edit_id())
+    }
+
+    /// 编辑模式：拖动的这几个节点里，只要有一个正展开着子菜单，就先把它收起
+    /// （用户要求：移动一个当前展开的子菜单时，先关掉展开再拖）。
+    pub fn collapse_for_ids(&mut self, ids: &[String]) -> bool {
+        for level in 0..self.path.len() {
+            if self.path.len() <= level + 1 {
+                break;
+            }
+            let Some(id) = self
+                .item_at(level, self.path[level])
+                .map(|item| item.id.to_string())
+            else {
+                continue;
+            };
+            if ids.iter().any(|want| *want == id) {
+                self.path.truncate(level + 1);
+                self.scroll.truncate(level + 1);
+                return true;
+            }
+        }
+        false
     }
 
     /// 记下这棵树属于哪套配置。
@@ -518,7 +556,7 @@ impl MenuState {
         // 每列的起始下标（总有一个：0）
         let mut starts: Vec<usize> = vec![0];
         for (index, entry) in entries.iter().enumerate() {
-            if matches!(entry, MenuEntry::ColumnBreak) && index + 1 < entries.len() {
+            if matches!(entry, MenuEntry::ColumnBreak(_)) && index + 1 < entries.len() {
                 starts.push(index + 1);
             }
         }
@@ -704,7 +742,7 @@ pub fn sample_menu_ex(filter: bool, show_all: bool) -> Vec<MenuEntry> {
                 let with_separator = settings::read(|settings| settings.show_separators);
                 items.insert(0, entry);
                 if with_separator && items.len() > 1 {
-                    items.insert(1, MenuEntry::Separator);
+                    items.insert(1, MenuEntry::separator());
                 }
             }
             // 「最近运行」：按设置决定要不要在筛过的菜单里也出现
@@ -843,7 +881,7 @@ mod tests {
                         MenuEntry::Item(MenuItem::new("paste", "粘贴").shortcut("Ctrl+V")),
                     ]),
             ),
-            MenuEntry::Separator,
+            MenuEntry::separator(),
             MenuEntry::Item(MenuItem::new("settings", "打开设置").note("调外观")),
         ]
     }
@@ -869,6 +907,63 @@ mod tests {
         let hits = filter_entries(&tree(), "编辑");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].item().unwrap().children.len(), 2);
+    }
+
+    /// 展开着的子菜单里删掉 / 拖走当前那一项后按 id 重收菜单：子菜单应保持展开，
+    /// 不能整个折叠回父级（群友反馈「删除一次就折叠起来」）。
+    #[test]
+    fn reload_keeps_an_open_submenu_when_the_deleted_item_is_gone() {
+        let parent = MenuEntry::Item(
+            MenuItem::new("p", "父项").submenu(vec![MenuEntry::Item(
+                MenuItem::new("p1", "子项1"),
+            )]),
+        );
+        let mut state = MenuState::new(vec![parent.clone()]);
+        state.path = vec![0, 0];
+        state.scroll = vec![0.0, 0.0];
+        // 模拟「子和父还在，但 ids 里那一项已经被删除」：树里只剩另一个子项
+        state.menu = vec![MenuEntry::Item(
+            MenuItem::new("p", "父项").submenu(vec![MenuEntry::Item(
+                MenuItem::new("p2", "子项2"),
+            )]),
+        )];
+        state.restore_path_ids(&["p".to_string(), "p1".to_string()]);
+        assert_eq!(state.path.len(), 2, "父级子菜单应保持展开");
+        assert_eq!(state.path[0], 0);
+        assert_eq!(state.path[1], 0, "落到剩下的第一个子项上");
+    }
+
+    /// 拖动一个当前展开着的子菜单前：先把它收起。
+    #[test]
+    fn collapse_for_ids_closes_the_expanded_submenu_being_dragged() {
+        let mut state = MenuState::new(vec![
+            MenuEntry::Item(
+                MenuItem::new("p", "父项").submenu(vec![MenuEntry::Item(
+                    MenuItem::new("p1", "子项1"),
+                )]),
+            ),
+            MenuEntry::Item(MenuItem::new("q", "另一项")),
+        ]);
+        state.path = vec![0, 0];
+        state.scroll = vec![0.0, 0.0];
+        assert!(!state.collapse_for_ids(&["q".to_string()]));
+        assert_eq!(state.path.len(), 2);
+        assert!(state.collapse_for_ids(&["p".to_string()]));
+        assert_eq!(state.path, vec![0], "只收起被拖的那一项的展开");
+        assert_eq!(state.scroll.len(), 1);
+    }
+
+    #[test]
+    fn separators_and_labels_are_not_selectable_but_carry_ids() {
+        let entry = MenuEntry::Label {
+            id: "lbl-1".into(),
+            text: "分组".into(),
+        };
+        assert!(!entry.is_selectable());
+        assert_eq!(entry.edit_id(), Some("lbl-1"));
+        let sep = MenuEntry::Separator("sep-1".into());
+        assert!(!sep.is_selectable());
+        assert_eq!(sep.edit_id(), Some("sep-1"));
     }
 
     #[test]

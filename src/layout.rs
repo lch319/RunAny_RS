@@ -107,9 +107,9 @@ pub const COLUMN_GAP: f32 = 6.0;
 pub fn entry_height(entry: &MenuEntry) -> f32 {
     match entry {
         // 多列符不占行：它的作用是「这里断开另起一列」
-        MenuEntry::ColumnBreak => 0.0,
-        MenuEntry::Separator => separator_height(),
-        MenuEntry::Label(_) => label_height(),
+        MenuEntry::ColumnBreak(_) => 0.0,
+        MenuEntry::Separator(_) => separator_height(),
+        MenuEntry::Label { .. } => label_height(),
         MenuEntry::Item(_) => row_height(),
     }
 }
@@ -122,7 +122,7 @@ pub fn groups(entries: &[MenuEntry]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut start = 0;
     for (idx, entry) in entries.iter().enumerate() {
-        if matches!(entry, MenuEntry::ColumnBreak) {
+        if matches!(entry, MenuEntry::ColumnBreak(_)) {
             // 连着两个多列符（中间什么都没有）会切出空段，跳过
             if idx > start {
                 out.push((start, idx));
@@ -683,12 +683,12 @@ mod tests {
         let entries = vec![
             MenuEntry::Item(MenuItem::new("a", "a")),
             MenuEntry::Item(MenuItem::new("b", "b")),
-            MenuEntry::ColumnBreak,
+            MenuEntry::column_break(),
             MenuEntry::Item(MenuItem::new("c", "c")),
         ];
         // 多列符自己不占行，也不能被选中
-        assert_eq!(entry_height(&MenuEntry::ColumnBreak), 0.0);
-        assert!(!MenuEntry::ColumnBreak.is_selectable());
+        assert_eq!(entry_height(&MenuEntry::column_break()), 0.0);
+        assert!(!MenuEntry::column_break().is_selectable());
         assert_eq!(groups(&entries), vec![(0, 2), (3, 4)]);
         assert_eq!(column_count(&entries), 2);
         // 卡片宽 = 各段宽度之和 + 段间留白（列宽多少由设置决定，这里只验口径）
@@ -721,9 +721,9 @@ mod tests {
         let entries = vec![
             MenuEntry::Item(MenuItem::new("a", "a")),
             MenuEntry::Item(MenuItem::new("b", "b")),
-            MenuEntry::ColumnBreak,
+            MenuEntry::column_break(),
             MenuEntry::Item(MenuItem::new("c", "c")),
-            MenuEntry::ColumnBreak,
+            MenuEntry::column_break(),
             MenuEntry::Item(MenuItem::new("d", "d")),
         ];
         let widths = vec![100.0, 140.0, 120.0];
@@ -750,9 +750,9 @@ mod tests {
     fn the_submenu_left_edge_follows_the_items_column() {
         let entries = vec![
             MenuEntry::Item(MenuItem::new("a", "a")),
-            MenuEntry::ColumnBreak,
+            MenuEntry::column_break(),
             MenuEntry::Item(MenuItem::new("b", "b")),
-            MenuEntry::ColumnBreak,
+            MenuEntry::column_break(),
             MenuEntry::Item(MenuItem::new("c", "c")),
         ];
         let widths = vec![100.0, 140.0, 120.0];
@@ -788,7 +788,7 @@ mod tests {
         let long = MenuEntry::Item(MenuItem::new("b", "保存桌面壁纸到图片文件夹"));
         let entries = vec![
             short.clone(),
-            MenuEntry::ColumnBreak,
+            MenuEntry::column_break(),
             long.clone(),
         ];
         let widths = auto_column_widths(&entries, &estimate_width, 120.0, 400.0);
@@ -798,7 +798,7 @@ mod tests {
             "长名字那一列要更宽：{widths:?}"
         );
         // 单列里只有一项时按它自己算；相同内容的两列一样宽
-        let same = auto_column_widths(&[long.clone(), MenuEntry::ColumnBreak, long], &estimate_width, 120.0, 400.0);
+        let same = auto_column_widths(&[long.clone(), MenuEntry::column_break(), long], &estimate_width, 120.0, 400.0);
         assert_eq!(same[0], same[1]);
         // 超长名字被「最大列宽」截住，不会把菜单拉出屏幕
         let huge = MenuEntry::Item(MenuItem::new("c", "超级长的菜单项名字".repeat(20)));
@@ -822,14 +822,14 @@ mod tests {
     #[test]
     fn empty_segments_are_skipped() {
         let entries = vec![
-            MenuEntry::ColumnBreak,
+            MenuEntry::column_break(),
             MenuEntry::Item(MenuItem::new("a", "a")),
-            MenuEntry::ColumnBreak,
-            MenuEntry::ColumnBreak,
+            MenuEntry::column_break(),
+            MenuEntry::column_break(),
         ];
         assert_eq!(groups(&entries), vec![(1, 2)]);
         // 极端情况：整层只有一个多列符 —— 也得给出一段，别让调用方拿到空 vec
-        assert_eq!(groups(&[MenuEntry::ColumnBreak]), vec![(0, 0)]);
+        assert_eq!(groups(&[MenuEntry::column_break()]), vec![(0, 0)]);
     }
 
     /// 一条命中都没有时，卡片也必须留得下一行（放「没有匹配的项」）。

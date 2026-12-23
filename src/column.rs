@@ -422,7 +422,7 @@ impl ColumnView {
         crate::popup::run_ctx_command(&command, &id, cx);
     }
 
-    fn click(&mut self, idx: usize, cx: &mut Context<Self>) {
+    fn click(&mut self, idx: usize, event: &ClickEvent, cx: &mut Context<Self>) {
         // 点的这一行列属于哪张菜单，就把「当前菜单」切到那张：
         // 行上的 click 不一定冒泡到卡片根，不在这里对齐，
         // 后面 `finish` 判「这张置顶没置顶」就会拿另一张的状态（用户报的正是这个）
@@ -445,7 +445,7 @@ impl ColumnView {
                 self.edit_swallow_click = false;
                 return;
             }
-            self.edit_click(idx, cx);
+            self.edit_click_entry(idx, event, cx);
             return;
         }
         let state = self.state.clone();
@@ -461,8 +461,48 @@ impl ColumnView {
         }
     }
 
-    /// 右键某一项：普通模式弹「编辑 / 隐藏 / 删除」；编辑模式弹布局编辑菜单
-    /// （编辑 / 复制 / 粘贴 / 删除 / 添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符）。
+    /// 编辑模式：这一行右侧还紧挨着的分隔线 / 分隔标记 / 多列符（ids）——右键菜单里
+    /// 给个删除入口。它们自己现在也能直接右键了，这里只补充「上下相邻」的。
+    fn edit_neighbor_specials(&self, idx: usize, cx: &Context<Self>) -> Vec<(String, String)> {
+        let snapshot = self.state.read(cx);
+        let entries = snapshot.entries(self.level);
+        let current_id = entries.get(idx).and_then(|entry| entry.edit_id());
+        let classify = |entry: &MenuEntry| -> Option<&'static str> {
+            match entry {
+                MenuEntry::Separator(_) => Some("分隔线"),
+                MenuEntry::Label { .. } => Some("分隔标记"),
+                MenuEntry::ColumnBreak(_) => Some("多列符"),
+                MenuEntry::Item(_) => None,
+            }
+        };
+        let prev = idx
+            .checked_sub(1)
+            .and_then(|i| entries.get(i))
+            .and_then(|entry| {
+                classify(entry).map(|kind| {
+                    (entry.edit_id().unwrap_or_default().to_string(), kind, true)
+                })
+            });
+        let next = entries.get(idx + 1).and_then(|entry| {
+            classify(entry).map(|kind| (entry.edit_id().unwrap_or_default().to_string(), kind, false))
+        });
+        let both = prev.is_some() && next.is_some();
+        let mut out = Vec::new();
+        for (id, kind, is_prev) in prev.into_iter().chain(next) {
+            if id.is_empty() || Some(id.as_str()) == current_id {
+                continue;
+            }
+            let label = match (both, is_prev) {
+                (true, true) => format!("删除上方{kind}"),
+                (true, false) => format!("删除下方{kind}"),
+                (false, _) => format!("删除{kind}"),
+            };
+            out.push((id, label));
+        }
+        out
+    }
+
+    /// 右键某一项（普通菜单项或分隔线 / 分隔标记 / 多列符）。
     fn context(&mut self, idx: usize, cx: &mut Context<Self>) {
         if crate::popup::is_frozen() {
             crate::quick_menu::close_raw();
@@ -470,14 +510,20 @@ impl ColumnView {
             return;
         }
         let editing = self.state.read(cx).edit_mode();
-        let id = self
-            .state
-            .read(cx)
-            .item_at(self.level, idx)
-            .map(|item| item.id.to_string());
+        let id = {
+            let snapshot = self.state.read(cx);
+            if editing {
+                snapshot.edit_id_at(self.level, idx).map(str::to_string)
+            } else {
+                snapshot
+                    .item_at(self.level, idx)
+                    .map(|item| item.id.to_string())
+            }
+        };
         if let Some(id) = id {
             if editing {
-                crate::popup::open_edit_item_context(cx, &id);
+                let neighbors = self.edit_neighbor_specials(idx, cx);
+                crate::popup::open_edit_item_context(cx, &id, &neighbors);
             } else {
                 popup::open_item_context(cx, &id);
             }
@@ -616,15 +662,68 @@ impl ColumnView {
 
     // ---- 编辑模式：所见即所得拖拽布局 ----
 
-    /// 编辑模式下点了一下菜单项：叶子不执行（免得误触），只选中；父项展开 / 收起子列。
-    fn edit_click(&mut self, idx: usize, cx: &mut Context<Self>) {
+    /// 编辑模式下点了一下（菜单项 / 分隔线 / 分隔标记 / 多列符）：
+    /// - 普通点击：叶子只选中，父项展开 / 收起子列；分隔标题双击直接编辑文字；
+    /// - Ctrl+点击：加选 / 取消选中（批量拖动、批量删除用）；
+    /// - Shift+点击：把同一列里从锚点到这一行的条目整段选中。
+    fn edit_click_entry(&mut self, idx: usize, event: &ClickEvent, cx: &mut Context<Self>) {
         let level = self.level;
+        self.cancel_armed_at = None;
+        let Some(id) = self
+            .state
+            .read(cx)
+            .edit_id_at(level, idx)
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let modifiers = event.modifiers();
+        let clicks = match event {
+            ClickEvent::Mouse(mouse) => mouse.up.click_count,
+            ClickEvent::Touch(touch) => touch.tap_count,
+            ClickEvent::Keyboard(_) => 1,
+        };
+        // 分隔标记：双击直接弹文字输入框（和设置页里双击一样）
+        let is_label = matches!(
+            self.state.read(cx).entries(level).get(idx),
+            Some(MenuEntry::Label { .. })
+        );
+        if is_label && clicks >= 2 && !modifiers.control && !modifiers.shift {
+            let text = self
+                .state
+                .read(cx)
+                .entries(level)
+                .get(idx)
+                .and_then(|entry| match entry {
+                    MenuEntry::Label { text, .. } => Some(text.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            crate::label_ui::open(&id, &text, cx);
+            return;
+        }
+        if modifiers.shift && crate::menu_edit::selection_anchor().is_some() {
+            self.edit_select_range(idx, &id, cx);
+            cx.notify();
+            return;
+        }
+        if modifiers.control || modifiers.platform {
+            crate::menu_edit::toggle_selected(&id);
+            cx.notify();
+            return;
+        }
+        // 普通点击：选中只剩这一项，然后照旧处理子菜单展开 / 收起
+        crate::menu_edit::select_only(&id);
         let state = self.state.clone();
         let has = state.read(cx).has_children(level, idx);
+        if !has {
+            cx.notify();
+            return;
+        }
         let open = state.read(cx).path.get(level) == Some(&idx)
             && state.read(cx).columns() > level + 1;
         let changed = state.update(cx, |state, cx| {
-            let changed = if has && open {
+            let changed = if open {
                 // 再点一次已经展开的子菜单 → 收起它的子列（这一行保持选中）
                 state.path.truncate(level + 1);
                 state.scroll.truncate(level + 1);
@@ -645,19 +744,62 @@ impl ColumnView {
         }
     }
 
-    /// 编辑模式下在某一项上按下左键：记下起点，等拖过阈值才开始拖。
-    fn edit_press(&mut self, idx: usize, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
-        if !self.state.read(cx).edit_mode() {
+    /// Shift+点击：同一「视觉列」里从锚点到这一行整段选中（不可选的条目也一起选，
+    /// 方便连同分隔线 / 分隔标记一起拖走）。
+    fn edit_select_range(&mut self, idx: usize, id: &str, cx: &mut Context<Self>) {
+        let anchor = crate::menu_edit::selection_anchor();
+        let snapshot = self.state.read(cx);
+        let entries = snapshot.entries(self.level);
+        let anchor_idx = anchor.as_deref().and_then(|anchor| {
+            entries
+                .iter()
+                .position(|entry| entry.edit_id() == Some(anchor))
+        });
+        let Some(anchor_idx) = anchor_idx else {
+            crate::menu_edit::select_only(id);
+            return;
+        };
+        let (ga, ..) = layout::group_of(entries, anchor_idx);
+        let (gb, ..) = layout::group_of(entries, idx);
+        if ga != gb {
+            crate::menu_edit::select_only(id);
             return;
         }
+        let (from, to) = if anchor_idx <= idx {
+            (anchor_idx, idx)
+        } else {
+            (idx, anchor_idx)
+        };
+        let ids: Vec<String> = entries[from..=to]
+            .iter()
+            .filter_map(|entry| entry.edit_id().map(str::to_string))
+            .collect();
+        crate::menu_edit::select_range(ids);
+    }
+
+    /// 编辑模式下在某一项上按下左键：记下起点，等拖过阈值才开始拖。
+    fn edit_press(&mut self, idx: usize, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let Some(id) = self
             .state
             .read(cx)
-            .item_at(self.level, idx)
-            .map(|item| item.id.to_string())
+            .edit_id_at(self.level, idx)
+            .map(str::to_string)
         else {
             return;
         };
+        self.edit_press_entry(idx, id, pos, cx);
+    }
+
+    fn edit_press_entry(
+        &mut self,
+        idx: usize,
+        id: String,
+        pos: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.read(cx).edit_mode() {
+            return;
+        }
         // 只有设置里真能找到的项才拖得动（抓到的选中内容 / 最近运行这些临时项不动）
         if crate::settings::read(|settings| settings.find_path(&id)).is_none() {
             return;
@@ -679,7 +821,7 @@ impl ColumnView {
     fn edit_drag_move(
         &mut self,
         event: &MouseMoveEvent,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) {
         // 拖动中源窗口可能被别的列窗口接管事件（子菜单自动展开后捕获会过去），
@@ -709,8 +851,8 @@ impl ColumnView {
             if self
                 .state
                 .read(cx)
-                .item_at(self.level, idx)
-                .map(|item| item.id.to_string())
+                .edit_id_at(self.level, idx)
+                .map(str::to_string)
                 .as_deref()
                 != Some(id.as_str())
             {
@@ -722,10 +864,43 @@ impl ColumnView {
             self.pending = None;
             self.hover_task = None;
             self.blank_task = None;
-            crate::menu_edit::begin(self.menu_index, &id);
+            // 拖的这项在批量选择里 → 整批一起拖；否则只拖它自己（并把选择收成它）
+            let mut ids = if crate::menu_edit::selected_count() > 1
+                && crate::menu_edit::is_selected(&id)
+            {
+                crate::menu_edit::selection()
+            } else {
+                crate::menu_edit::select_only(&id);
+                vec![id.clone()]
+            };
+            // 按菜单树里的原始顺序排（相对次序在批量插入时要保持）
+            let mut ordered: Vec<(Vec<usize>, String)> = ids
+                .iter()
+                .filter_map(|one| {
+                    crate::settings::read(|settings| settings.find_path(one))
+                        .map(|path| (path, one.clone()))
+                })
+                .collect();
+            ordered.sort();
+            ids = ordered.into_iter().map(|(_, one)| one).collect();
+            if ids.is_empty() {
+                ids.push(id.clone());
+            }
+            crate::menu_edit::begin(self.menu_index, &ids);
             crate::tooltip::hide_now();
+            // 用户要求：拖动一个当前正展开着的子菜单时，先把它的展开收起来再拖
+            let collapsed = self.state.update(cx, |state, cx| {
+                let changed = state.collapse_for_ids(&ids);
+                if changed {
+                    cx.notify();
+                }
+                changed
+            });
             let state = self.state.clone();
             state.update(cx, |_, cx| cx.notify());
+            if collapsed {
+                crate::popup::sync(cx);
+            }
             // 拖出窗口后窗口事件会丢：起一条 30ms 的全局光标轮询算落点 / 兜底松开
             crate::popup::start_edit_drag_poll(self.menu_index, cx);
         }
@@ -806,7 +981,12 @@ impl Render for ColumnView {
         if !cancel_armed {
             self.cancel_armed_at = None;
         }
-        let drag_source_id = crate::menu_edit::source_id(self.menu_index);
+        let drag_source_ids = crate::menu_edit::source_ids(self.menu_index);
+        let multi_selection: Vec<String> = if editing {
+            crate::menu_edit::selection()
+        } else {
+            Vec::new()
+        };
         let edit_hint = crate::menu_edit::hint_for(self.menu_index, level);
 
         // 能显示多少行、能滚多远
@@ -880,20 +1060,23 @@ impl Render for ColumnView {
                 let row_idx = start + idx;
                 stack = stack.child(match entry {
                     MenuEntry::Item(item) => {
-                        let drag_source = drag_source_id
-                            .as_deref()
-                            .map(|id| id == item.id.as_ref())
-                            .unwrap_or(false);
+                        let drag_source = drag_source_ids
+                            .iter()
+                            .any(|id| id == item.id.as_ref());
                         let drop = edit_hint
                             .as_ref()
                             .filter(|hint| hint.target_id == item.id.as_ref())
                             .map(|hint| hint.kind);
+                        let multi_selected = multi_selection
+                            .iter()
+                            .any(|id| id.as_str() == item.id.as_ref());
                         row(
                             level,
                             row_idx,
                             item,
                             selected == Some(row_idx),
                             editing,
+                            multi_selected,
                             drag_source,
                             drop,
                             row_w,
@@ -901,9 +1084,46 @@ impl Render for ColumnView {
                             cx,
                         )
                     }
-                    MenuEntry::Separator => separator(),
-                    MenuEntry::Label(text) => label_row(text),
-                    MenuEntry::ColumnBreak => div().into_any_element(),
+                    MenuEntry::Separator(id) if editing => {
+                        let id = id.to_string();
+                        let drag_source = drag_source_ids.iter().any(|one| *one == id);
+                        let multi_selected = multi_selection.iter().any(|one| *one == id);
+                        let drop = edit_hint
+                            .as_ref()
+                            .filter(|hint| hint.target_id == id)
+                            .map(|hint| hint.kind);
+                        edit_separator_row(
+                            level,
+                            row_idx,
+                            &id,
+                            multi_selected,
+                            drag_source,
+                            drop,
+                            cx,
+                        )
+                    }
+                    MenuEntry::Separator(_) => separator(),
+                    MenuEntry::Label { id, text } if editing => {
+                        let id = id.to_string();
+                        let drag_source = drag_source_ids.iter().any(|one| *one == id);
+                        let multi_selected = multi_selection.iter().any(|one| *one == id);
+                        let drop = edit_hint
+                            .as_ref()
+                            .filter(|hint| hint.target_id == id)
+                            .map(|hint| hint.kind);
+                        edit_label_row(
+                            level,
+                            row_idx,
+                            &id,
+                            text,
+                            multi_selected,
+                            drag_source,
+                            drop,
+                            cx,
+                        )
+                    }
+                    MenuEntry::Label { text, .. } => label_row(text),
+                    MenuEntry::ColumnBreak(_) => div().into_any_element(),
                 });
             }
             stacks.push(stack.into_any_element());
@@ -923,6 +1143,24 @@ impl Render for ColumnView {
                         .bg(theme::border())
                         .into_any_element(),
                 );
+                // 编辑模式：多列符本身没有行高、看不见也点不着 —— 在列间缝里
+                // 放一个可拖动 / 可右键的小把手（「⋮」），拖它 = 移动多列符
+                if editing {
+                    if let Some(MenuEntry::ColumnBreak(id)) = entries.get(end) {
+                        let id = id.to_string();
+                        let drag_source = drag_source_ids.iter().any(|one| *one == id);
+                        let multi_selected = multi_selection.iter().any(|one| *one == id);
+                        stacks.push(edit_column_break_handle(
+                            level,
+                            end,
+                            &id,
+                            left + panel + layout::COLUMN_GAP / 2.0,
+                            multi_selected,
+                            drag_source,
+                            cx,
+                        ));
+                    }
+                }
             }
             left = next_left;
         }
@@ -1136,16 +1374,29 @@ fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnVi
             )
             .child(glyph)
     };
+    let selected_count = crate::menu_edit::selected_count();
     let (lead, text, text_color) = if cancel_armed {
         (
             "⚠",
-            crate::i18n::t("再点一次 ✕ 将不保存已更改内容"),
+            crate::i18n::t("再点一次 ✕ 将不保存已更改内容").to_string(),
             theme::danger(),
+        )
+    } else if selected_count > 1 {
+        (
+            "✎",
+            format!(
+                "{} {} {} · {}",
+                crate::i18n::t("已选"),
+                selected_count,
+                crate::i18n::t("项"),
+                crate::i18n::t("拖动批量移动 / 右键或 Delete 批量删除"),
+            ),
+            theme::accent(),
         )
     } else {
         (
             "✎",
-            crate::i18n::t("编辑模式 · 拖动调整布局"),
+            crate::i18n::t("编辑模式 · 拖动调整布局 · Ctrl+点击多选").to_string(),
             theme::text_primary(),
         )
     };
@@ -1599,6 +1850,7 @@ fn row(
     item: &MenuItem,
     highlighted: bool,
     editing: bool,
+    multi_selected: bool,
     drag_source: bool,
     drop: Option<DropKind>,
     row_w: f32,
@@ -1618,13 +1870,17 @@ fn row(
         .px(px(8.0))
         .rounded(px(6.0))
         .cursor_pointer()
-        .bg(if drop == Some(DropKind::Into) {
+        .bg(if drop == Some(DropKind::Into) || multi_selected {
             theme::accent_soft()
         } else if highlighted {
             theme::row_selected()
         } else {
             rgba(0x00000000)
         })
+        .when(
+            multi_selected && drop != Some(DropKind::Into),
+            |style| style.border_1().border_color(theme::accent()),
+        )
         .when(drop == Some(DropKind::Into), |style| {
             style.border_1().border_color(theme::accent())
         })
@@ -1656,8 +1912,8 @@ fn row(
                 crate::tooltip::nudge(cx, &tip_id_nudged);
             }
         }))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-            this.click(idx, cx);
+        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+            this.click(idx, event, cx);
         }))
         // 修饰键 + 左键 / 鼠标中键：直接执行右键菜单里的某一条（设置里配）
         .on_mouse_down(
@@ -1864,6 +2120,203 @@ fn fit_label(
     }
     out.push('…');
     out
+}
+
+/// 编辑模式下分隔线 / 分隔标记 / 多列符的外壳：可悬停高亮、可点选、可拖动、可右键，
+/// 支持批量选择与落点提示（分隔线这些以前只是一行画死的 div，编辑模式里完全碰不到）。
+fn edit_special_shell(
+    level: usize,
+    idx: usize,
+    id: &str,
+    height: f32,
+    multi_selected: bool,
+    drag_source: bool,
+    drop: Option<DropKind>,
+    cx: &Context<ColumnView>,
+) -> gpui::Stateful<gpui::Div> {
+    let press_id = id.to_string();
+    div()
+        .id(ElementId::Name(
+            format!("menu-edit-special-{level}-{idx}").into(),
+        ))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(height))
+        .mx(px(4.0))
+        .px(px(10.0))
+        .rounded(px(5.0))
+        .cursor_pointer()
+        .bg(if drop == Some(DropKind::Into) || multi_selected {
+            theme::accent_soft()
+        } else {
+            rgba(0x00000000)
+        })
+        .when(
+            multi_selected && drop != Some(DropKind::Into),
+            |style| style.border_1().border_color(theme::accent()),
+        )
+        .when(drop == Some(DropKind::Before), |style| {
+            style.border_t_2().border_color(theme::accent())
+        })
+        .when(drop == Some(DropKind::After), |style| {
+            style.border_b_2().border_color(theme::accent())
+        })
+        .when(drag_source, |style| style.opacity(0.35))
+        .hover(|style| style.bg(theme::row_selected()))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                this.edit_press_entry(idx, press_id.clone(), event.position, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                this.context(idx, cx);
+            }),
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+            this.click(idx, event, cx);
+        }))
+}
+
+/// 编辑模式下的分隔线：和普通菜单一样一条线，但整行可点选 / 可拖动。
+fn edit_separator_row(
+    level: usize,
+    idx: usize,
+    id: &str,
+    multi_selected: bool,
+    drag_source: bool,
+    drop: Option<DropKind>,
+    cx: &Context<ColumnView>,
+) -> AnyElement {
+    edit_special_shell(
+        level,
+        idx,
+        id,
+        layout::separator_height(),
+        multi_selected,
+        drag_source,
+        drop,
+        cx,
+    )
+    .child(
+        div()
+            .flex_1()
+            .h(px(1.0))
+            .bg(if multi_selected {
+                theme::accent()
+            } else {
+                theme::separator()
+            }),
+    )
+    .into_any_element()
+}
+
+/// 编辑模式下的分隔标记（分组标题）：可点选 / 可拖动，双击或右键「编辑」改文字。
+fn edit_label_row(
+    level: usize,
+    idx: usize,
+    id: &str,
+    text: &gpui::SharedString,
+    multi_selected: bool,
+    drag_source: bool,
+    drop: Option<DropKind>,
+    cx: &Context<ColumnView>,
+) -> AnyElement {
+    edit_special_shell(
+        level,
+        idx,
+        id,
+        layout::label_height(),
+        multi_selected,
+        drag_source,
+        drop,
+        cx,
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(px(10.0))
+            .text_color(if multi_selected {
+                theme::accent()
+            } else {
+                theme::ui_text_tertiary()
+            })
+            .child(text.clone()),
+    )
+    .child(
+        div()
+            .flex_none()
+            .text_size(px(9.0))
+            .text_color(theme::ui_text_tertiary())
+            .child("✎"),
+    )
+    .into_any_element()
+}
+
+/// 编辑模式下多列符的把手：长在两列之间的缝隙里（「⋮」），拖它 = 移动多列符，
+/// 右键 = 编辑菜单（删除 / 添加等）。
+fn edit_column_break_handle(
+    level: usize,
+    idx: usize,
+    id: &str,
+    center_x: f32,
+    multi_selected: bool,
+    drag_source: bool,
+    cx: &Context<ColumnView>,
+) -> AnyElement {
+    let press_id = id.to_string();
+    div()
+        .id(ElementId::Name(
+            format!("menu-edit-colbreak-{level}-{idx}").into(),
+        ))
+        .occlude()
+        .absolute()
+        .left(px(center_x - 7.0))
+        .top(px(layout::row_top(level) + 6.0))
+        .w(px(14.0))
+        .h(px(30.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .bg(if multi_selected {
+            theme::accent_soft()
+        } else {
+            theme::surface_hover()
+        })
+        .border_1()
+        .border_color(if multi_selected {
+            theme::accent()
+        } else {
+            theme::border_strong()
+        })
+        .cursor_pointer()
+        .when(drag_source, |style| style.opacity(0.35))
+        .hover(|style| style.bg(theme::row_selected()))
+        .text_size(px(11.0))
+        .text_color(theme::ui_text_secondary())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                this.edit_press_entry(idx, press_id.clone(), event.position, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                this.context(idx, cx);
+            }),
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+            this.click(idx, event, cx);
+        }))
+        .child("⋮")
+        .into_any_element()
 }
 
 /// 「分隔标记」：一行小字分组标题（**不画尾线** —— 用户明确要求）。

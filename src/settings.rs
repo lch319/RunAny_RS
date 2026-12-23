@@ -1336,13 +1336,16 @@ impl ItemSetting {
         assigned: Option<char>,
     ) -> MenuEntry {
         if self.kind == ItemKind::Label {
-            return MenuEntry::Label(self.label.clone().into());
+            return MenuEntry::Label {
+                id: self.id.clone().into(),
+                text: self.label.clone().into(),
+            };
         }
         if self.kind == ItemKind::Separator {
             if self.column_break {
-                return MenuEntry::ColumnBreak;
+                return MenuEntry::ColumnBreak(self.id.clone().into());
             }
-            return MenuEntry::Separator;
+            return MenuEntry::Separator(self.id.clone().into());
         }
         let badges = self.show_badges.unwrap_or(show_badges);
         let shortcuts = self.show_shortcuts.unwrap_or(show_shortcuts);
@@ -3635,27 +3638,27 @@ impl MenuSettings {
             })
             // 连续分隔线只留一根（关掉中间项之后很容易出现）
             .fold(Vec::new(), |mut acc: Vec<MenuEntry>, entry| {
-                let is_sep = matches!(entry, MenuEntry::Separator);
-                if is_sep && matches!(acc.last(), Some(MenuEntry::Separator) | None) {
+                let is_sep = matches!(entry, MenuEntry::Separator(_));
+                if is_sep && matches!(acc.last(), Some(MenuEntry::Separator(_)) | None) {
                     return acc;
                 }
                 acc.push(entry);
                 acc
             });
         // 末尾吊着一根分隔线不好看
-        while matches!(entries.last(), Some(MenuEntry::Separator)) {
+        while matches!(entries.last(), Some(MenuEntry::Separator(_))) {
             entries.pop();
         }
         // 多列符：开头 / 结尾 / 连着两根都没有意义（放出来就是一条空列），
         // 顺手收掉，省得作者在树里删了半天还留一条看不见的空列。
-        while matches!(entries.first(), Some(MenuEntry::ColumnBreak)) {
+        while matches!(entries.first(), Some(MenuEntry::ColumnBreak(_))) {
             entries.remove(0);
         }
-        while matches!(entries.last(), Some(MenuEntry::ColumnBreak)) {
+        while matches!(entries.last(), Some(MenuEntry::ColumnBreak(_))) {
             entries.pop();
         }
         entries.dedup_by(|a, b| {
-            matches!(a, MenuEntry::ColumnBreak) && matches!(b, MenuEntry::ColumnBreak)
+            matches!(a, MenuEntry::ColumnBreak(_)) && matches!(b, MenuEntry::ColumnBreak(_))
         });
         entries
     }
@@ -4488,6 +4491,82 @@ impl MenuSettings {
         // 落点的父级变成子菜单、原父级要不要降级，都交给 normalize
         self.normalize_tree();
         true
+    }
+
+    /// 编辑模式**批量拖动**：把 `ids` 这几项按它们在树里的原始顺序挪到
+    /// `anchor_id` 的前面 / 后面 / 里面（锚点位置在移动过程中动态重找）。
+    ///
+    /// - 同时选了父项和它的子项时，子项跟着父项一起走，不单独再挪；
+    /// - 锚点在被拖的子树里（或就是被拖的项）就跳过它，不会把东西挪进自己；
+    /// - 返回有没有至少挪动一项。
+    pub fn move_many_to(
+        &mut self,
+        ids: &[String],
+        anchor_id: &str,
+        kind: crate::menu_edit::DropKind,
+    ) -> bool {
+        use crate::menu_edit::DropKind;
+        // 原始树里的顺序：先按路径排序，批量插进同一位置时相对次序不变
+        let mut ordered: Vec<(Vec<usize>, String)> = ids
+            .iter()
+            .filter_map(|id| self.find_path(id).map(|path| (path, id.clone())))
+            .collect();
+        ordered.sort_by(|a, b| a.0.cmp(&b.0));
+        let paths: Vec<Vec<usize>> = ordered.iter().map(|(path, _)| path.clone()).collect();
+        let mut anchor = anchor_id.to_string();
+        let mut moved_any = false;
+        for (index, (_, id)) in ordered.into_iter().enumerate() {
+            // 选中的父项也会被挪：它的子孙跟着一起走，不单独处理
+            if paths
+                .iter()
+                .enumerate()
+                .any(|(other, parent)| other != index && paths[index].starts_with(parent))
+            {
+                continue;
+            }
+            // 前一项挪完下标会变：每次按 id 重新找当前路径
+            let Some(path) = self.find_path(&id) else {
+                continue;
+            };
+            let Some(anchor_path) = self.find_path(&anchor) else {
+                continue;
+            };
+            if anchor_path.starts_with(&path) || anchor_path == path {
+                continue;
+            }
+            let target = match kind {
+                DropKind::Before => DropTarget::Before(anchor_path),
+                DropKind::After => DropTarget::After(anchor_path),
+                DropKind::Into => DropTarget::Into(anchor_path),
+            };
+            if self.move_node(&path, &target) {
+                moved_any = true;
+                // 连续插到「后面」时，下一个要插到刚挪过去那一项后面，才保持原顺序
+                if kind == DropKind::After {
+                    anchor = id;
+                }
+            }
+        }
+        moved_any
+    }
+
+    /// 编辑模式**批量删除**：按 id 删掉这些节点（连同各自子树）。
+    /// 返回删掉了几项。先删深层的 / 靠后的，避免下标错位。
+    pub fn remove_many(&mut self, ids: &[String]) -> usize {
+        let mut paths: Vec<Vec<usize>> = ids
+            .iter()
+            .filter_map(|id| self.find_path(id))
+            .collect();
+        paths.sort();
+        paths.reverse();
+        let mut removed = 0usize;
+        for path in paths {
+            if self.node(&path).is_some() {
+                self.remove_at(&path);
+                removed += 1;
+            }
+        }
+        removed
     }
 
     /// 把子菜单**还原成普通菜单项**：子项收进 `parked_children`（看不见，但没丢）。
@@ -5515,7 +5594,7 @@ pub fn submenu_entries(id: &str) -> Vec<MenuEntry> {
     if let Some(entry) = crate::selection::menu_entry() {
         entries.insert(0, entry);
         if read(|settings| settings.show_separators) && entries.len() > 1 {
-            entries.insert(1, MenuEntry::Separator);
+            entries.insert(1, MenuEntry::separator());
         }
     }
     // 快捷键直接呼出的子菜单里要不要也带「最近运行」（设置里可关）
@@ -5551,7 +5630,7 @@ pub fn append_show_all(entries: &mut Vec<MenuEntry>) {
                 || item.label.contains("完整菜单")
                 || item.label.to_ascii_lowercase().contains("full menu")
         }
-        MenuEntry::Separator | MenuEntry::ColumnBreak | MenuEntry::Label(_) => false,
+        MenuEntry::Separator(_) | MenuEntry::ColumnBreak(_) | MenuEntry::Label { .. } => false,
     });
     if already {
         return;
@@ -5562,12 +5641,12 @@ pub fn append_show_all(entries: &mut Vec<MenuEntry>) {
         EdgePlacement::Top => {
             entries.insert(0, MenuEntry::Item(all));
             if separators && entries.len() > 1 {
-                entries.insert(1, MenuEntry::Separator);
+                entries.insert(1, MenuEntry::separator());
             }
         }
         EdgePlacement::Bottom => {
             if separators && !entries.is_empty() {
-                entries.push(MenuEntry::Separator);
+                entries.push(MenuEntry::separator());
             }
             entries.push(MenuEntry::Item(all));
         }
@@ -6444,7 +6523,7 @@ pub fn append_favorites(entries: &mut Vec<MenuEntry>) {
         entries.insert(0, entry);
     }
     if separators && entries.len() > count {
-        entries.insert(count, MenuEntry::Separator);
+        entries.insert(count, MenuEntry::separator());
     }
 }
 
@@ -6490,12 +6569,12 @@ pub fn append_recent(entries: &mut Vec<MenuEntry>) {
                 entries.insert(0, entry);
             }
             if separators && entries.len() > count {
-                entries.insert(count, MenuEntry::Separator);
+                entries.insert(count, MenuEntry::separator());
             }
         }
         EdgePlacement::Bottom => {
             if separators && !entries.is_empty() {
-                entries.push(MenuEntry::Separator);
+                entries.push(MenuEntry::separator());
             }
             entries.extend(list);
         }
@@ -6685,7 +6764,7 @@ fn item_context_menu_of(settings: &MenuSettings, id: &str) -> Vec<MenuEntry> {
             ));
         }    }
     if item.kind != ItemKind::Separator {
-        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::separator());
         entries.push(ctx_entry(
             format!("__ctx:delete:{id}"),
             crate::i18n::t("删除这一项").to_string(),
@@ -8226,7 +8305,7 @@ mod tests {
         assert_eq!(labels(&menu), vec!["A", "B"]);
         let breaks = menu
             .iter()
-            .filter(|entry| matches!(entry, MenuEntry::ColumnBreak))
+            .filter(|entry| matches!(entry, MenuEntry::ColumnBreak(_)))
             .count();
         assert_eq!(breaks, 1);
     }
@@ -8307,12 +8386,12 @@ mod tests {
     fn filtering_never_leaves_stray_separators() {
         let settings = context_menu();
         let menu = settings.menu_for(Some(&ctx(&[SelectionKind::Text])));
-        assert!(!matches!(menu.first(), Some(MenuEntry::Separator)));
-        assert!(!matches!(menu.last(), Some(MenuEntry::Separator)));
+        assert!(!matches!(menu.first(), Some(MenuEntry::Separator(_))));
+        assert!(!matches!(menu.last(), Some(MenuEntry::Separator(_))));
         // 中间那根是子菜单自己的分组线，要留着
         assert!(menu
             .iter()
-            .any(|entry| matches!(entry, MenuEntry::Separator)));
+            .any(|entry| matches!(entry, MenuEntry::Separator(_))));
     }
 
     #[test]
@@ -8358,7 +8437,7 @@ mod tests {
         assert!(settings
             .menu_for(None)
             .iter()
-            .all(|entry| !matches!(entry, MenuEntry::Separator)));
+            .all(|entry| !matches!(entry, MenuEntry::Separator(_))));
     }
 
     #[test]
@@ -8368,7 +8447,7 @@ mod tests {
         let menu = settings.menu_for(None);
         let mut last_was_separator = false;
         for entry in &menu {
-            let is_separator = matches!(entry, MenuEntry::Separator);
+            let is_separator = matches!(entry, MenuEntry::Separator(_));
             assert!(!(is_separator && last_was_separator), "出现了连续分隔线");
             last_was_separator = is_separator;
         }
@@ -8656,6 +8735,109 @@ mod tests {
         let copy = settings.find_path("copy").unwrap();
         assert!(!settings.move_node(&edit, &DropTarget::Into(copy.clone())));
         assert!(!settings.move_node(&edit, &DropTarget::Into(edit.clone())));
+    }
+
+    #[test]
+    fn batch_move_keeps_relative_order_before_an_anchor() {
+        use crate::menu_edit::DropKind;
+        let mut settings = MenuSettings::default();
+        let ids: Vec<String> = settings
+            .items
+            .iter()
+            .filter(|item| !is_hidden_branch(&item.id))
+            .take(4)
+            .map(|item| item.id.clone())
+            .collect();
+        assert!(ids.len() >= 4, "默认菜单至少要有 4 项根条目");
+        // 把第 3、4 项一起搬到第 1 项前面：顺序应该还是 3 → 4 → 1 → 2
+        assert!(settings.move_many_to(&[ids[2].clone(), ids[3].clone()], &ids[0], DropKind::Before));
+        let pos = |s: &MenuSettings, id: &str| s.find_path(id).unwrap()[0];
+        let (p0, p1, p2, p3) = (
+            pos(&settings, &ids[0]),
+            pos(&settings, &ids[1]),
+            pos(&settings, &ids[2]),
+            pos(&settings, &ids[3]),
+        );
+        assert!(p2 < p3 && p3 < p0, "3、4 应保持原顺序排在 1 前面：{p0} {p1} {p2} {p3}");
+        assert!(p0 < p1, "没被拖的两项次序不变");
+    }
+
+    #[test]
+    fn batch_move_after_an_anchor_keeps_relative_order() {
+        use crate::menu_edit::DropKind;
+        let mut settings = MenuSettings::default();
+        let ids: Vec<String> = settings
+            .items
+            .iter()
+            .filter(|item| !is_hidden_branch(&item.id))
+            .take(4)
+            .map(|item| item.id.clone())
+            .collect();
+        assert!(ids.len() >= 4);
+        // 把第 1、2 项一起搬到第 4 项后面：顺序应该是 4 → 1 → 2（1 在 2 前面）
+        assert!(settings.move_many_to(&[ids[0].clone(), ids[1].clone()], &ids[3], DropKind::After));
+        let p0 = settings.find_path(&ids[0]).unwrap()[0];
+        let p1 = settings.find_path(&ids[1]).unwrap()[0];
+        let p3 = settings.find_path(&ids[3]).unwrap()[0];
+        assert!(p3 < p0 && p0 + 1 == p1, "拖到后面也要保持 1 → 2 的顺序：{p3} {p0} {p1}");
+    }
+
+    #[test]
+    fn batch_move_skips_descendants_and_self_targets() {
+        use crate::menu_edit::DropKind;
+        let mut settings = MenuSettings::default();
+        let recent = settings.find_path("recent").unwrap();
+        let recent_id = settings.items[recent[0]].id.clone();
+        let child_id = settings.items[recent[0]].children[0].id.clone();
+        // 同时选父项和子项：子项跟着父项走，不被单独拎出来
+        let moved = settings.move_many_to(
+            &[child_id.clone(), recent_id.clone()],
+            "settings",
+            DropKind::After,
+        );
+        assert!(moved);
+        let parent = settings.find_path(&recent_id).unwrap();
+        let child = settings.find_path(&child_id).unwrap();
+        assert_eq!(child.len(), 2, "子项还在父项下面");
+        assert_eq!(&child[..1], &parent[..], "父项还是它的父级");
+    }
+
+    #[test]
+    fn batch_remove_deletes_all_selected_nodes() {
+        let mut settings = MenuSettings::default();
+        let ids: Vec<String> = settings
+            .items
+            .iter()
+            .filter(|item| !is_hidden_branch(&item.id))
+            .take(2)
+            .map(|item| item.id.clone())
+            .collect();
+        assert_eq!(settings.remove_many(&ids), 2);
+        assert!(ids.iter().all(|id| settings.find_path(id).is_none()));
+        // 里面还带子树的父项 + 它的子项一起删：不 panic、都清掉
+        let recent = settings.find_path("recent").unwrap();
+        let recent_id = settings.items[recent[0]].id.clone();
+        let child_id = settings.items[recent[0]].children[0].id.clone();
+        settings.remove_many(&[recent_id.clone(), child_id.clone()]);
+        assert!(settings.find_path(&recent_id).is_none());
+        assert!(settings.find_path(&child_id).is_none());
+    }
+
+    #[test]
+    fn separators_labels_and_column_breaks_carry_their_settings_id() {
+        let mut sep = ItemSetting::item("sep-x".to_string(), "");
+        sep.kind = ItemKind::Separator;
+        let entry = sep.to_entry_full(true, true, false, AutoAccel::Off, false, None);
+        assert_eq!(entry.edit_id(), Some("sep-x"));
+        let mut label = ItemSetting::item("lbl-x".to_string(), "分组一");
+        label.kind = ItemKind::Label;
+        let entry = label.to_entry_full(true, true, false, AutoAccel::Off, false, None);
+        assert_eq!(entry.edit_id(), Some("lbl-x"));
+        let mut col = ItemSetting::item("col-x".to_string(), "");
+        col.kind = ItemKind::Separator;
+        col.column_break = true;
+        let entry = col.to_entry_full(true, true, false, AutoAccel::Off, false, None);
+        assert_eq!(entry.edit_id(), Some("col-x"));
     }
 
     #[test]

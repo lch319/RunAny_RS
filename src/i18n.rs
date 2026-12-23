@@ -1026,6 +1026,14 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("退出编辑模式", "Exit edit mode");
         m.insert("编辑模式 · 拖动调整布局", "Edit mode · drag to rearrange");
         m.insert(
+            "编辑模式 · 拖动调整布局 · Ctrl+点击多选",
+            "Edit mode · drag to rearrange · Ctrl+click to multi-select",
+        );
+        m.insert("删除选中的", "Delete selected");
+        m.insert("项", "item(s)");
+        m.insert("已选", "Selected");
+        m.insert("拖动批量移动 / 右键或 Delete 批量删除", "drag to move all / right-click or Delete to remove");
+        m.insert(
             "再点一次 ✕ 将不保存已更改内容",
             "Click ✕ again to discard unsaved changes",
         );

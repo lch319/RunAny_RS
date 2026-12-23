@@ -89,6 +89,8 @@ impl LabelDialog {
                 }
             }
         });
+        // 编辑模式里正在预览别的配置时，`update` 只改内存树：这里显式写回 .runa
+        crate::settings::persist_edit_preview(cx);
         HANDLE.with(|slot| *slot.borrow_mut() = None);
         TARGET.with(|slot| *slot.borrow_mut() = None);
         window.remove_window();

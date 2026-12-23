@@ -5,14 +5,20 @@
 use gpui::SharedString;
 
 /// 一个菜单条目：普通项或分隔线。
+///
+/// 分隔线 / 分隔标记 / 多列符 也带着自己在设置里的 id：普通菜单用不到，
+/// 但「编辑模式」要靠它右键、拖动、批量删除这些不可点的条目。
 #[derive(Clone)]
 pub enum MenuEntry {
     Item(MenuItem),
-    Separator,
+    Separator(SharedString),
     /// 「分隔标记」：像分隔线一样不可点，但可以带**任意文本**（分组标题）
-    Label(SharedString),
+    Label {
+        id: SharedString,
+        text: SharedString,
+    },
     /// 多列符：这一层从这里另起一列（同一张卡片里并排放几列）
-    ColumnBreak,
+    ColumnBreak(SharedString),
 }
 
 impl MenuEntry {
@@ -24,7 +30,33 @@ impl MenuEntry {
     pub fn item(&self) -> Option<&MenuItem> {
         match self {
             MenuEntry::Item(item) => Some(item),
-            MenuEntry::Separator | MenuEntry::ColumnBreak | MenuEntry::Label(_) => None,
+            MenuEntry::Separator(_) | MenuEntry::ColumnBreak(_) | MenuEntry::Label { .. } => None,
+        }
+    }
+
+    /// 编辑模式用：这一条在设置里的节点 id（分隔线 / 分隔标记 / 多列符 也有）。
+    pub fn edit_id(&self) -> Option<&str> {
+        match self {
+            MenuEntry::Item(item) => Some(item.id.as_ref()),
+            MenuEntry::Separator(id) | MenuEntry::ColumnBreak(id) => Some(id.as_ref()),
+            MenuEntry::Label { id, .. } => Some(id.as_ref()),
+        }
+    }
+
+    /// 不带 id 的分隔线（右键菜单、临时菜单这类用不到编辑模式的条目）。
+    pub fn separator() -> Self {
+        MenuEntry::Separator(SharedString::from(""))
+    }
+
+    pub fn column_break() -> Self {
+        MenuEntry::ColumnBreak(SharedString::from(""))
+    }
+
+    #[cfg(test)]
+    pub fn label(text: impl Into<SharedString>) -> Self {
+        MenuEntry::Label {
+            id: SharedString::from(""),
+            text: text.into(),
         }
     }
 }
@@ -105,7 +137,7 @@ impl MenuItem {
 
 /// 分隔线的简写。
 pub fn sep() -> MenuEntry {
-    MenuEntry::Separator
+    MenuEntry::separator()
 }
 
 /// 菜单项简写。

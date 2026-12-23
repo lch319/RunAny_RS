@@ -24,16 +24,22 @@ pub struct DropHint {
     pub kind: DropKind,
 }
 
-/// 正在拖的那一项。
+/// 正在拖的那一项（或批量拖动的几项）。
 #[derive(Clone, Debug)]
 pub struct DragSource {
     pub menu_index: usize,
-    pub id: String,
+    /// 第一个是鼠标按下的那一项；批量拖动时后面跟着其他被选中的项
+    pub ids: Vec<String>,
     pub hint: Option<DropHint>,
 }
 
 thread_local! {
     static DRAG: RefCell<Option<DragSource>> = const { RefCell::new(None) };
+    /// 编辑模式里被选中的设置 id（Ctrl+点击 / Shift+点击范围 / 拖完后仍保留）。
+    /// 只有一个元素时就是普通的「当前项」；多个时右键 / 拖动都按批量处理。
+    static SELECTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Shift 范围选择的锚点 id
+    static ANCHOR: RefCell<Option<String>> = const { RefCell::new(None) };
     /// 「编辑模式开着吗」的线程本地镜像（渲染 / 右键菜单文案用，不用拿 App）
     static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// 拖动中「悬停在子菜单上等它自动展开」的代次：落点一变就 +1，旧定时器作废
@@ -100,13 +106,16 @@ pub fn active() -> bool {
     ACTIVE.with(|slot| slot.get())
 }
 
-/// 开始拖某一项。
-pub fn begin(menu_index: usize, id: &str) {
+/// 开始拖某一项（或一批项）。`ids[0]` 是鼠标按下的那一项。
+pub fn begin(menu_index: usize, ids: &[String]) {
     bump_dwell();
+    if ids.is_empty() {
+        return;
+    }
     DRAG.with(|slot| {
         *slot.borrow_mut() = Some(DragSource {
             menu_index,
-            id: id.to_string(),
+            ids: ids.to_vec(),
             hint: None,
         });
     });
@@ -116,14 +125,101 @@ pub fn dragging() -> bool {
     DRAG.with(|slot| slot.borrow().is_some())
 }
 
-/// 正在拖的源项 id（只有同一张菜单才返回）。
+/// 正在拖的源项 id（只有同一张菜单才返回；批量拖动时只返回第一个）。
 pub fn source_id(menu_index: usize) -> Option<String> {
     DRAG.with(|slot| {
         slot.borrow()
             .as_ref()
             .filter(|drag| drag.menu_index == menu_index)
-            .map(|drag| drag.id.clone())
+            .and_then(|drag| drag.ids.first().cloned())
     })
+}
+
+/// 正在拖的全部源项 id（同一张菜单）。
+pub fn source_ids(menu_index: usize) -> Vec<String> {
+    DRAG.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|drag| drag.menu_index == menu_index)
+            .map(|drag| drag.ids.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// 这一项是不是正在被拖（批量拖动时所有被拖的项都算）。
+pub fn is_dragged(menu_index: usize, id: &str) -> bool {
+    DRAG.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|drag| drag.menu_index == menu_index)
+            .map(|drag| drag.ids.iter().any(|source| source == id))
+            .unwrap_or(false)
+    })
+}
+
+// ---- 编辑模式的批量选择 ----
+
+pub fn selection() -> Vec<String> {
+    SELECTED.with(|slot| slot.borrow().clone())
+}
+
+pub fn selected_count() -> usize {
+    SELECTED.with(|slot| slot.borrow().len())
+}
+
+pub fn is_selected(id: &str) -> bool {
+    SELECTED.with(|slot| slot.borrow().iter().any(|item| item == id))
+}
+
+/// 换成只看选中这一个（普通点击）。
+pub fn select_only(id: &str) {
+    SELECTED.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        guard.clear();
+        guard.push(id.to_string());
+    });
+    ANCHOR.with(|slot| *slot.borrow_mut() = Some(id.to_string()));
+}
+
+/// Ctrl+点击：有就删掉、没有就加上（被移除的那个不再算锚点）。
+pub fn toggle_selected(id: &str) -> bool {
+    let now_selected = SELECTED.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if let Some(pos) = guard.iter().position(|item| item == id) {
+            guard.remove(pos);
+            false
+        } else {
+            guard.push(id.to_string());
+            true
+        }
+    });
+    ANCHOR.with(|slot| *slot.borrow_mut() = Some(id.to_string()));
+    now_selected
+}
+
+/// Shift+点击：把 ids 整批换成给定范围（保持顺序）。
+pub fn select_range(ids: Vec<String>) {
+    SELECTED.with(|slot| *slot.borrow_mut() = ids);
+}
+
+pub fn selection_anchor() -> Option<String> {
+    ANCHOR.with(|slot| slot.borrow().clone())
+}
+
+pub fn set_selection_anchor(id: Option<&str>) {
+    ANCHOR.with(|slot| *slot.borrow_mut() = id.map(str::to_string));
+}
+
+/// 清掉已经不存在（被删掉 / 被移进别处）的选中项。
+pub fn retain_selected(keep: impl Fn(&str) -> bool) {
+    SELECTED.with(|slot| {
+        slot.borrow_mut().retain(|id| keep(id));
+    });
+}
+
+pub fn clear_selection() {
+    SELECTED.with(|slot| slot.borrow_mut().clear());
+    ANCHOR.with(|slot| *slot.borrow_mut() = None);
 }
 
 /// 源窗口算出的落点，存给所有列窗口渲染提示用。返回有没有变。

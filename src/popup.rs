@@ -252,6 +252,7 @@ fn set_edit_mode_exit(cx: &mut App, on: bool, revert: bool) {
         return;
     }
     crate::menu_edit::cancel();
+    crate::menu_edit::clear_selection();
     if on {
         // 进编辑模式前先把整棵菜单树留一份，点「取消」时原样还原
         let (items, next_id) = settings::read(|settings| (settings.items.clone(), settings.next_id));
@@ -327,9 +328,13 @@ fn apply_edit_chrome(cx: &mut App, on: bool) {
                         crate::i18n::t("菜单编辑模式 - RunAny_RS"),
                         false,
                     );
+                    // 切到任务栏窗口（APPWINDOW）后 Win11 的 DWM 往往重新描出可见边框：
+                    // 再关一次，保持和普通菜单一样干净
+                    let _ = win32::set_window_border(hwnd, None, 0);
                     slot.edit_chrome = true;
                 } else if !want && slot.edit_chrome {
                     win32::set_edit_taskbar(hwnd, false, "", no_activate);
+                    let _ = win32::set_window_border(hwnd, None, 0);
                     slot.edit_chrome = false;
                 }
                 if on {
@@ -378,16 +383,16 @@ fn edit_nearest_hint(
 ) -> Option<(String, crate::menu_edit::DropKind)> {
     use crate::menu_edit::DropKind;
     for j in (0..row.min(slice.len())).rev() {
-        if let Some(item) = slice[j].item() {
-            if edit_real_item(item.id.as_ref()) {
-                return Some((item.id.to_string(), DropKind::After));
+        if let Some(id) = slice[j].edit_id() {
+            if edit_real_item(id) {
+                return Some((id.to_string(), DropKind::After));
             }
         }
     }
     for entry in slice.iter().skip(row.min(slice.len())) {
-        if let Some(item) = entry.item() {
-            if edit_real_item(item.id.as_ref()) {
-                return Some((item.id.to_string(), DropKind::Before));
+        if let Some(id) = entry.edit_id() {
+            if edit_real_item(id) {
+                return Some((id.to_string(), DropKind::Before));
             }
         }
     }
@@ -505,7 +510,18 @@ pub(crate) fn edit_drop_hint(
                     };
                     Some((item.id.to_string(), kind))
                 }
-                _ => edit_nearest_hint(slice, i),
+                // 分隔线 / 分隔标记 / 多列符也能当落点（前面 / 后面，不能塞进去）
+                entry => match entry.edit_id() {
+                    Some(id) if edit_real_item(id) => Some((
+                        id.to_string(),
+                        if off < h * 0.5 {
+                            DropKind::Before
+                        } else {
+                            DropKind::After
+                        },
+                    )),
+                    _ => edit_nearest_hint(slice, i),
+                },
             },
             None => edit_nearest_hint(slice, slice.len()),
         };
@@ -525,7 +541,11 @@ pub(crate) fn edit_drop_hint(
 
 /// 算落点并更新给所有列窗口；落到可展开的子菜单上停留 420ms 自动展开它。
 pub(crate) fn update_edit_drag_hint(menu_index: usize, cx: &mut App) {
-    let hint = edit_drop_hint(menu_index, cx);
+    // 批量拖动时：落点不能是正在被拖的这些项自己（否则拖一下只是把它们互相换位）
+    let dragging_ids = crate::menu_edit::source_ids(menu_index);
+    let hint = edit_drop_hint(menu_index, cx).filter(|hint| {
+        !dragging_ids.iter().any(|id| id == &hint.target_id)
+    });
     if !crate::menu_edit::set_hint(menu_index, hint.clone()) {
         return;
     }
@@ -642,22 +662,30 @@ pub fn finish_edit_drag(cx: &mut App) -> bool {
         notify_only(cx);
         return true;
     };
-    let from_id = src.id.clone();
+    let from_ids = src.ids.clone();
     let target_id = hint.target_id.clone();
     let kind = hint.kind;
     let moved = settings::update(cx, |settings| {
-        let Some(from) = settings.find_path(&from_id) else {
-            return false;
-        };
-        let Some(to) = settings.find_path(&target_id) else {
-            return false;
-        };
-        let target = match kind {
-            crate::menu_edit::DropKind::Before => settings::DropTarget::Before(to),
-            crate::menu_edit::DropKind::After => settings::DropTarget::After(to),
-            crate::menu_edit::DropKind::Into => settings::DropTarget::Into(to),
-        };
-        settings.move_node(&from, &target)
+        if from_ids.len() <= 1 {
+            let Some(from_id) = from_ids.first().cloned() else {
+                return false;
+            };
+            let Some(from) = settings.find_path(&from_id) else {
+                return false;
+            };
+            let Some(to) = settings.find_path(&target_id) else {
+                return false;
+            };
+            let target = match kind {
+                crate::menu_edit::DropKind::Before => settings::DropTarget::Before(to),
+                crate::menu_edit::DropKind::After => settings::DropTarget::After(to),
+                crate::menu_edit::DropKind::Into => settings::DropTarget::Into(to),
+            };
+            settings.move_node(&from, &target)
+        } else {
+            // 批量拖动：整批按原顺序插到落点（锚点位置在移动过程中动态重找）
+            settings.move_many_to(&from_ids, &target_id, kind)
+        }
     });
     if moved {
         refresh_edit_after_change(cx);
@@ -671,6 +699,8 @@ pub fn finish_edit_drag(cx: &mut App) -> bool {
 /// 按新设置重新收菜单树并重排窗口，保持编辑模式不关菜单。
 pub fn refresh_edit_after_change(cx: &mut App) {
     crate::settings::persist_edit_preview(cx);
+    // 选中集合里可能有已经被删掉的项：清掉不存在的
+    crate::menu_edit::retain_selected(|id| crate::settings::read(|settings| settings.find_path(id)).is_some());
     let state = cx
         .try_global::<MenuHost>()
         .and_then(|host| host.live.as_ref().map(|_| host.state.clone()));
@@ -1466,18 +1496,56 @@ pub fn open_item_context(cx: &mut App, id: &str) {
     open_item_context_ex(cx, id, false);
 }
 
-/// 编辑模式下右键某个菜单项的菜单：只放编辑布局用的几条
-/// （编辑 / 复制 / 粘贴 / 删除 / 添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符）；
-/// 如果上下紧挨着分隔线 / 分隔标记 / 多列符，再自动补上删除它们的条目 ——
-/// 这些东西本身不是菜单项，不能直接右键。
-pub fn open_edit_item_context(cx: &mut App, id: &str) {
+/// 编辑模式下右键某个条目（菜单项 / 分隔线 / 分隔标记 / 多列符）的菜单：
+/// 编辑 / 复制 / 粘贴 / 删除 / 添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符。
+///
+/// - 分隔线、多列符没有可编辑的内容，不显示「编辑」；
+/// - 当前是批量选择（Ctrl+点击选了多项）且右键的项在选中集合里时，最上面多一条
+///   「删除选中的 N 项」；
+/// - 上下紧挨着的分隔线 / 分隔标记 / 多列符（`neighbors`，由列视图算好）补「删除…」。
+pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, String)]) {
     use crate::settings::ctx_entry;
-    let mut entries = vec![
-        ctx_entry(
+    let kind = settings::read(|settings| {
+        settings
+            .find_path(id)
+            .and_then(|path| settings.node(&path))
+            .map(|node| (node.kind, node.column_break))
+    });
+    // 批量删除：右键的这一项在多选集合里，且选了不止一项
+    let multi: Vec<String> = if crate::menu_edit::is_selected(id)
+        && crate::menu_edit::selected_count() > 1
+    {
+        crate::menu_edit::selection()
+    } else {
+        Vec::new()
+    };
+    let mut entries = Vec::new();
+    if multi.len() > 1 {
+        entries.push(ctx_entry(
+            format!("__ctx:delete_many:{}", multi.join("\u{1f}")),
+            format!(
+                "{} {} {}",
+                crate::i18n::t("删除选中的"),
+                multi.len(),
+                crate::i18n::t("项")
+            ),
+            "✕",
+        ));
+    }
+    let editable = matches!(
+        kind,
+        Some((settings::ItemKind::Item, _))
+            | Some((settings::ItemKind::Submenu, _))
+            | Some((settings::ItemKind::Label, _))
+    );
+    if editable {
+        entries.push(ctx_entry(
             format!("__ctx:edit:{id}"),
             crate::i18n::t("编辑").to_string(),
             "✎",
-        ),
+        ));
+    }
+    entries.extend([
         ctx_entry(
             format!("__ctx:copyitem:{id}"),
             crate::i18n::t("复制").to_string(),
@@ -1518,54 +1586,14 @@ pub fn open_edit_item_context(cx: &mut App, id: &str) {
             crate::i18n::t("添加多列符").to_string(),
             "⫼",
         ),
-    ];
-    // 紧挨着的分隔线 / 分隔标记 / 多列符：给个删除入口（它们自己不能右键）
-    let neighbors: Vec<(String, String)> = settings::read(|settings| {
-        let Some(path) = settings.find_path(id) else {
-            return Vec::new();
-        };
-        let Some((&index, parent)) = path.split_last() else {
-            return Vec::new();
-        };
-        let list: &[settings::ItemSetting] = if parent.is_empty() {
-            &settings.items
-        } else {
-            settings
-                .node(parent)
-                .map(|node| node.children.as_slice())
-                .unwrap_or(&[])
-        };
-        let classify = |item: &settings::ItemSetting| -> Option<&'static str> {
-            match item.kind {
-                settings::ItemKind::Separator if item.column_break => Some("多列符"),
-                settings::ItemKind::Separator => Some("分隔线"),
-                settings::ItemKind::Label => Some("分隔标记"),
-                _ => None,
-            }
-        };
-        let prev = index
-            .checked_sub(1)
-            .and_then(|i| list.get(i))
-            .and_then(|item| classify(item).map(|kind| (item.id.clone(), kind, true)));
-        let next = list
-            .get(index + 1)
-            .and_then(|item| classify(item).map(|kind| (item.id.clone(), kind, false)));
-        let both = prev.is_some() && next.is_some();
-        let mut out = Vec::new();
-        for (sep_id, kind, is_prev) in prev.into_iter().chain(next) {
-            let label = match (both, is_prev) {
-                (true, true) => format!("删除上方{kind}"),
-                (true, false) => format!("删除下方{kind}"),
-                (false, _) => format!("删除{kind}"),
-            };
-            out.push((sep_id, label));
-        }
-        out
-    });
+    ]);
     for (sep_id, label) in neighbors {
+        if sep_id == id {
+            continue;
+        }
         entries.push(ctx_entry(
             format!("__ctx:delete:{sep_id}"),
-            label,
+            label.clone(),
             "✕",
         ));
     }
@@ -1616,7 +1644,7 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
                     .badge("⧉"),
             ),
         );
-        entries.insert(at_top + 1, crate::menu::MenuEntry::Separator);
+        entries.insert(at_top + 1, crate::menu::MenuEntry::separator());
         // 设置页专用：在这一项后面插新东西（插到同一层）
         let mut head = Vec::new();
         for (command, label, badge) in [
@@ -1642,7 +1670,7 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
                 _ => false,
             })
             .unwrap_or(entries.len());
-        head.push(crate::menu::MenuEntry::Separator);
+        head.push(crate::menu::MenuEntry::separator());
         for (offset, entry) in head.into_iter().enumerate() {
             entries.insert(at + offset, entry);
         }
@@ -2405,6 +2433,7 @@ fn ctx_changes_menu(command: &str) -> bool {
     matches!(
         command,
         "paste" | "addselfull" | "addselbare" | "toggle" | "icon" | "delete"
+            | "delete_many"
             | "duplicate" | "add" | "additem" | "addsub" | "addsep" | "addlabel"
             | "addcol" | "edit"
     )
@@ -2687,6 +2716,18 @@ fn run_context_action(rest: &str, cx: &mut App) {
             crate::floating::resize(&target, -8.0, cx);
         }
         "edit" => {
+            // 分隔标记：打开专门的小输入框改文字（菜单项编辑器不是给它用的）
+            let label_text = settings::read(|settings| {
+                settings
+                    .find_path(id)
+                    .and_then(|path| settings.node(&path))
+                    .filter(|node| node.kind == crate::settings::ItemKind::Label)
+                    .map(|node| node.label.clone())
+            });
+            if let Some(text) = label_text {
+                crate::label_ui::open(id, &text, cx);
+                return;
+            }
             // 悬浮按钮那种（`配置名::项id` 已在上面拆好）：直接编辑那一套
             if let Some(wanted) = id_prefix.clone() {
                 crate::item_editor::open_for(Some(wanted), id, cx);
@@ -2769,6 +2810,18 @@ fn run_context_action(rest: &str, cx: &mut App) {
                 if let Some(path) = settings.find_path(id) {
                     settings.remove_at(&path);
                 }
+            });
+        }
+        // 编辑模式批量删除：id 里是用 \x1f 拼起来的一串设置 id
+        "delete_many" => {
+            let ids: Vec<String> = id
+                .split('\u{1f}')
+                .map(str::trim)
+                .filter(|one| !one.is_empty())
+                .map(str::to_string)
+                .collect();
+            settings::update(cx, |settings| {
+                settings.remove_many(&ids);
             });
         }
         // 复制成「可粘贴的菜单项」：和列表里 Ctrl+C 同一份格式
@@ -4603,6 +4656,9 @@ fn place(
     if let Some(hwnd) = slot.hwnd {
         if resized || was_hidden {
             win32::set_rounded_corners(hwnd, geom_scale);
+            // Win11：圆角交给 DWM 后它会顺带描出 1px 可见边框（就是用户截图里
+            // 「菜单周围多一圈半透明外框」），这里和悬浮按钮 / 右键小窗一样关掉
+            let _ = win32::set_window_border(hwnd, None, 0);
         }
     }
     // 子菜单刚露脸会顶到最前，把右键小窗盖住（它俩都是 TOPMOST，谁后抬谁在上）。
@@ -4619,9 +4675,11 @@ fn place(
                     crate::i18n::t("菜单编辑模式 - RunAny_RS"),
                     false,
                 );
+                let _ = win32::set_window_border(hwnd, None, 0);
             } else {
                 let no_activate = settings::read(|settings| settings.menu_no_focus);
                 win32::set_edit_taskbar(hwnd, false, "", no_activate);
+                let _ = win32::set_window_border(hwnd, None, 0);
             }
             slot.edit_chrome = want_taskbar;
         }
@@ -4762,6 +4820,9 @@ fn create_slot(
             })
             .ok();
         win32::set_rounded_corners(hwnd, scale);
+        // Win11 的 DWM 会给有圆角的窗口描一圈 1px 可见边框（暗色下看着像多了一圈
+        // 半透明外框）：主菜单这条路径以前一直没关，和悬浮按钮 / 右键小窗 / OSD 对齐
+        let _ = win32::set_window_border(hwnd, None, 0);
         // GPUI 建窗走 `CW_USEDEFAULT`，我们给的 bounds 这时还没落到窗口上 ——
         // 真实窗口是「整块屏幕」那么大（一张 1424×744 的交换链 + 缓冲 ≈ 8 MB）。
         // 趁它还没显示、还没画过，先收成目标尺寸（预热路径就只剩一个小方块）。
@@ -4993,6 +5054,17 @@ fn handle_key(key: &str, cx: &mut App) {
         match key {
             "escape" | "esc" => {
                 set_edit_mode(cx, false);
+                return;
+            }
+            // Delete / Backspace：删掉当前选中的一项或一批（Ctrl+点击多选后一起删）
+            "delete" | "backspace" => {
+                let ids = crate::menu_edit::selection();
+                if !ids.is_empty() {
+                    settings::update(cx, |settings| {
+                        settings.remove_many(&ids);
+                    });
+                    refresh_edit_after_change(cx);
+                }
                 return;
             }
             "up" | "down" | "arrowup" | "arrowdown" | "left" | "right" | "arrowleft"
@@ -5730,7 +5802,7 @@ mod tests {
             item("a", "A"),
             item("b", "B"),
             item("c", "C"),
-            MenuEntry::ColumnBreak,
+            MenuEntry::column_break(),
             item("d", "D"),
             MenuEntry::Item(
                 MenuItem::new("e", "E").submenu(vec![item("e1", "E1"), item("e2", "E2")]),
