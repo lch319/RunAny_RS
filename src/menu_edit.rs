@@ -5,6 +5,7 @@
 //! 全局光标位置 + 各列窗口的几何反算。落点提示存在这里，每一列渲染时都来读一份。
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// 放到目标项的前面 / 后面 / 里面（变成它的子项）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,6 +36,38 @@ thread_local! {
     static DRAG: RefCell<Option<DragSource>> = const { RefCell::new(None) };
     /// 「编辑模式开着吗」的线程本地镜像（渲染 / 右键菜单文案用，不用拿 App）
     static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 拖动中「悬停在子菜单上等它自动展开」的代次：落点一变就 +1，旧定时器作废
+    static DWELL_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// 各列最近一次渲染量出来的列宽：拖拽轮询（定时器里没有 Window）要用它分列
+    static WIDTHS: RefCell<HashMap<(usize, usize), (u64, Vec<f32>)>> = RefCell::new(HashMap::new());
+}
+
+pub fn cache_widths(menu_index: usize, level: usize, revision: u64, widths: &[f32]) {
+    WIDTHS.with(|slot| {
+        slot.borrow_mut()
+            .insert((menu_index, level), (revision, widths.to_vec()));
+    });
+}
+
+pub fn cached_widths(menu_index: usize, level: usize, revision: u64) -> Option<Vec<f32>> {
+    WIDTHS.with(|slot| {
+        slot.borrow()
+            .get(&(menu_index, level))
+            .filter(|(rev, _)| *rev == revision)
+            .map(|(_, widths)| widths.clone())
+    })
+}
+
+pub fn bump_dwell() -> u64 {
+    DWELL_GEN.with(|slot| {
+        let next = slot.get().wrapping_add(1);
+        slot.set(next);
+        next
+    })
+}
+
+pub fn dwell_gen() -> u64 {
+    DWELL_GEN.with(|slot| slot.get())
 }
 
 pub fn set_active(on: bool) {
@@ -47,6 +80,7 @@ pub fn active() -> bool {
 
 /// 开始拖某一项。
 pub fn begin(menu_index: usize, id: &str) {
+    bump_dwell();
     DRAG.with(|slot| {
         *slot.borrow_mut() = Some(DragSource {
             menu_index,
@@ -105,11 +139,13 @@ pub fn hint_for(menu_index: usize, level: usize) -> Option<DropHint> {
 
 /// 松开鼠标时取走整份拖拽状态。
 pub fn take() -> Option<DragSource> {
+    bump_dwell();
     DRAG.with(|slot| slot.borrow_mut().take())
 }
 
 /// 取消拖动（退出编辑模式 / 菜单关闭 / 新按下时调）。
 pub fn cancel() {
+    bump_dwell();
     DRAG.with(|slot| {
         *slot.borrow_mut() = None;
     });

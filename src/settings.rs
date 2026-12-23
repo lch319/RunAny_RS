@@ -5667,6 +5667,32 @@ pub fn cancel_pending_profile(cx: &mut App) -> bool {
     true
 }
 
+/// 编辑模式下，菜单是从**别的配置**（预览态 `pending_profile`）弹出的：
+/// `save()` 在预览态故意不写 `.runa`（设置页点开下拉看一眼不该改文件），
+/// 但用户在编辑模式里真改了布局 / 增删了项，就得明确写回那套配置自己的文件。
+/// 当前配置（`pending_profile` 为 None）不用它 —— `update` 里的 `save` 已经写过。
+pub fn persist_edit_preview(_cx: &mut App) {
+    let Some((profile, items, next_id)) = read(|settings| {
+        let profile = settings.pending_profile.clone()?;
+        let items: Vec<ItemSetting> = settings
+            .items
+            .iter()
+            .filter(|item| !is_hidden_branch(&item.id))
+            .cloned()
+            .collect();
+        Some((profile, items, settings.next_id))
+    }) else {
+        return;
+    };
+    match crate::menu_files::save(&profile, &items, next_id) {
+        Ok(()) => crate::runlog::note(&format!(
+            "[edit] 已写回配置 {profile}（{} 项）",
+            items.len()
+        )),
+        Err(err) => crate::runlog::note(&format!("[edit] 写回配置 {profile} 失败：{err}")),
+    }
+}
+
 /// 把当前这份复制成新的一份，然后切过去（原配置一个字都不动）。
 pub fn duplicate_profile(cx: &mut App, new_name: &str) -> Result<String, String> {
     let Some(base) = crate::menu_files::sanitize(new_name) else {

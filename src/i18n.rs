@@ -582,6 +582,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("添加分隔线", "Add separator");
         m.insert("添加多列符", "Add column break");
         m.insert("添加子菜单", "Add submenu");
+        m.insert("添加分隔标记", "Add label");
         m.insert("添加菜单项", "Add item");
         m.insert("父项", "Parent");
         m.insert("说明", "Note");

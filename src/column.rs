@@ -144,7 +144,10 @@ impl ColumnView {
     /// 期间只要真有某一行被悬停（`blank_gen` 变了）就作废 —— 正常在行上移动
     /// 不会误收。
     fn blank_move(&mut self, cx: &mut Context<Self>) {
-        if self.drag.is_some() || crate::menu_edit::dragging() {
+        if self.drag.is_some()
+            || crate::menu_edit::dragging()
+            || self.state.read(cx).edit_mode()
+        {
             return;
         }
         // 键盘优先期间（菜单里刚按过键、鼠标还没真动）：不许排「停在留白就收起」。
@@ -209,6 +212,13 @@ impl ColumnView {
     const HOVER_REST_FAR: Duration = Duration::from_millis(40);
 
     fn hover(&mut self, idx: usize, cx: &mut Context<Self>) {
+        // 编辑模式：子菜单只跟点击展开（点开 / 再点收起 / 点别的同级子菜单换一个），
+        // 鼠标划过不自动展开、离开也不自动收起
+        if self.state.read(cx).edit_mode() {
+            self.pending = None;
+            self.hover_task = None;
+            return;
+        }
         // 编辑模式正在拖菜单项：不许悬停把别的列展开/收起（列一动落点就跑了）
         if crate::menu_edit::dragging() {
             self.pending = None;
@@ -337,7 +347,7 @@ impl ColumnView {
     }
 
     fn apply_hover(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if crate::menu_edit::dragging() {
+        if crate::menu_edit::dragging() || self.state.read(cx).edit_mode() {
             return;
         }
         let level = self.level;
@@ -445,20 +455,26 @@ impl ColumnView {
         }
     }
 
-    /// 右键某一项：弹「编辑 / 隐藏 / 删除」这几条快捷操作。
+    /// 右键某一项：普通模式弹「编辑 / 隐藏 / 删除」；编辑模式弹布局编辑菜单
+    /// （编辑 / 复制 / 粘贴 / 删除 / 添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符）。
     fn context(&mut self, idx: usize, cx: &mut Context<Self>) {
         if crate::popup::is_frozen() {
             crate::quick_menu::close_raw();
             cx.notify();
             return;
         }
+        let editing = self.state.read(cx).edit_mode();
         let id = self
             .state
             .read(cx)
             .item_at(self.level, idx)
             .map(|item| item.id.to_string());
         if let Some(id) = id {
-            popup::open_item_context(cx, &id);
+            if editing {
+                crate::popup::open_edit_item_context(cx, &id);
+            } else {
+                popup::open_item_context(cx, &id);
+            }
         }
     }
 
@@ -603,10 +619,12 @@ impl ColumnView {
             && state.read(cx).columns() > level + 1;
         let changed = state.update(cx, |state, cx| {
             let changed = if has && open {
+                // 再点一次已经展开的子菜单 → 收起它的子列（这一行保持选中）
                 state.path.truncate(level + 1);
                 state.scroll.truncate(level + 1);
                 true
             } else {
+                // 点开子菜单；点别的同级子菜单会自动收起上一个（hover 会截断更深层）
                 state.hover(level, idx)
             };
             if changed {
@@ -647,150 +665,8 @@ impl ColumnView {
         self.blank_task = None;
     }
 
-    fn real_item_id(&self, id: &str) -> Option<String> {
-        crate::settings::read(|settings| settings.find_path(id))
-            .map(|_| id.to_string())
-    }
-
-    /// 在某一层的一段里，把「光标停的位置」换算成合法的落点（跳过临时项 / 分隔线）。
-    fn nearest_hint(&self, slice: &[MenuEntry], row: usize) -> Option<(String, DropKind)> {
-        for j in (0..row.min(slice.len())).rev() {
-            if let Some(item) = slice[j].item() {
-                if self.real_item_id(item.id.as_ref()).is_some() {
-                    return Some((item.id.to_string(), DropKind::After));
-                }
-            }
-        }
-        for entry in slice.iter().skip(row.min(slice.len())) {
-            if let Some(item) = entry.item() {
-                if self.real_item_id(item.id.as_ref()).is_some() {
-                    return Some((item.id.to_string(), DropKind::Before));
-                }
-            }
-        }
-        None
-    }
-
-    /// 不能拖进自己或自己的子孙里。
-    fn edit_target_ok(&self, from: &str, to: &str) -> bool {
-        if from == to {
-            return false;
-        }
-        crate::settings::read(|settings| {
-            let Some(from_path) = settings.find_path(from) else {
-                return false;
-            };
-            let Some(to_path) = settings.find_path(to) else {
-                return false;
-            };
-            !to_path.starts_with(&from_path)
-        })
-    }
-
-    /// 按全局光标位置算现在落在哪一列窗口的哪一行上。
-    fn edit_drop_hint(&self, window: &Window, cx: &Context<Self>) -> Option<DropHint> {
-        let source_id = crate::menu_edit::source_id(self.menu_index)?;
-        let (cx_phys, cy_phys) = crate::win32::cursor_position();
-        let columns = crate::popup::edit_columns(self.menu_index, cx);
-        let state = self.state.read(cx);
-        let family = crate::theme::font_family();
-        let system: &gpui::TextSystem = window.text_system();
-        // 高层窗口画在低层上面：倒着找，命中的优先
-        for (level, hwnd) in columns.into_iter().rev() {
-            let Some((ox, oy)) = crate::win32::client_origin(hwnd) else {
-                continue;
-            };
-            let Some((cw, ch)) = crate::win32::client_size(hwnd) else {
-                continue;
-            };
-            if cw <= 0 || ch <= 0 {
-                continue;
-            }
-            let scale = crate::win32::window_scale(hwnd).unwrap_or(1.0).max(0.1);
-            let lx = (cx_phys - ox) as f32 / scale;
-            let ly = (cy_phys - oy) as f32 / scale;
-            let w_log = cw as f32 / scale;
-            let h_log = ch as f32 / scale;
-            if lx < 0.0 || ly < 0.0 || lx > w_log || ly > h_log {
-                continue;
-            }
-            let entries = state.entries(level);
-            if entries.is_empty() {
-                continue;
-            }
-            let viewport = layout::row_viewport(level, h_log);
-            let row_top = layout::row_top(level);
-            if viewport <= 0.0 || ly < row_top - 4.0 || ly > row_top + viewport + 4.0 {
-                continue;
-            }
-            let scroll = state.scroll_of(level);
-            let y_rel = (ly - row_top + scroll).max(0.0);
-            let widths = layout::column_widths_with(entries, &|text, size| {
-                layout::measure_text(system, &family, size, text)
-            });
-            let groups = layout::groups(entries);
-            let mut left = 0.0_f32;
-            let mut best_group: Option<(usize, usize)> = None;
-            let mut best_dist = f32::MAX;
-            for (g, &(start, end)) in groups.iter().enumerate() {
-                let pw = widths.get(g).copied().unwrap_or_else(layout::panel_width);
-                let dist = if lx >= left && lx <= left + pw {
-                    0.0
-                } else if lx < left {
-                    left - lx
-                } else {
-                    lx - (left + pw)
-                };
-                if dist < best_dist {
-                    best_dist = dist;
-                    best_group = Some((start, end));
-                }
-                left += pw + layout::COLUMN_GAP;
-            }
-            let (start, end) = best_group?;
-            let slice = &entries[start..end];
-            let mut acc = 0.0_f32;
-            let mut picked: Option<(usize, f32, f32)> = None;
-            for (i, entry) in slice.iter().enumerate() {
-                let h = layout::entry_height(entry);
-                if h <= 0.0 {
-                    continue;
-                }
-                if y_rel < acc + h {
-                    picked = Some((i, y_rel - acc, h));
-                    break;
-                }
-                acc += h;
-            }
-            let target = match picked {
-                Some((i, off, h)) => match &slice[i] {
-                    MenuEntry::Item(item) if self.real_item_id(item.id.as_ref()).is_some() => {
-                        let is_sub = !item.children.is_empty();
-                        let kind = if is_sub && off >= h * 0.25 && off <= h * 0.75 {
-                            DropKind::Into
-                        } else if off < h * 0.5 {
-                            DropKind::Before
-                        } else {
-                            DropKind::After
-                        };
-                        Some((item.id.to_string(), kind))
-                    }
-                    _ => self.nearest_hint(slice, i),
-                },
-                None => self.nearest_hint(slice, slice.len()),
-            };
-            let (target_id, kind) = target?;
-            if !self.edit_target_ok(&source_id, &target_id) {
-                return None;
-            }
-            return Some(DropHint {
-                menu_index: self.menu_index,
-                level,
-                target_id,
-                kind,
-            });
-        }
-        None
+    fn edit_drop_hint(&self, cx: &Context<Self>) -> Option<DropHint> {
+        crate::popup::edit_drop_hint(self.menu_index, cx)
     }
 
     fn edit_drag_move(
@@ -799,11 +675,14 @@ impl ColumnView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.edit_press.is_none() && !self.edit_origin {
+        // 拖动中源窗口可能被别的列窗口接管事件（子菜单自动展开后捕获会过去），
+        // 所以任何一列在「本菜单有拖动进行中」时都要参与算落点 / 收尾。
+        let active_here = crate::menu_edit::source_id(self.menu_index).is_some();
+        if self.edit_press.is_none() && !self.edit_origin && !active_here {
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
-            if self.edit_origin {
+            if self.edit_origin || active_here {
                 self.edit_drag_finish(cx);
             } else {
                 self.edit_press = None;
@@ -811,7 +690,7 @@ impl ColumnView {
             }
             return;
         }
-        if !self.edit_origin {
+        if !self.edit_origin && !active_here {
             let Some((idx, start, id)) = self.edit_press.clone() else {
                 return;
             };
@@ -840,11 +719,11 @@ impl ColumnView {
             crate::tooltip::hide_now();
             let state = self.state.clone();
             state.update(cx, |_, cx| cx.notify());
+            // 拖出窗口后窗口事件会丢：起一条 30ms 的全局光标轮询算落点 / 兜底松开
+            crate::popup::start_edit_drag_poll(self.menu_index, cx);
         }
-        let hint = self.edit_drop_hint(window, cx);
-        if crate::menu_edit::set_hint(self.menu_index, hint) {
-            let state = self.state.clone();
-            state.update(cx, |_, cx| cx.notify());
+        if crate::menu_edit::source_id(self.menu_index).is_some() {
+            crate::popup::update_edit_drag_hint(self.menu_index, cx);
         }
     }
 
@@ -852,50 +731,10 @@ impl ColumnView {
         let was_origin = self.edit_origin;
         self.edit_origin = false;
         self.edit_press = None;
-        if !was_origin {
+        if !was_origin && crate::menu_edit::source_id(self.menu_index).is_none() {
             return;
         }
-        let Some(src) = crate::menu_edit::take() else {
-            return;
-        };
-        let Some(hint) = src.hint else {
-            let state = self.state.clone();
-            state.update(cx, |_, cx| cx.notify());
-            return;
-        };
-        if hint.menu_index != self.menu_index {
-            let state = self.state.clone();
-            state.update(cx, |_, cx| cx.notify());
-            return;
-        }
-        let from_id = src.id.clone();
-        let target_id = hint.target_id.clone();
-        let kind = hint.kind;
-        let moved = crate::settings::update(cx, |settings| {
-            let Some(from) = settings.find_path(&from_id) else {
-                return false;
-            };
-            let Some(to) = settings.find_path(&target_id) else {
-                return false;
-            };
-            let target = match kind {
-                DropKind::Before => crate::settings::DropTarget::Before(to),
-                DropKind::After => crate::settings::DropTarget::After(to),
-                DropKind::Into => crate::settings::DropTarget::Into(to),
-            };
-            settings.move_node(&from, &target)
-        });
-        if moved {
-            let state = self.state.clone();
-            state.update(cx, |state, cx| {
-                state.reload_for_edit();
-                cx.notify();
-            });
-            crate::popup::after_edit_layout_change(cx);
-        } else {
-            let state = self.state.clone();
-            state.update(cx, |_, cx| cx.notify());
-        }
+        crate::popup::finish_edit_drag(cx);
     }
 }
 
@@ -981,6 +820,8 @@ impl Render for ColumnView {
                 layout::measure_text(system, &family, size, text)
             })
         };
+        // 记下这次量出来的列宽：编辑模式拖拽轮询（定时器里没有 Window）按它分列
+        crate::menu_edit::cache_widths(self.menu_index, level, snapshot.revision, &widths);
         // 快捷栏贴在左边时，整片行区域往右让一条（贴右边则收窄行宽）
         let side_w = layout::tab_side_w(level);
         let shift_right = if side_w > 0.0

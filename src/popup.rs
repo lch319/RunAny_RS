@@ -273,6 +273,327 @@ pub fn after_edit_layout_change(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// 编辑模式拖动：按全局光标位置 + 各列窗口几何算当前落点。
+///
+/// 不依赖某个窗口的鼠标事件（拖出源窗口后系统捕获只把事件发给源窗口、
+/// 出了窗口甚至收不到移动）—— 所以由鼠标移动和 30ms 轮询共用来算。
+fn edit_real_item(id: &str) -> bool {
+    crate::settings::read(|settings| settings.find_path(id)).is_some()
+}
+
+fn edit_nearest_hint(
+    slice: &[crate::menu::MenuEntry],
+    row: usize,
+) -> Option<(String, crate::menu_edit::DropKind)> {
+    use crate::menu_edit::DropKind;
+    for j in (0..row.min(slice.len())).rev() {
+        if let Some(item) = slice[j].item() {
+            if edit_real_item(item.id.as_ref()) {
+                return Some((item.id.to_string(), DropKind::After));
+            }
+        }
+    }
+    for entry in slice.iter().skip(row.min(slice.len())) {
+        if let Some(item) = entry.item() {
+            if edit_real_item(item.id.as_ref()) {
+                return Some((item.id.to_string(), DropKind::Before));
+            }
+        }
+    }
+    None
+}
+
+fn edit_target_ok(from: &str, to: &str) -> bool {
+    if from == to {
+        return false;
+    }
+    crate::settings::read(|settings| {
+        let Some(from_path) = settings.find_path(from) else {
+            return false;
+        };
+        let Some(to_path) = settings.find_path(to) else {
+            return false;
+        };
+        !to_path.starts_with(&from_path)
+    })
+}
+
+pub(crate) fn edit_drop_hint(
+    menu_index: usize,
+    cx: &App,
+) -> Option<crate::menu_edit::DropHint> {
+    use crate::menu_edit::DropKind;
+    let source_id = crate::menu_edit::source_id(menu_index)?;
+    let (cx_phys, cy_phys) = crate::win32::cursor_position();
+    let columns = edit_columns(menu_index, cx);
+    let state = cx
+        .try_global::<MenuHost>()
+        .and_then(|host| host.menus.get(menu_index))
+        .map(|menu| menu.state.clone())?;
+    let snapshot = state.read(cx);
+    // 高层窗口画在低层上面：倒着找，命中的优先
+    for (level, hwnd) in columns.into_iter().rev() {
+        let Some((ox, oy)) = win32::client_origin(hwnd) else {
+            continue;
+        };
+        let Some((cw, ch)) = win32::client_size(hwnd) else {
+            continue;
+        };
+        if cw <= 0 || ch <= 0 {
+            continue;
+        }
+        let scale = win32::window_scale(hwnd).unwrap_or(1.0).max(0.1);
+        let lx = (cx_phys - ox) as f32 / scale;
+        let ly = (cy_phys - oy) as f32 / scale;
+        let w_log = cw as f32 / scale;
+        let h_log = ch as f32 / scale;
+        if lx < 0.0 || ly < 0.0 || lx > w_log || ly > h_log {
+            continue;
+        }
+        let entries = snapshot.entries(level);
+        if entries.is_empty() {
+            continue;
+        }
+        let viewport = layout::row_viewport(level, h_log);
+        let row_top = layout::row_top(level);
+        if viewport <= 0.0 || ly < row_top - 4.0 || ly > row_top + viewport + 4.0 {
+            continue;
+        }
+        let scroll = snapshot.scroll_of(level);
+        let y_rel = (ly - row_top + scroll).max(0.0);
+        let widths = crate::menu_edit::cached_widths(menu_index, level, snapshot.revision)
+            .unwrap_or_else(|| {
+                layout::column_widths_with(entries, &|text, size| {
+                    layout::estimate_width(text, size)
+                })
+            });
+        let groups = layout::groups(entries);
+        let mut left = 0.0_f32;
+        let mut best_group: Option<(usize, usize)> = None;
+        let mut best_dist = f32::MAX;
+        for (g, &(start, end)) in groups.iter().enumerate() {
+            let pw = widths.get(g).copied().unwrap_or_else(layout::panel_width);
+            let dist = if lx >= left && lx <= left + pw {
+                0.0
+            } else if lx < left {
+                left - lx
+            } else {
+                lx - (left + pw)
+            };
+            if dist < best_dist {
+                best_dist = dist;
+                best_group = Some((start, end));
+            }
+            left += pw + layout::COLUMN_GAP;
+        }
+        let (start, end) = best_group?;
+        let slice = &entries[start..end];
+        let mut acc = 0.0_f32;
+        let mut picked: Option<(usize, f32, f32)> = None;
+        for (i, entry) in slice.iter().enumerate() {
+            let h = layout::entry_height(entry);
+            if h <= 0.0 {
+                continue;
+            }
+            if y_rel < acc + h {
+                picked = Some((i, y_rel - acc, h));
+                break;
+            }
+            acc += h;
+        }
+        let target = match picked {
+            Some((i, off, h)) => match &slice[i] {
+                crate::menu::MenuEntry::Item(item) if edit_real_item(item.id.as_ref()) => {
+                    let is_sub = !item.children.is_empty();
+                    let kind = if is_sub && off >= h * 0.25 && off <= h * 0.75 {
+                        DropKind::Into
+                    } else if off < h * 0.5 {
+                        DropKind::Before
+                    } else {
+                        DropKind::After
+                    };
+                    Some((item.id.to_string(), kind))
+                }
+                _ => edit_nearest_hint(slice, i),
+            },
+            None => edit_nearest_hint(slice, slice.len()),
+        };
+        let (target_id, kind) = target?;
+        if !edit_target_ok(&source_id, &target_id) {
+            return None;
+        }
+        return Some(crate::menu_edit::DropHint {
+            menu_index,
+            level,
+            target_id,
+            kind,
+        });
+    }
+    None
+}
+
+/// 算落点并更新给所有列窗口；落到可展开的子菜单上停留 420ms 自动展开它。
+pub(crate) fn update_edit_drag_hint(menu_index: usize, cx: &mut App) {
+    let hint = edit_drop_hint(menu_index, cx);
+    if !crate::menu_edit::set_hint(menu_index, hint.clone()) {
+        return;
+    }
+    let gen = crate::menu_edit::bump_dwell();
+    let state = cx
+        .try_global::<MenuHost>()
+        .and_then(|host| host.menus.get(menu_index))
+        .map(|menu| menu.state.clone());
+    if let Some(state) = &state {
+        state.update(cx, |_, cx| cx.notify());
+    }
+    let expandable = hint.as_ref().is_some_and(|hint| {
+        hint.kind == crate::menu_edit::DropKind::Into
+            && crate::settings::read(|settings| {
+                settings
+                    .find_path(&hint.target_id)
+                    .and_then(|path| settings.node(&path))
+                    .map(|item| item.children.iter().any(|child| child.enabled))
+                    .unwrap_or(false)
+            })
+    });
+    let Some(hint) = hint.filter(|_| expandable) else {
+        return;
+    };
+    let level = hint.level;
+    let target_id = hint.target_id.clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(420))
+            .await;
+        let _ = cx.update(|app| {
+            if !crate::menu_edit::dragging() || crate::menu_edit::dwell_gen() != gen {
+                return;
+            }
+            let still = crate::menu_edit::hint_for(menu_index, level)
+                .map(|h| {
+                    h.kind == crate::menu_edit::DropKind::Into && h.target_id == target_id
+                })
+                .unwrap_or(false);
+            if !still {
+                return;
+            }
+            let state = app
+                .try_global::<MenuHost>()
+                .and_then(|host| host.menus.get(menu_index))
+                .map(|menu| menu.state.clone());
+            let Some(state) = state else {
+                return;
+            };
+            let idx = state.read(app).entries(level).iter().position(|entry| {
+                entry
+                    .item()
+                    .map(|item| item.id.as_ref() == target_id.as_str())
+                    .unwrap_or(false)
+            });
+            let Some(idx) = idx else {
+                return;
+            };
+            let changed = state.update(app, |state, cx| {
+                let changed = state.hover(level, idx);
+                if changed {
+                    cx.notify();
+                }
+                changed
+            });
+            if changed {
+                sync(app);
+            }
+        });
+    })
+    .detach();
+}
+
+/// 拖动期间每 30ms 按全局光标算一次落点：鼠标离开源窗口后系统只把事件发给
+/// 捕获窗口（出了窗口连移动都收不到），不能只靠窗口里的 mouse_move。
+/// 同时用 `left_button_down` 兜底松开（在外面松开时 mouse_up 也可能丢）。
+pub(crate) fn start_edit_drag_poll(menu_index: usize, cx: &mut App) {
+    cx.spawn(async move |cx| loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(30))
+            .await;
+        let active = cx.update(|app| crate::menu_edit::source_id(menu_index).is_some());
+        if !active {
+            break;
+        }
+        if !crate::win32::left_button_down() {
+            let _ = cx.update(|app| {
+                finish_edit_drag(app);
+            });
+            break;
+        }
+        let _ = cx.update(|app| update_edit_drag_hint(menu_index, app));
+    })
+    .detach();
+}
+
+/// 完成一次编辑模式拖拽：按当前保存的落点调用 `move_node` 并刷新菜单。
+///
+/// 由**收到鼠标松开的那一列窗口**调用（不一定是最初按下拖动的源窗口：
+/// 拖到子菜单上停留自动展开出新列窗口后，系统的鼠标捕获可能转到新窗口上）。
+pub fn finish_edit_drag(cx: &mut App) -> bool {
+    let Some(src) = crate::menu_edit::take() else {
+        return false;
+    };
+    let notify_only = |cx: &mut App| {
+        let state = cx
+            .try_global::<MenuHost>()
+            .and_then(|host| host.live.as_ref().map(|_| host.state.clone()));
+        if let Some(state) = state {
+            state.update(cx, |_, cx| cx.notify());
+        }
+    };
+    let Some(hint) = src.hint else {
+        notify_only(cx);
+        return true;
+    };
+    let from_id = src.id.clone();
+    let target_id = hint.target_id.clone();
+    let kind = hint.kind;
+    let moved = settings::update(cx, |settings| {
+        let Some(from) = settings.find_path(&from_id) else {
+            return false;
+        };
+        let Some(to) = settings.find_path(&target_id) else {
+            return false;
+        };
+        let target = match kind {
+            crate::menu_edit::DropKind::Before => settings::DropTarget::Before(to),
+            crate::menu_edit::DropKind::After => settings::DropTarget::After(to),
+            crate::menu_edit::DropKind::Into => settings::DropTarget::Into(to),
+        };
+        settings.move_node(&from, &target)
+    });
+    if moved {
+        refresh_edit_after_change(cx);
+    } else {
+        notify_only(cx);
+    }
+    true
+}
+
+/// 编辑模式下改动了菜单项（拖动 / 右键增删改）：写回（别的配置预览时）、
+/// 按新设置重新收菜单树并重排窗口，保持编辑模式不关菜单。
+pub fn refresh_edit_after_change(cx: &mut App) {
+    crate::settings::persist_edit_preview(cx);
+    let state = cx
+        .try_global::<MenuHost>()
+        .and_then(|host| host.live.as_ref().map(|_| host.state.clone()));
+    if let Some(state) = state {
+        state.update(cx, |state, cx| {
+            if state.edit_mode() {
+                state.reload_for_edit();
+            }
+            cx.notify();
+        });
+    }
+    after_edit_layout_change(cx);
+}
+
 /// 「保持显示」当前是开还是关。
 /// 窗口被拖动之后，把菜单原点校正到窗口的真实位置。
 pub fn rebase_origin(hwnd: isize, cx: &mut App) {
@@ -1047,6 +1368,60 @@ fn focus_menu_of_foreground(cx: &mut App) {
 /// 否则会闪一下、还会把焦点还给别的程序。
 pub fn open_item_context(cx: &mut App, id: &str) {
     open_item_context_ex(cx, id, false);
+}
+
+/// 编辑模式下右键某个菜单项的菜单：只放编辑布局用的几条
+/// （编辑 / 复制 / 粘贴 / 删除 / 添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符）。
+pub fn open_edit_item_context(cx: &mut App, id: &str) {
+    use crate::settings::ctx_entry;
+    let entries = vec![
+        ctx_entry(
+            format!("__ctx:edit:{id}"),
+            crate::i18n::t("编辑").to_string(),
+            "✎",
+        ),
+        ctx_entry(
+            format!("__ctx:copyitem:{id}"),
+            crate::i18n::t("复制").to_string(),
+            "⧉",
+        ),
+        ctx_entry(
+            format!("__ctx:paste:{id}"),
+            crate::i18n::t("粘贴").to_string(),
+            "↓",
+        ),
+        ctx_entry(
+            format!("__ctx:delete:{id}"),
+            crate::i18n::t("删除").to_string(),
+            "✕",
+        ),
+        ctx_entry(
+            format!("__ctx:additem:{id}"),
+            crate::i18n::t("添加菜单项").to_string(),
+            "+",
+        ),
+        ctx_entry(
+            format!("__ctx:addsub:{id}"),
+            crate::i18n::t("添加子菜单").to_string(),
+            "▸",
+        ),
+        ctx_entry(
+            format!("__ctx:addsep:{id}"),
+            crate::i18n::t("添加分隔线").to_string(),
+            "―",
+        ),
+        ctx_entry(
+            format!("__ctx:addlabel:{id}"),
+            crate::i18n::t("添加分隔标记").to_string(),
+            "≡",
+        ),
+        ctx_entry(
+            format!("__ctx:addcol:{id}"),
+            crate::i18n::t("添加多列符").to_string(),
+            "⫼",
+        ),
+    ];
+    crate::quick_menu::open(entries, cx);
 }
 
 /// `with_add` = 要不要加「添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符」这五条。
@@ -1849,7 +2224,12 @@ pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
         let mutating = ctx_changes_menu(command);
         run_context_action(rest, cx);
         if mutating {
-            crate::popup::close_active_menu(cx);
+            if crate::menu_edit::active() && is_open(cx) {
+                // 编辑模式：改完菜单项不关菜单，原地按新树重排（所见即所得）
+                refresh_edit_after_change(cx);
+            } else {
+                crate::popup::close_active_menu(cx);
+            }
         }
         return;
     }
@@ -1877,7 +2257,8 @@ fn ctx_changes_menu(command: &str) -> bool {
     matches!(
         command,
         "paste" | "addselfull" | "addselbare" | "toggle" | "icon" | "delete"
-            | "duplicate" | "add" | "addsub" | "addsep" | "addcol" | "edit"
+            | "duplicate" | "add" | "additem" | "addsub" | "addsep" | "addlabel"
+            | "addcol" | "edit"
     )
 }
 
@@ -2003,6 +2384,31 @@ fn run_context_action(rest: &str, cx: &mut App) {
         Some((command, id)) => (command, id),
         None => (rest, ""),
     };
+    // 「编辑模式」：在当前弹出的菜单上直接拖动菜单项调整布局（所见即所得）。
+    // 放在最前面：别的配置弹出来的菜单也要能进（下面那段会把外来命令直接
+    // 丢给 foreign_context_action，editmode 没实现就成「这条操作没有生效」）。
+    if command == "editmode" {
+        set_edit_mode(cx, !crate::menu_edit::active());
+        return;
+    }
+    // 编辑模式开着时：右键菜单的命令都作用在当前内存树（哪怕是别的配置菜单的
+    // 临时预览树），改完由 `refresh_edit_after_change` 写回那套配置自己的 `.runa`
+    let editing = crate::menu_edit::active();
+    let menu_profile = cx
+        .try_global::<MenuHost>()
+        .map(|host| host.a().profile.clone())
+        .unwrap_or_default();
+    let editing_foreign = editing && {
+        let effective = settings::read(|settings| settings.effective_profile());
+        !menu_profile.trim().is_empty() && menu_profile != effective
+    };
+    if editing_foreign && command == "edit" && !id.is_empty() {
+        crate::runlog::note(&format!(
+            "[ctx] 编辑模式下编辑外来配置项 id={id:?} 来源={menu_profile:?}"
+        ));
+        crate::item_editor::open_for(Some(menu_profile.clone()), id, cx);
+        return;
+    }
     // 悬浮按钮的 id 可能是 `配置名::项id`（跨配置）：先拆开，
     // 否则后面每条命令都拿这个复合 id 去找项 → 全都"没有生效"
     let (id_prefix, id) = match id.split_once("::") {
@@ -2039,6 +2445,9 @@ fn run_context_action(rest: &str, cx: &mut App) {
     };
     // 这次操作属于哪套配置：id 里写的（悬浮按钮）优先，其次是菜单来源
     let ctx_owner = id_prefix.clone().or_else(|| source.clone());
+    // 编辑模式：跳过跨配置分支，下面统一走本地 match（作用在预览中的那份树上），
+    // 改完 `refresh_edit_after_change` 会 persist 到它自己的 .runa 并重收菜单
+    if !editing {
     if let Some(profile) = ctx_owner.clone() {
         // 这三条是「按钮自己」的事，要落到下面的本地 match（那里用编码 id 找按钮）
         if matches!(
@@ -2061,13 +2470,8 @@ fn run_context_action(rest: &str, cx: &mut App) {
             return;
         }
     }
+    }
     match command {
-        // 「编辑模式」：在当前弹出的菜单上直接拖动菜单项调整布局（所见即所得）
-        "editmode" => {
-            let on = !crate::menu_edit::active();
-            set_edit_mode(cx, on);
-            return;
-        }
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
         // ---- 设置页的「添加…」：都在这一项**后面、同一层**插 ----
         "additem" | "addsub" | "addsep" | "addlabel" | "addcol" => {
@@ -4689,6 +5093,39 @@ fn spawn_watchdog(cx: &mut App) {
                 // 以前没有这条，每次呼出菜单都会在后台多留一条循环。
                 return;
             }
+            // 编辑模式：**点外面 / 失焦都不关菜单**（用户要慢慢拖布局）；
+            // 同时盯着设置版本号 —— 编辑窗口保存、别处改了配置时把菜单原地重收一遍。
+            if crate::menu_edit::active() {
+                let _ = CLOSE_REQUEST.swap(false, std::sync::atomic::Ordering::SeqCst);
+                let stale = cx.update(|app| {
+                    let state = app
+                        .try_global::<MenuHost>()
+                        .and_then(|host| host.live.as_ref().map(|_| host.state.clone()));
+                    let Some(state) = state else {
+                        return false;
+                    };
+                    let stale = {
+                        let snapshot = state.read(app);
+                        snapshot.edit_mode() && snapshot.revision != crate::settings::revision()
+                    };
+                    if stale {
+                        state.update(app, |state, cx| {
+                            state.reload_for_edit();
+                            cx.notify();
+                        });
+                    }
+                    stale
+                });
+                if stale {
+                    let _ = cx.update(|app| after_edit_layout_change(app));
+                }
+                clicks = crate::win32::click_tick();
+                misses = 0;
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                continue;
+            }
             // 每一拍都看一眼「前台在谁身上」：用户点了置顶的菜单1，
             // 「当前菜单」就要跟着换成菜单1（键盘 / 搜索 / 右键都对着它）。
             // 以前这里只判断"是不是在外面"，点了菜单1 也不会切过去，
@@ -4715,6 +5152,16 @@ fn spawn_watchdog(cx: &mut App) {
             }
             // 右键小窗那边判定「用户点到外面了」时会置这个旗子
             if CLOSE_REQUEST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                if crate::menu_edit::active() {
+                    // 编辑模式：右键小窗点外面只收小窗，主菜单留着继续编辑
+                    crate::quick_menu::close_raw();
+                    clicks = crate::win32::click_tick();
+                    misses = 0;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+                    continue;
+                }
                 // 只收没置顶的那几张（置顶的留着）
                 let _ = cx.update(|app| close_unpinned(app));
                 if !still_any_open(cx) {
