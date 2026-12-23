@@ -41,6 +41,7 @@ mod magic;
 mod magic_ui;
 mod mediakeys;
 mod menu;
+mod menu_edit;
 mod menu_files;
 mod osd;
 mod placeholders;
@@ -1165,6 +1166,19 @@ fn main() {
                     if std::env::var_os("GPUI_MENU_DEBUG_MENU_PIN").is_some() {
                         popup::set_pinned(true, app);
                     }
+                });
+            })
+            .detach();
+        }
+        // 调试：`GPUI_MENU_DEBUG_EDIT=1` 和 `GPUI_MENU_DEBUG_MENU` 一起用 —— 菜单钉住
+        // （defer 的 apply_show_all 换完整树）之后再进编辑模式
+        if std::env::var_os("GPUI_MENU_DEBUG_EDIT").is_some() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1600))
+                    .await;
+                let _ = cx.update(|app| {
+                    popup::set_edit_mode(app, true);
                 });
             })
             .detach();

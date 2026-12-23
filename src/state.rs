@@ -25,6 +25,8 @@ pub struct MenuState {
     /// 这棵树属于**哪套菜单配置**（「只看收藏」筛的时候要按它区分，
     /// 否则两套配置里同 id 的项会互相串）
     pub profile: String,
+    /// 编辑模式（弹出菜单里直接拖动菜单项调整布局）。每次重新弹出回到关。
+    pub edit: bool,
 }
 
 /// 按加速键之后该做什么。
@@ -49,9 +51,97 @@ impl MenuState {
             scroll: vec![0.0],
             revision: settings::revision(),
             profile: String::new(),
+            edit: false,
         };
         state.normalize();
         state
+    }
+
+    /// 现在是不是「编辑模式」（弹出菜单里直接拖菜单项调布局）。
+    pub fn edit_mode(&self) -> bool {
+        self.edit
+    }
+
+    pub fn set_edit_mode(&mut self, on: bool) {
+        self.edit = on;
+    }
+
+    /// 进入编辑模式：
+    ///
+    /// 菜单改成完整菜单（不带搜索筛选 / 只用收藏 / 抓到的选中内容插项），
+    /// 这样菜单里每一行都能对应回设置里的真实菜单项，拖动改完就是所见即所得。
+    /// 当前展开的路径按项 id 尽量保住（正在某个子菜单里进编辑模式时不会跳回根）。
+    pub fn enter_edit_mode(&mut self) {
+        let ids = self.path_ids();
+        // **只取设置里真实的菜单项**：不带「最近运行 / 抓到的选中内容 / 显示全部」
+        // 这些临时条目（它们只是借用了原项的 id，拖它们会把另一处的原项挪走）。
+        self.base = settings::menu_items_for(None);
+        self.menu = self.base.clone();
+        self.query.clear();
+        self.favorites_only = false;
+        self.revision = settings::revision();
+        self.edit = true;
+        self.restore_path_ids(&ids);
+    }
+
+    /// 拖完一项、设置已经改过：按最新设置重新收菜单树，但不退出编辑模式。
+    pub fn reload_for_edit(&mut self) {
+        if !self.edit {
+            return;
+        }
+        let ids = self.path_ids();
+        self.base = settings::menu_items_for(None);
+        self.menu = self.base.clone();
+        self.revision = settings::revision();
+        self.restore_path_ids(&ids);
+    }
+
+    /// 当前展开路径上每一项的 id（按层，根 → 最深）。
+    fn path_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        for level in 0..self.path.len() {
+            let idx = self.path[level];
+            if let Some(item) = self.item_at(level, idx) {
+                ids.push(item.id.to_string());
+            }
+        }
+        ids
+    }
+
+    /// 按项 id 把展开路径摆回去（找不到就退到第一项）。
+    fn restore_path_ids(&mut self, ids: &[String]) {
+        let mut path: Vec<usize> = Vec::new();
+        let mut scroll: Vec<f32> = Vec::new();
+        {
+            let mut current: &[MenuEntry] = &self.menu;
+            for want in ids {
+                let found = current.iter().position(|entry| {
+                    entry
+                        .item()
+                        .map(|item| item.id.as_ref() == want.as_str())
+                        .unwrap_or(false)
+                });
+                let Some(idx) = found else {
+                    break;
+                };
+                path.push(idx);
+                scroll.push(0.0);
+                let Some(item) = current[idx].item() else {
+                    break;
+                };
+                if item.children.is_empty() {
+                    break;
+                }
+                current = &item.children;
+            }
+        }
+        if path.is_empty() {
+            path.push(0);
+            scroll.push(0.0);
+        }
+        self.path = path;
+        self.scroll = scroll;
+        self.normalize();
     }
 
     /// 记下这棵树属于哪套配置。
@@ -136,6 +226,8 @@ impl MenuState {
         self.query.clear();
         // 「只看收藏」同理：新弹一次就回到全部，否则图标会莫名其妙亮着
         self.favorites_only = false;
+        // 新弹一次菜单：编辑模式不跨次保留
+        self.edit = false;
         self.reset();
     }
 
@@ -154,6 +246,7 @@ impl MenuState {
         self.menu = self.base.clone();
         self.revision = settings::revision();
         self.query.clear();
+        self.edit = false;
         self.reset();
     }
 

@@ -1021,6 +1021,10 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("没有配过触发快捷键 / 局部快捷键 / 热字符串的菜单项", "No items have a trigger hotkey, local hotkey, or hotstring");
         m.insert("双击编辑 · 右键更多", "Double-click to edit · Right-click for more");
         m.insert("仅生效", "Active only");
+        m.insert("编辑模式（拖动布局）", "Edit mode (drag to lay out)");
+        m.insert("退出编辑模式", "Exit edit mode");
+        m.insert("编辑模式 · 拖动调整布局", "Edit mode · drag to rearrange");
+        m.insert("只有完整菜单可以编辑布局", "Only the full menu supports layout editing");
         m.insert("原地复制一份", "Duplicate below");
         m.insert("触发快捷键 / 局部快捷键", "Trigger hotkeys / local hotkeys");
         m

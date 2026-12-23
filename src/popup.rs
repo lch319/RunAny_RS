@@ -199,6 +199,80 @@ pub fn is_open(cx: &App) -> bool {
         .unwrap_or(false)
 }
 
+/// 当前菜单（活动那张）的列窗口：`(层号, 窗口句柄)`，从低层到高层。
+/// 给「编辑模式」跨列拖动时按全局光标找落点用。
+pub(crate) fn edit_columns(menu_index: usize, cx: &App) -> Vec<(usize, isize)> {
+    cx.try_global::<MenuHost>()
+        .and_then(|host| host.menus.get(menu_index))
+        .map(|menu| {
+            menu.slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.on_screen)
+                .filter_map(|(level, slot)| slot.hwnd.map(|hwnd| (level, hwnd)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 进入 / 退出「编辑模式」（在弹出菜单里直接拖动菜单项调整布局）。
+pub fn set_edit_mode(cx: &mut App, on: bool) {
+    let Some(state) = cx
+        .try_global::<MenuHost>()
+        .and_then(|host| host.live.as_ref().map(|_| host.state.clone()))
+    else {
+        return;
+    };
+    if on && !crate::layout::is_full_menu() {
+        crate::hint::show_tip(
+            cx,
+            crate::i18n::t("只有完整菜单可以编辑布局"),
+        );
+        return;
+    }
+    crate::menu_edit::cancel();
+    crate::menu_edit::set_active(on);
+    if on {
+        // 搜索框先清空：编辑模式按完整菜单来，不让搜索词筛掉项
+        let input = cx.global::<MenuHost>().a().search.clone();
+        input.update(cx, |input, cx| input.set_text("", cx));
+    }
+    state.update(cx, |state, cx| {
+        if on {
+            state.enter_edit_mode();
+        } else {
+            state.set_edit_mode(false);
+        }
+        cx.notify();
+    });
+    cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+        if let Some(live) = host.live.as_mut() {
+            live.heights.clear();
+        }
+        for slot in host.slots.iter_mut() {
+            slot.revision = 0;
+        }
+    });
+    sync(cx);
+    cx.refresh_windows();
+}
+
+/// 编辑模式下拖完一项：设置已经改了，把窗口尺寸/重画对齐到新的菜单树。
+pub fn after_edit_layout_change(cx: &mut App) {
+    cx.update_global(|host: &mut MenuHost, _app: &mut App| {
+        if let Some(live) = host.live.as_mut() {
+            live.heights.clear();
+        }
+        for slot in host.slots.iter_mut() {
+            slot.revision = 0;
+            slot.height = -1.0;
+            slot.width = -1.0;
+        }
+    });
+    sync(cx);
+    cx.refresh_windows();
+}
+
 /// 「保持显示」当前是开还是关。
 /// 窗口被拖动之后，把菜单原点校正到窗口的真实位置。
 pub fn rebase_origin(hwnd: isize, cx: &mut App) {
@@ -1148,6 +1222,8 @@ fn prepare_open(cx: &mut App, source: &Source) {
 fn open_with(cx: &mut App, source: Source) {
     prepare_open(cx, &source);
     set_open_flag(true);
+    crate::menu_edit::cancel();
+    crate::menu_edit::set_active(false);
     // 只有「完整菜单 / 单支子菜单」带搜索框和快捷栏；
     // 右键某一项、托盘右键、第二问都是小窗，不该有那两条
     crate::layout::set_full_menu(matches!(
@@ -1986,6 +2062,12 @@ fn run_context_action(rest: &str, cx: &mut App) {
         }
     }
     match command {
+        // 「编辑模式」：在当前弹出的菜单上直接拖动菜单项调整布局（所见即所得）
+        "editmode" => {
+            let on = !crate::menu_edit::active();
+            set_edit_mode(cx, on);
+            return;
+        }
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
         // ---- 设置页的「添加…」：都在这一项**后面、同一层**插 ----
         "additem" | "addsub" | "addsep" | "addlabel" | "addcol" => {
@@ -3063,6 +3145,8 @@ pub fn close_all(cx: &mut App) {
 }
 
 pub(crate) fn close_active_menu(cx: &mut App) {
+    crate::menu_edit::cancel();
+    crate::menu_edit::set_active(false);
     if let Some(host) = cx.try_global::<MenuHost>() {
         let menu = host.a();
         crate::runlog::note(&format!(
@@ -4209,10 +4293,20 @@ fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
         return;
     }
     let key = keystroke.key.as_str();
+    // 编辑模式开关：F2 进/出；Esc 先退出编辑模式（不直接关菜单）
+    if key == "f2" {
+        set_edit_mode(cx, !crate::menu_edit::active());
+        return;
+    }
+    if key == "escape" && crate::menu_edit::active() {
+        set_edit_mode(cx, false);
+        return;
+    }
 
     // 搜索框真的拿到焦点时，字符 / 退格都归它自己（中文输入法也走它），
     // 这边只留下「菜单导航」那几个键 —— 否则同一键会被处理两遍。
-    let focused = layout::search_place().enabled()
+    let focused = !crate::menu_edit::active()
+        && layout::search_place().enabled()
         && cx
             .try_global::<MenuHost>()
             .map(|host| {
@@ -4295,8 +4389,23 @@ fn handle_key(key: &str, cx: &mut App) {
         return;
     };
 
+    let editing = state.read(cx).edit_mode();
+    if editing {
+        // 编辑模式：只放行方向键导航（展开子菜单方便往子菜单里拖），
+        // 回车 / 加速键都不执行 —— 免得拖布局时误触发了菜单动作。
+        match key {
+            "escape" | "esc" => {
+                set_edit_mode(cx, false);
+                return;
+            }
+            "up" | "down" | "arrowup" | "arrowdown" | "left" | "right" | "arrowleft"
+            | "arrowright" | "pageup" | "pagedown" => {}
+            _ => return,
+        }
+    }
+
     // 搜索框开着的时候，可打印字符先进搜索框（不进加速键那条路）
-    if layout::search_place().enabled() {
+    if !editing && layout::search_place().enabled() {
         // **输入法正在组字**：字母只是拼音/码表的中间产物，不该自己上屏。
         // 以前这里照样把 a/b/c 塞进查询串，于是「中文 + 字母」一起出现
         // （用户实测）。组字期间把按键全交给输入框 / IME。

@@ -6574,6 +6574,16 @@ fn item_context_menu_of(settings: &MenuSettings, id: &str) -> Vec<MenuEntry> {
             "◉",
         ),
         ctx_entry(
+            format!("__ctx:editmode:{id}"),
+            crate::i18n::t(if crate::menu_edit::active() {
+                "退出编辑模式"
+            } else {
+                "编辑模式（拖动布局）"
+            })
+            .to_string(),
+            "⠿",
+        ),
+        ctx_entry(
             format!("__ctx:edit:{id}"),
             crate::i18n::t("编辑这一项…").to_string(),
             "✎",
