@@ -1649,6 +1649,44 @@ pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, Stri
     crate::quick_menu::open(entries, cx);
 }
 
+/// 呼出菜单的右键菜单里插一条「编辑模式（拖动布局）」/「退出编辑模式」，
+/// 放在「悬浮为桌面按钮」后面（和更早的位置一致）；找不到就放最上面。
+pub(crate) fn add_edit_mode_entry(
+    entries: &mut Vec<crate::menu::MenuEntry>,
+    id: &str,
+    editing: bool,
+) {
+    use crate::menu::MenuEntry;
+    let at = entries
+        .iter()
+        .position(|entry| {
+            entry
+                .item()
+                .map(|item| item.id.starts_with("__ctx:float:"))
+                .unwrap_or(false)
+        })
+        .map(|pos| pos + 1)
+        .unwrap_or_else(|| {
+            entries
+                .iter()
+                .position(|entry| matches!(entry, MenuEntry::Item(_)))
+                .unwrap_or(entries.len())
+        });
+    entries.insert(
+        at,
+        settings::ctx_entry(
+            format!("__ctx:editmode:{id}"),
+            crate::i18n::t(if editing {
+                "退出编辑模式"
+            } else {
+                "编辑模式（拖动布局）"
+            })
+            .to_string(),
+            "⠿",
+        ),
+    );
+}
+
 /// `with_add` = 要不要加「添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符」这五条。
 ///
 /// 只有**设置页的菜单项列表**需要它们（那儿是"编辑树的界面"）；
@@ -1680,6 +1718,11 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
     } else {
         crate::settings::item_context_menu_in(Some(&menu_profile), &items, id)
     };
+    // 呼出菜单里右键某一项：给「编辑模式（拖动布局）」入口；
+    // 设置页的菜单项列表（with_add）里不要这一条（用户要求）。
+    if !with_add {
+        add_edit_mode_entry(&mut entries, id, crate::menu_edit::active());
+    }
     if with_add {
         // 「复制 id」：给命令行 `--run` / 写配置时用。
         // 设置页右键最顶上是「编辑这一项」（用户要求），所以复制 id 插在它后面；
@@ -5649,6 +5692,41 @@ fn spawn_watchdog(cx: &mut App) {
 mod tests {
     /// 程序路径**没有空格**时不要加引号：cmd 会把开头那对引号当窗口标题吃掉，
     /// 后面的参数就错位（用户实测 `"C://Windows//System32//cmd.exe" /K ping …` 报「错误的参数」）
+    #[test]
+    fn popped_menu_context_gets_edit_mode_entry_after_float() {
+        let mut entries = crate::settings::item_context_menu("settings");
+        assert!(
+            entries.iter().all(|entry| entry
+                .item()
+                .map(|item| !item.id.starts_with("__ctx:editmode:"))
+                .unwrap_or(true)),
+            "共用的菜单项右键模板里不该自带编辑模式条目"
+        );
+        super::add_edit_mode_entry(&mut entries, "settings", false);
+        let ids: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| entry.item().map(|item| item.id.to_string()))
+            .collect();
+        let float_at = ids
+            .iter()
+            .position(|id| id == "__ctx:float:settings")
+            .expect("要有悬浮为桌面按钮");
+        let edit_at = ids
+            .iter()
+            .position(|id| id == "__ctx:editmode:settings")
+            .expect("呼出菜单要补上编辑模式条目");
+        assert_eq!(edit_at, float_at + 1, "编辑模式紧跟在悬浮为桌面按钮后面");
+        let label = entries[edit_at].item().unwrap().label.to_string();
+        assert_eq!(label, crate::i18n::t("编辑模式（拖动布局）"));
+        // 已经在编辑模式里再右键：显示「退出编辑模式」
+        super::add_edit_mode_entry(&mut entries, "settings", true);
+        let labels: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| entry.item().map(|item| item.label.to_string()))
+            .collect();
+        assert!(labels.iter().any(|label| *label == crate::i18n::t("退出编辑模式")));
+    }
+
     #[test]
     fn no_space_program_stays_unquoted() {
         let exe = r"C://Windows//System32//cmd.exe";

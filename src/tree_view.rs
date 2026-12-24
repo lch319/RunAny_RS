@@ -184,6 +184,8 @@ struct Row {
     local_when: String,
     /// 热字符串（敲这串字就执行这一项）；空 = 没配
     hotstring: String,
+    /// 单独配置了「按住键点击」时的摘要（`按住键点击: Ctrl / Shift`）；空 = 跟随全局
+    click_bind: String,
     /// 「适用选中内容」：只在选中某类东西时出现的那一条规则；空 = 没单独指定
     context: String,
     /// 这一行是「多列符」而不是普通分隔线
@@ -1069,6 +1071,22 @@ fn make_row(item: &settings::ItemSetting, path: &[usize], depth: usize) -> Row {
             .collect::<Vec<_>>()
             .join(" / "),
         hotstring: item.hotstring.trim().to_string(),
+        click_bind: item
+            .click_bindings
+            .as_ref()
+            .map(|list| {
+                let keys: Vec<&str> = list
+                    .iter()
+                    .map(|binding| binding.keys.trim())
+                    .filter(|keys| !keys.is_empty())
+                    .collect();
+                if keys.is_empty() {
+                    crate::i18n::t("按住键点击（未设组合键）").to_string()
+                } else {
+                    format!("{}: {}", crate::i18n::t("按住键点击"), keys.join(" / "))
+                }
+            })
+            .unwrap_or_default(),
         // 只显示「真的单独指定过」的：跟随上级 / 没勾类型都是常态，摆出来只是噪音。
         // 勾了「文件」的还要把后缀带上，不然 `mp4|mkv` 这种限制在列表里看不见。
         context: match item.context_mode {
@@ -2327,6 +2345,29 @@ impl TreeView {
                     .child(div().min_w_0().truncate().child(row.context.clone())),
             );
         }
+        // 按住键点击：单独配置了组合键的项在列表里给一颗显眼的胶囊，
+        // 一眼能看出哪些项设了「按住某键 + 左键执行别的功能」
+        if !row.click_bind.is_empty() {
+            trailing = trailing.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(theme::accent_soft())
+                    .border_1()
+                    .border_color(theme::accent())
+                    .text_size(px(9.5))
+                    .text_color(theme::accent())
+                    .max_w(px(220.))
+                    .min_w_0()
+                    .child("⎇")
+                    .child(div().min_w_0().truncate().child(row.click_bind.clone())),
+            );
+        }
         // 热字符串：敲这串字就能执行这一项（比快捷键更值得摆在列表上）
         if !row.hotstring.is_empty() {
             trailing = trailing.child(
@@ -2527,6 +2568,30 @@ mod tests {
 
     fn item(label: &str) -> settings::ItemSetting {
         settings::ItemSetting::item(format!("id-{label}"), label)
+    }
+
+    #[test]
+    fn click_bindings_show_up_as_a_badge_on_the_menu_list() {
+        let mut node = item("常用");
+        // 默认跟随全局：不给徽标
+        assert!(make_row(&node, &[0], 0).click_bind.is_empty());
+        // 单独设置但没有组合键：也要标出来（表示已自定义）
+        node.click_bindings = Some(Vec::new());
+        assert!(!make_row(&node, &[0], 0).click_bind.is_empty());
+        node.click_bindings = Some(vec![
+            settings::ClickBinding {
+                keys: "Ctrl".into(),
+                item: "__clickfn-a".into(),
+            },
+            settings::ClickBinding {
+                keys: "CapsLock".into(),
+                item: "__clickfn-b".into(),
+            },
+        ]);
+        let row = make_row(&node, &[0], 0);
+        assert!(row.click_bind.contains("Ctrl"), "{}", row.click_bind);
+        assert!(row.click_bind.contains("CapsLock"), "{}", row.click_bind);
+        assert!(row.click_bind.contains('/'), "{}", row.click_bind);
     }
 
     #[test]

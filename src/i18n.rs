@@ -1040,6 +1040,8 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("只有完整菜单可以编辑布局", "Only the full menu supports layout editing");
         m.insert("原地复制一份", "Duplicate below");
         m.insert("按住键点击", "Modifier-click");
+        m.insert("按住键点击（未设组合键）", "Modifier-click (no combo)");
+        m.insert("退出编辑模式", "Exit edit mode");
         m.insert("按住键点击功能", "Modifier-click actions");
         m.insert("正在设置菜单项", "Item");
         m.insert("例如 Ctrl / Ctrl+Shift / CapsLock", "e.g. Ctrl / Ctrl+Shift / CapsLock");
