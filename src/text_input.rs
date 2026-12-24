@@ -61,6 +61,9 @@ pub struct TextInput {
     blur_hooked: bool,
     /// 横向滚动量（像素）：文本比输入框宽时，光标要始终留在可视范围里
     scroll: f32,
+    /// 可选：回车 / Esc 回调（原地重命名这种「输入完就提交 / 取消」的场景用）
+    submit: Option<Box<dyn Fn(&mut Window, &mut App, String) + 'static>>,
+    cancel: Option<Box<dyn Fn(&mut Window, &mut App, String) + 'static>>,
 }
 
 impl TextInput {
@@ -87,7 +90,20 @@ impl TextInput {
             history: crate::undo::History::default(),
             blur_hooked: false,
             scroll: 0.0,
+            submit: None,
+            cancel: None,
         }
+    }
+
+    /// 挂回车 / Esc 回调：默认输入框不消费这两个键（留给外层窗口），
+    /// 挂上后由输入框自己吃掉并调用（回车=提交、Esc=取消）。
+    pub fn set_key_hooks(
+        &mut self,
+        submit: Box<dyn Fn(&mut Window, &mut App, String) + 'static>,
+        cancel: Box<dyn Fn(&mut Window, &mut App, String) + 'static>,
+    ) {
+        self.submit = Some(submit);
+        self.cancel = Some(cancel);
     }
 
     pub fn text(&self) -> String {
@@ -365,10 +381,27 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        if matches!(key, "enter" | "return") {
+            let text = self.content.to_string();
+            if let Some(submit) = self.submit.take() {
+                cx.stop_propagation();
+                submit(window, cx, text);
+            }
+            return;
+        }
+        if matches!(key, "escape" | "esc") {
+            let text = self.content.to_string();
+            if let Some(cancel) = self.cancel.take() {
+                cx.stop_propagation();
+                cancel(window, cx, text);
+            }
+            return;
+        }
         if !keystroke.modifiers.control || keystroke.modifiers.alt {
             return;
         }
-        match keystroke.key.as_str() {
+        match key {
             // shift 的 ctrl+shift+z 也算重做
             "z" if keystroke.modifiers.shift => self.redo(&Redo, window, cx),
             "z" => self.undo(&Undo, window, cx),

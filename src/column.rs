@@ -79,10 +79,21 @@ pub struct ColumnView {
     edit_swallow_click: bool,
     /// 编辑模式 «✕ 取消» 的二次确认：第一次点 ✕ 的时刻，限时内再点一次才真取消
     cancel_armed_at: Option<std::time::Instant>,
+    /// 编辑模式：正在原地重命名的那一行
+    rename: Option<InlineRename>,
 }
 
 /// 编辑模式点 ✕ 后，隔多久内再点一次才算确认取消
 const CANCEL_CONFIRM_WINDOW: Duration = Duration::from_secs(6);
+
+/// 编辑模式下某一行的「原地重命名」状态。
+struct InlineRename {
+    id: String,
+    original: String,
+    input: gpui::Entity<crate::text_input::TextInput>,
+    /// 失焦自动提交（点去别的地方 / 切窗口）：留着订阅才生效
+    _blur: Subscription,
+}
 
 impl ColumnView {
     pub fn new(
@@ -112,6 +123,7 @@ impl ColumnView {
             edit_origin: false,
             edit_swallow_click: false,
             cancel_armed_at: None,
+            rename: None,
             _obs,
         }
     }
@@ -487,7 +499,13 @@ impl ColumnView {
         self.custom_click_bindings(idx, cx).is_some()
     }
 
-    fn click(&mut self, idx: usize, event: &ClickEvent, cx: &mut Context<Self>) {
+    fn click(
+        &mut self,
+        idx: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // 点的这一行列属于哪张菜单，就把「当前菜单」切到那张：
         // 行上的 click 不一定冒泡到卡片根，不在这里对齐，
         // 后面 `finish` 判「这张置顶没置顶」就会拿另一张的状态（用户报的正是这个）
@@ -510,7 +528,7 @@ impl ColumnView {
                 self.edit_swallow_click = false;
                 return;
             }
-            self.edit_click_entry(idx, event, cx);
+            self.edit_click_entry(idx, event, window, cx);
             return;
         }
         let state = self.state.clone();
@@ -593,6 +611,126 @@ impl ColumnView {
                 popup::open_item_context(cx, &id);
             }
         }
+    }
+
+    // ---- 编辑模式：原地重命名 ----
+
+    /// 开始原地重命名某一项（回车提交、Esc 取消、失焦提交）。
+    fn start_rename_inline(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.read(cx).edit_mode() {
+            return;
+        }
+        let (label, editable) = crate::settings::read(|settings| {
+            let Some(path) = settings.find_path(id) else {
+                return (String::new(), false);
+            };
+            let Some(node) = settings.node(&path) else {
+                return (String::new(), false);
+            };
+            (
+                node.label.clone(),
+                matches!(
+                    node.kind,
+                    crate::settings::ItemKind::Item | crate::settings::ItemKind::Submenu
+                ),
+            )
+        });
+        if !editable {
+            return;
+        }
+        // 已经有一个在改名字：先提交旧的
+        if self.rename.is_some() {
+            self.finish_rename_inline(true, cx);
+        }
+        let initial = label.clone();
+        let input = cx.new(|cx| {
+            crate::text_input::TextInput::new(
+                initial,
+                crate::i18n::t("输入新名称"),
+                12.5,
+                cx,
+            )
+        });
+        // 默认全选：直接打字就是替换旧名字；回车提交 / Esc 取消由输入框自己吃掉
+        let weak_view = cx.weak_entity();
+        let submit_view = weak_view.clone();
+        let cancel_view = weak_view;
+        input.update(cx, |input, cx| {
+            input.set_key_hooks(
+                Box::new(move |_window, cx, text| {
+                    // 此时 TextInput 正被 update 着：直接把文本递进去，别再去 read 它
+                    let _ = submit_view
+                        .update(cx, |view, cx| view.finish_rename_inline_text(true, Some(text), cx));
+                }),
+                Box::new(move |_window, cx, text| {
+                    let _ = cancel_view
+                        .update(cx, |view, cx| view.finish_rename_inline_text(false, Some(text), cx));
+                }),
+            );
+            input.do_select_all(cx);
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        let focus_after = focus.clone();
+        // 在 render 里 new 出来的输入框这一帧还没挂进焦点树：推迟到本帧结束后再聚焦
+        cx.defer_in(window, move |_this, window, cx| {
+            window.focus(&focus_after, cx);
+        });
+        let renamed_id = id.to_string();
+        let blur_id = renamed_id.clone();
+        let blur = cx.on_blur(&focus, window, move |this, _window, cx| {
+            if this
+                .rename
+                .as_ref()
+                .is_some_and(|rename| rename.id == blur_id)
+            {
+                this.finish_rename_inline(true, cx);
+            }
+        });
+        self.rename = Some(InlineRename {
+            id: renamed_id,
+            original: label,
+            input,
+            _blur: blur,
+        });
+        crate::menu_edit::set_renaming(true);
+        cx.notify();
+    }
+
+    /// 结束原地重命名：`commit = true` 写回设置（空名 / 未改忽略），否则放弃。
+    fn finish_rename_inline(&mut self, commit: bool, cx: &mut Context<Self>) {
+        self.finish_rename_inline_text(commit, None, cx);
+    }
+
+    /// 同上；`known_text` 是输入框正被 update 时由它自己递出来的文本
+    /// （这时候不能去 read 输入框实体，否则 GPUI 报 already being updated）。
+    fn finish_rename_inline_text(
+        &mut self,
+        commit: bool,
+        known_text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rename) = self.rename.take() else {
+            return;
+        };
+        crate::menu_edit::set_renaming(false);
+        if commit {
+            let text = known_text
+                .unwrap_or_else(|| rename.input.read(cx).text())
+                .trim()
+                .to_string();
+            if !text.is_empty() && text != rename.original {
+                let id = rename.id.clone();
+                crate::settings::update(cx, move |settings| {
+                    if let Some(path) = settings.find_path(&id) {
+                        if let Some(item) = settings.node_mut(&path) {
+                            item.label = text;
+                        }
+                    }
+                });
+                crate::popup::refresh_edit_after_change(cx);
+            }
+        }
+        cx.notify();
     }
 
     /// 把这一列滚到 `target`（像素），返回是否真的动了。
@@ -731,7 +869,13 @@ impl ColumnView {
     /// - 普通点击：叶子只选中，父项展开 / 收起子列；分隔标题双击直接编辑文字；
     /// - Ctrl+点击：加选 / 取消选中（批量拖动、批量删除用）；
     /// - Shift+点击：把同一列里从锚点到这一行的条目整段选中。
-    fn edit_click_entry(&mut self, idx: usize, event: &ClickEvent, cx: &mut Context<Self>) {
+    fn edit_click_entry(
+        &mut self,
+        idx: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let level = self.level;
         self.cancel_armed_at = None;
         let Some(id) = self
@@ -742,12 +886,23 @@ impl ColumnView {
         else {
             return;
         };
+        // 点到别的行了：先把上一个原地改名提交落盘
+        if self.rename.is_some() {
+            self.finish_rename_inline(true, cx);
+        }
         let modifiers = event.modifiers();
         let clicks = match event {
             ClickEvent::Mouse(mouse) => mouse.up.click_count,
             ClickEvent::Touch(touch) => touch.tap_count,
             ClickEvent::Keyboard(_) => 1,
         };
+        // 这一项在设置里的类型：普通项 / 子菜单可编辑、可改名
+        let kind = crate::settings::read(|settings| {
+            settings
+                .find_path(&id)
+                .and_then(|path| settings.node(&path))
+                .map(|node| node.kind)
+        });
         // 分隔标记：双击直接弹文字输入框（和设置页里双击一样）
         let is_label = matches!(
             self.state.read(cx).entries(level).get(idx),
@@ -775,6 +930,31 @@ impl ColumnView {
         if modifiers.control || modifiers.platform {
             crate::menu_edit::toggle_selected(&id);
             cx.notify();
+            return;
+        }
+        // 双击菜单项 / 子菜单：直接打开「编辑菜单项」窗口
+        if clicks >= 2
+            && matches!(
+                kind,
+                Some(crate::settings::ItemKind::Item)
+                    | Some(crate::settings::ItemKind::Submenu)
+            )
+        {
+            crate::menu_edit::select_only(&id);
+            crate::item_editor::open(&id, cx);
+            cx.notify();
+            return;
+        }
+        // 已经单独选中这一项、再点一下：普通菜单项 → 原地重命名
+        let was_single_selected = {
+            let selected = crate::menu_edit::selection();
+            selected.len() == 1 && selected[0] == id
+        };
+        if was_single_selected
+            && clicks == 1
+            && kind == Some(crate::settings::ItemKind::Item)
+        {
+            self.start_rename_inline(&id, window, cx);
             return;
         }
         // 普通点击：选中只剩这一项，然后照旧处理子菜单展开 / 收起
@@ -1018,6 +1198,25 @@ impl Render for ColumnView {
 
         let state = self.state.clone();
         let level = self.level;
+        // F2 / 右键「重命名」：请求落到包含这一项的那一列，在这一帧开始原地重命名
+        if self.rename.is_none() {
+            if let Some(req) = crate::menu_edit::peek_rename_request() {
+                let has = self
+                    .state
+                    .read(cx)
+                    .entries(level)
+                    .iter()
+                    .any(|entry| entry.edit_id() == Some(req.as_str()));
+                if has {
+                    crate::menu_edit::clear_rename_request();
+                    self.start_rename_inline(&req, window, cx);
+                }
+            }
+        }
+        if self.rename.is_some() && !self.state.read(cx).edit_mode() {
+            self.rename = None;
+            crate::menu_edit::set_renaming(false);
+        }
         // 搜索框先建好：它要 `&mut Context`，而下面 `snapshot` 一直借着 `cx`
         // 编辑模式：搜索框不画（上面换成了编辑标题栏）
         let search_elements: Vec<AnyElement> = if level == 0 && !crate::menu_edit::active() {
@@ -1135,6 +1334,11 @@ impl Render for ColumnView {
                         let multi_selected = multi_selection
                             .iter()
                             .any(|id| id.as_str() == item.id.as_ref());
+                        let rename_input = self
+                            .rename
+                            .as_ref()
+                            .filter(|rename| rename.id == item.id.as_ref())
+                            .map(|rename| rename.input.clone());
                         row(
                             level,
                             row_idx,
@@ -1144,6 +1348,7 @@ impl Render for ColumnView {
                             multi_selected,
                             drag_source,
                             drop,
+                            rename_input,
                             row_w,
                             window,
                             cx,
@@ -1942,6 +2147,7 @@ fn row(
     multi_selected: bool,
     drag_source: bool,
     drop: Option<DropKind>,
+    rename_input: Option<gpui::Entity<crate::text_input::TextInput>>,
     row_w: f32,
     window: &Window,
     cx: &Context<ColumnView>,
@@ -1959,9 +2165,12 @@ fn row(
         .px(px(8.0))
         .rounded(px(6.0))
         .cursor_pointer()
+        // 编辑模式只认真正的选中项（multi_selected 的强调描边）；
+        // 普通菜单里才把「当前展开路径 / 悬停高亮」画成底色 ——
+        // 以前编辑模式里没选中的祖先行 / 子菜单首行也一直泛蓝，就是这里来的
         .bg(if drop == Some(DropKind::Into) || multi_selected {
             theme::accent_soft()
-        } else if highlighted {
+        } else if highlighted && !editing {
             theme::row_selected()
         } else {
             rgba(0x00000000)
@@ -2002,8 +2211,8 @@ fn row(
                 crate::tooltip::nudge(cx, &tip_id_nudged);
             }
         }))
-        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
-            this.click(idx, event, cx);
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            this.click(idx, event, window, cx);
         }))
         // 修饰键 + 左键 / 鼠标中键：直接执行右键菜单里的某一条（设置里配）
         .on_mouse_down(
@@ -2150,19 +2359,73 @@ fn row(
     if item.has_children() {
         avail -= text_width(window, &family, label_size, "›") + GAP;
     }
-    let label = fit_label(window, &family, label_size, &item.label, avail);
-
-    lead = lead.child(
-        // 文字比列宽长就省略号截断
-        div()
-            .flex_1()
-            .min_w_0()
-            .whitespace_nowrap()
-            .text_size(px(label_size))
-            .font_family(family.clone())
-            .text_color(theme::text_primary())
-            .child(label),
-    );
+    if let Some(input) = rename_input {
+        // 原地重命名：名称位置换成输入框；Enter 提交、Esc 取消、点别处失焦也提交
+        lead = lead.child(
+            div()
+                .id(ElementId::Name(format!("rename-input-{}", item.id).into()))
+                .flex_1()
+                .min_w_0()
+                .h(px(22.0))
+                .px(px(4.0))
+                .ml(px(-4.0))
+                .flex()
+                .items_center()
+                .rounded(px(4.0))
+                .bg(theme::surface())
+                .border_1()
+                .border_color(theme::accent())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "enter" | "return" => {
+                            cx.stop_propagation();
+                            this.finish_rename_inline(true, cx);
+                        }
+                        "escape" | "esc" => {
+                            cx.stop_propagation();
+                            this.finish_rename_inline(false, cx);
+                        }
+                        _ => {}
+                    }
+                }))
+                .on_click(cx.listener(|this, event: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    let clicks = match event {
+                        ClickEvent::Mouse(mouse) => mouse.up.click_count,
+                        ClickEvent::Touch(touch) => touch.tap_count,
+                        ClickEvent::Keyboard(_) => 1,
+                    };
+                    if clicks >= 2 {
+                        // 已经选中时双击进的是改名：第二下双击仍然打开编辑窗口
+                        if let Some(rename) = this.rename.as_ref() {
+                            let id = rename.id.clone();
+                            this.finish_rename_inline(false, cx);
+                            crate::item_editor::open(&id, cx);
+                        }
+                    }
+                }))
+                .child(input),
+        );
+    } else {
+        let label = fit_label(window, &family, label_size, &item.label, avail);
+        lead = lead.child(
+            // 文字比列宽长就省略号截断
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_nowrap()
+                .text_size(px(label_size))
+                .font_family(family.clone())
+                .text_color(theme::text_primary())
+                .child(label),
+        );
+    }
 
     row = row.child(lead);
 
@@ -2313,8 +2576,8 @@ fn edit_special_shell(
                 this.context(idx, cx);
             }),
         )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
-            this.click(idx, event, cx);
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            this.click(idx, event, window, cx);
         }))
 }
 
@@ -2450,8 +2713,8 @@ fn edit_column_break_handle(
                 this.context(idx, cx);
             }),
         )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
-            this.click(idx, event, cx);
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            this.click(idx, event, window, cx);
         }))
         .child("⋮")
         .into_any_element()

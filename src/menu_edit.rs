@@ -74,6 +74,58 @@ thread_local! {
     /// 进入编辑模式那一刻的菜单项树快照：「取消」时还原用
     static SNAPSHOT: RefCell<Option<(Vec<crate::settings::ItemSetting>, u32)>> =
         const { RefCell::new(None) };
+    /// 正在原地重命名（哪一列在显示输入框由 ColumnView 自己记；这里只是全局面包屑，
+    /// 用来让菜单的全局按键拦截在改名期间把按键全交给输入框）
+    static RENAMING: Cell<bool> = const { Cell::new(false) };
+    /// F2 / 右键「重命名」发起的改名请求：哪一列渲染到这一项就进入原地重命名
+    static RENAME_REQUEST: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Ctrl+X 剪切待移动：记下当时的剪贴板文本，粘贴时文本还对得上才删原项
+    static EDIT_CUT: RefCell<Option<(String, Vec<String>)>> = const { RefCell::new(None) };
+}
+
+// ---- 编辑模式：原地重命名 / 剪切粘贴 ----
+
+pub fn request_rename(id: &str) {
+    RENAME_REQUEST.with(|slot| *slot.borrow_mut() = Some(id.to_string()));
+}
+
+pub fn peek_rename_request() -> Option<String> {
+    RENAME_REQUEST.with(|slot| slot.borrow().clone())
+}
+
+pub fn clear_rename_request() {
+    RENAME_REQUEST.with(|slot| *slot.borrow_mut() = None);
+}
+
+pub fn set_renaming(on: bool) {
+    RENAMING.with(|slot| slot.set(on));
+}
+
+pub fn is_renaming() -> bool {
+    RENAMING.with(|slot| slot.get())
+}
+
+pub fn set_cut_marker(payload: &str, ids: Vec<String>) {
+    EDIT_CUT.with(|slot| *slot.borrow_mut() = Some((payload.to_string(), ids)));
+}
+
+pub fn clear_cut_marker() {
+    EDIT_CUT.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// 粘贴时调用：剪贴板文本和剪切时写进去的一致才返回待删除的原项 id。
+pub fn take_cut_if_payload(text: &str) -> Vec<String> {
+    EDIT_CUT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        match guard.as_ref() {
+            Some((payload, _)) if payload == text => guard.take().map(|(_, ids)| ids).unwrap_or_default(),
+            Some(_) => {
+                *guard = None;
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    })
 }
 
 /// 记下进入编辑模式前的菜单树（取消时还原）。
@@ -316,4 +368,34 @@ pub fn cancel() {
     DRAG.with(|slot| {
         *slot.borrow_mut() = None;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_marker_only_moves_when_clipboard_payload_matches() {
+        clear_cut_marker();
+        set_cut_marker("payload-a", vec!["x".into(), "y".into()]);
+        assert!(take_cut_if_payload("payload-b").is_empty());
+        // 文本对不上一次就作废，不会以后误删原项
+        assert!(take_cut_if_payload("payload-a").is_empty());
+        set_cut_marker("payload-a", vec!["x".into()]);
+        assert_eq!(take_cut_if_payload("payload-a"), vec!["x".to_string()]);
+        assert!(take_cut_if_payload("payload-a").is_empty());
+    }
+
+    #[test]
+    fn rename_request_round_trips_and_clears() {
+        clear_rename_request();
+        request_rename("item-1");
+        assert_eq!(peek_rename_request().as_deref(), Some("item-1"));
+        clear_rename_request();
+        assert_eq!(peek_rename_request(), None);
+        set_renaming(true);
+        assert!(is_renaming());
+        set_renaming(false);
+        assert!(!is_renaming());
+    }
 }

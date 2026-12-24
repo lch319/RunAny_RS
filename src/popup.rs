@@ -267,8 +267,12 @@ fn set_edit_mode_exit(cx: &mut App, on: bool, revert: bool) {
         crate::menu_edit::clear_snapshot();
     }
     crate::menu_edit::set_active(on);
-    // 进入 / 离开编辑模式都回到设置里的默认（临时按 H 切换的不带出去）
+    // 进入 / 离开编辑模式都回到设置里的默认（临时按 H 切换的不带出去）；
+    // 改名请求 / 剪切标记也一并清掉
     crate::menu_edit::reset_hidden_shown();
+    crate::menu_edit::clear_rename_request();
+    crate::menu_edit::set_renaming(false);
+    crate::menu_edit::clear_cut_marker();
     if on {
         // 搜索框先清空：编辑模式按完整菜单来，不让搜索词筛掉项
         let input = cx.global::<MenuHost>().a().search.clone();
@@ -1566,10 +1570,136 @@ pub fn open_item_context(cx: &mut App, id: &str) {
     open_item_context_ex(cx, id, false);
 }
 
+/// 编辑模式：按菜单树顺序列出选中的项（祖先被选中时不再单独列它的后代）。
+fn selected_edit_ids_ordered() -> Vec<String> {
+    let selected = crate::menu_edit::selection();
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    fn walk(items: &[settings::ItemSetting], selected: &[String], out: &mut Vec<String>) {
+        for item in items {
+            if selected.iter().any(|id| id == &item.id) {
+                out.push(item.id.clone());
+                continue;
+            }
+            walk(&item.children, selected, out);
+        }
+    }
+    let mut out = Vec::new();
+    settings::read(|settings| walk(&settings.items, &selected, &mut out));
+    out
+}
+
+/// 编辑模式 Ctrl+C / Ctrl+X：把 id 对应的菜单项写成可粘贴的剪贴板内容。
+/// `cut = true` 时记下剪切标记，随后 Ctrl+V 粘贴会删掉原项（移动）。
+pub(crate) fn edit_copy_or_cut(ids: &[String], cut: bool, cx: &mut App) {
+    if ids.is_empty() {
+        return;
+    }
+    let items: Vec<settings::ItemSetting> = settings::read(|settings| {
+        ids.iter()
+            .filter_map(|id| settings.item_by_id(id).cloned())
+            .collect()
+    });
+    if items.is_empty() {
+        return;
+    }
+    let Some(text) = settings::clipboard_payload(&items) else {
+        return;
+    };
+    let _ = cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+    win32::write_clipboard_text(&text);
+    if cut {
+        crate::menu_edit::set_cut_marker(&text, ids.to_vec());
+    } else {
+        crate::menu_edit::clear_cut_marker();
+    }
+}
+
+/// 编辑模式 Ctrl+V / 右键粘贴：把剪贴板里的菜单项粘贴到 `after_id` 后面
+/// （没有选中项就放到根菜单末尾）；如果接着 Ctrl+X 的剪切，顺带删掉原项。
+pub(crate) fn edit_paste_clipboard(after_id: Option<&str>, cx: &mut App) {
+    let missing = || crate::i18n::t("剪贴板里没有菜单项：先选中要复制的项，按 Ctrl+C");
+    let Some(text) = win32::read_clipboard_text() else {
+        crate::hint::show_tip(cx, missing());
+        return;
+    };
+    let Some(items) = settings::items_from_clipboard(&text) else {
+        crate::hint::show_tip(cx, missing());
+        return;
+    };
+    if items.is_empty() {
+        crate::hint::show_tip(cx, missing());
+        return;
+    }
+    let cut = crate::menu_edit::take_cut_if_payload(&text);
+    let inserted = settings::update(cx, |settings| {
+        let (container, after) = match after_id.and_then(|id| settings.find_path(id)) {
+            Some(path) => (
+                path[..path.len().saturating_sub(1)].to_vec(),
+                Some(path),
+            ),
+            None => (Vec::new(), None),
+        };
+        let ids = settings.paste_items(&container, after.as_deref(), items);
+        if !cut.is_empty() {
+            let alive: Vec<String> = cut
+                .into_iter()
+                .filter(|id| settings.find_path(id).is_some())
+                .collect();
+            if !alive.is_empty() {
+                settings.remove_many(&alive);
+            }
+        }
+        ids
+    });
+    if let Some(last) = inserted.last() {
+        crate::menu_edit::select_only(last);
+    }
+    refresh_edit_after_change(cx);
+}
+
+/// 编辑模式：请求某一项进入原地重命名（右键「重命名」用；F2 走选中项）。
+pub fn request_edit_rename(id: &str, cx: &mut App) {
+    if !crate::menu_edit::active() || id.is_empty() {
+        return;
+    }
+    let editable = settings::read(|settings| {
+        settings
+            .find_path(id)
+            .and_then(|path| settings.node(&path))
+            .map(|node| {
+                matches!(
+                    node.kind,
+                    settings::ItemKind::Item | settings::ItemKind::Submenu
+                )
+            })
+            .unwrap_or(false)
+    });
+    if !editable {
+        return;
+    }
+    crate::menu_edit::select_only(id);
+    crate::menu_edit::request_rename(id);
+    cx.refresh_windows();
+}
+
+/// 编辑模式按 F2：给当前选中的那一项原地重命名。
+fn rename_selected_in_edit(cx: &mut App) {
+    if !crate::menu_edit::active() {
+        return;
+    }
+    if let Some(id) = crate::menu_edit::selection().last().cloned() {
+        request_edit_rename(&id, cx);
+    }
+}
+
 /// 编辑模式下右键某个条目（菜单项 / 分隔线 / 分隔标记 / 多列符）的菜单：
-/// 编辑 / 复制 / 粘贴 / 删除 / 添加菜单项 / 子菜单 / 分隔线 / 分隔标记 / 多列符。
+/// 编辑（双击）/ 重命名（F2）/ 复制（Ctrl+C）/ 剪切（Ctrl+X）/ 粘贴（Ctrl+V）/
+/// 删除（Delete）/ 在菜单里隐藏（重新显示）/ 添加菜单项 / 子菜单 / 分隔线 /
+/// 分隔标记 / 多列符。右侧带快捷键提示。
 ///
-/// - 分隔线、多列符没有可编辑的内容，不显示「编辑」；
+/// - 分隔线、多列符没有可编辑的内容，不显示「编辑 / 重命名」；
 /// - 当前是批量选择（Ctrl+点击选了多项）且右键的项在选中集合里时，最上面多一条
 ///   「删除选中的 N 项」；
 /// - 上下紧挨着的分隔线 / 分隔标记 / 多列符（`neighbors`，由列视图算好）补「删除…」。
@@ -1581,6 +1711,10 @@ pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, Stri
             .and_then(|path| settings.node(&path))
             .map(|node| (node.kind, node.column_break, node.enabled))
     });
+    let renamable = matches!(
+        kind,
+        Some((settings::ItemKind::Item, _, _)) | Some((settings::ItemKind::Submenu, _, _))
+    );
     // 批量删除：右键的这一项在多选集合里，且选了不止一项
     let multi: Vec<String> = if crate::menu_edit::is_selected(id)
         && crate::menu_edit::selected_count() > 1
@@ -1590,8 +1724,9 @@ pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, Stri
         Vec::new()
     };
     let mut entries = Vec::new();
+    let delete_sc = renamable.then_some("Delete");
     if multi.len() > 1 {
-        entries.push(ctx_entry(
+        entries.push(settings::ctx_entry_sc(
             format!("__ctx:delete_many:{}", multi.join("\u{1f}")),
             format!(
                 "{} {} {}",
@@ -1600,6 +1735,7 @@ pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, Stri
                 crate::i18n::t("项")
             ),
             "✕",
+            delete_sc,
         ));
     }
     let editable = matches!(
@@ -1609,59 +1745,56 @@ pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, Stri
             | Some((settings::ItemKind::Label, _, _))
     );
     if editable {
-        entries.push(ctx_entry(
+        entries.push(settings::ctx_entry_sc(
             format!("__ctx:edit:{id}"),
             crate::i18n::t("编辑").to_string(),
             "✎",
+            renamable.then_some(crate::i18n::t("双击")),
         ));
     }
-    entries.extend([
-        ctx_entry(
-            format!("__ctx:copyitem:{id}"),
-            crate::i18n::t("复制").to_string(),
-            "⧉",
-        ),
-        ctx_entry(
-            format!("__ctx:paste:{id}"),
-            crate::i18n::t("粘贴").to_string(),
-            "↓",
-        ),
-        ctx_entry(
-            format!("__ctx:delete:{id}"),
-            crate::i18n::t("删除").to_string(),
-            "✕",
-        ),
-        ctx_entry(
-            format!("__ctx:additem:{id}"),
-            crate::i18n::t("添加菜单项").to_string(),
-            "+",
-        ),
-        ctx_entry(
-            format!("__ctx:addsub:{id}"),
-            crate::i18n::t("添加子菜单").to_string(),
-            "▸",
-        ),
-        ctx_entry(
-            format!("__ctx:addsep:{id}"),
-            crate::i18n::t("添加分隔线").to_string(),
-            "―",
-        ),
-        ctx_entry(
-            format!("__ctx:addlabel:{id}"),
-            crate::i18n::t("添加分隔标记").to_string(),
-            "≡",
-        ),
-        ctx_entry(
-            format!("__ctx:addcol:{id}"),
-            crate::i18n::t("添加多列符").to_string(),
-            "⫼",
-        ),
-    ]);
+    if renamable {
+        entries.push(settings::ctx_entry_sc(
+            format!("__ctx:rename:{id}"),
+            crate::i18n::t("重命名").to_string(),
+            "T",
+            Some("F2"),
+        ));
+    }
+    entries.push(settings::ctx_entry_sc(
+        format!("__ctx:copyitem:{id}"),
+        crate::i18n::t("复制").to_string(),
+        "⧉",
+        renamable.then_some("Ctrl+C"),
+    ));
+    entries.push(settings::ctx_entry_sc(
+        format!("__ctx:cut:{id}"),
+        crate::i18n::t("剪切").to_string(),
+        "✂",
+        renamable.then_some("Ctrl+X"),
+    ));
+    entries.push(settings::ctx_entry_sc(
+        format!("__ctx:paste:{id}"),
+        crate::i18n::t("粘贴").to_string(),
+        "↓",
+        renamable.then_some("Ctrl+V"),
+    ));
+    entries.push(settings::ctx_entry_sc(
+        format!("__ctx:delete:{id}"),
+        crate::i18n::t("删除").to_string(),
+        "✕",
+        delete_sc,
+    ));
+    for (command, label, badge) in [
+        ("additem", crate::i18n::t("添加菜单项"), "+"),
+        ("addsub", crate::i18n::t("添加子菜单"), "▸"),
+        ("addsep", crate::i18n::t("添加分隔线"), "―"),
+        ("addlabel", crate::i18n::t("添加分隔标记"), "≡"),
+        ("addcol", crate::i18n::t("添加多列符"), "⫼"),
+    ] {
+        entries.push(ctx_entry(format!("__ctx:{command}:{id}"), label.to_string(), badge));
+    }
     // 在菜单里隐藏 / 重新显示：菜单项与子菜单才有意义
-    if matches!(
-        kind,
-        Some((settings::ItemKind::Item, _, _)) | Some((settings::ItemKind::Submenu, _, _))
-    ) {
+    if renamable {
         let enabled = matches!(kind, Some((_, _, true)));
         if let Some(at) = entries.iter().position(|entry| {
             entry
@@ -2731,6 +2864,20 @@ fn run_context_action(rest: &str, cx: &mut App) {
         set_edit_mode(cx, !crate::menu_edit::active());
         return;
     }
+    // 编辑模式专属命令：重命名 / 剪切（粘贴在下面 paste 分支里走统一入口）
+    if crate::menu_edit::active() {
+        match command {
+            "rename" if !id.is_empty() => {
+                request_edit_rename(id, cx);
+                return;
+            }
+            "cut" if !id.is_empty() => {
+                edit_copy_or_cut(&[id.to_string()], true, cx);
+                return;
+            }
+            _ => {}
+        }
+    }
     // 编辑模式开着时：右键菜单的命令都作用在当前内存树（哪怕是别的配置菜单的
     // 临时预览树），改完由 `refresh_edit_after_change` 写回那套配置自己的 `.runa`
     let editing = crate::menu_edit::active();
@@ -3000,6 +3147,8 @@ fn run_context_action(rest: &str, cx: &mut App) {
             });
             if let Some(text) = payload {
                 win32::write_clipboard_text(&text);
+                // 普通复制：清掉之前 Ctrl+X 留着的剪切标记，免得之后粘贴误删原项
+                crate::menu_edit::clear_cut_marker();
             }
         }
         // 原地复制一份，插在这一项下面
@@ -3017,6 +3166,11 @@ fn run_context_action(rest: &str, cx: &mut App) {
         }
         // 粘贴到这一项下面（从系统剪贴板读，格式同 Ctrl+C）
         "paste" => {
+            // 编辑模式：统一走编辑粘贴（支持剪切移动，并把新项选中）
+            if crate::menu_edit::active() {
+                edit_paste_clipboard(if id.is_empty() { None } else { Some(id) }, cx);
+                return;
+            }
             let Some(text) = win32::read_clipboard_text() else {
                 return;
             };
@@ -5115,7 +5269,33 @@ fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
     // （用户的要求：菜单存在期间按键 → 关提示；鼠标移动 → 恢复）。
     // 放在最前面，Ctrl/Alt 那些被放行的键也算「按过键」。
     crate::tooltip::suppress_on_key(cx);
+    // 原地重命名中：所有按键都交给输入框（Enter / Esc 由它外层处理，Ctrl+C/X/V 也是文本框自己的）
+    if crate::menu_edit::is_renaming() {
+        return;
+    }
     let key = keystroke.key.as_str();
+    // 编辑模式：Ctrl+C / Ctrl+X / Ctrl+V
+    let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+    if ctrl && !keystroke.modifiers.alt && crate::menu_edit::active() {
+        match key.to_ascii_lowercase().as_str() {
+            "c" => {
+                let ids = selected_edit_ids_ordered();
+                edit_copy_or_cut(&ids, false, cx);
+                return;
+            }
+            "x" => {
+                let ids = selected_edit_ids_ordered();
+                edit_copy_or_cut(&ids, true, cx);
+                return;
+            }
+            "v" => {
+                let after = crate::menu_edit::selection().last().cloned();
+                edit_paste_clipboard(after.as_deref(), cx);
+                return;
+            }
+            _ => {}
+        }
+    }
     // 编辑模式：按 H 临时显示 / 隐藏「已隐藏项」
     if crate::menu_edit::active()
         && key == "h"
@@ -5129,9 +5309,13 @@ fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
     if keystroke.modifiers.control || keystroke.modifiers.alt {
         return;
     }
-    // 编辑模式开关：F2 进/出；Esc 先退出编辑模式（不直接关菜单）
+    // F2：不在编辑模式进编辑模式；在编辑模式 = 给选中项原地重命名
     if key == "f2" {
-        set_edit_mode(cx, !crate::menu_edit::active());
+        if crate::menu_edit::active() {
+            rename_selected_in_edit(cx);
+        } else {
+            set_edit_mode(cx, true);
+        }
         return;
     }
     if key == "escape" && crate::menu_edit::active() {
@@ -5248,6 +5432,11 @@ fn handle_key(key: &str, cx: &mut App) {
             // H：临时显示 / 隐藏「已隐藏项」
             "h" => {
                 toggle_edit_hidden_items(cx);
+                return;
+            }
+            // F2（自检 / 调试通道）：给选中项原地重命名
+            "f2" => {
+                rename_selected_in_edit(cx);
                 return;
             }
             "up" | "down" | "arrowup" | "arrowdown" | "left" | "right" | "arrowleft"

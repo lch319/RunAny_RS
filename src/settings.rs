@@ -7001,6 +7001,20 @@ pub(crate) fn ctx_entry(id: String, label: String, badge: &str) -> MenuEntry {
     MenuEntry::Item(MenuItem::new(id, label).badge(badge.to_string()))
 }
 
+/// 同 [`ctx_entry`]，右侧再带一条快捷键提示（如 `Ctrl+C` / `F2`）。
+pub(crate) fn ctx_entry_sc(
+    id: String,
+    label: String,
+    badge: &str,
+    shortcut: Option<&str>,
+) -> MenuEntry {
+    let mut item = MenuItem::new(id, label).badge(badge.to_string());
+    if let Some(shortcut) = shortcut {
+        item = item.shortcut(shortcut.to_string());
+    }
+    MenuEntry::Item(item)
+}
+
 /// 这一项的动作要不要接上「当前选中内容」。
 ///
 /// 三级：项自己设了（`Some`）就按自己的来，否则跟全局开关走 —— 局部优先。
@@ -9044,6 +9058,20 @@ mod tests {
         settings.remove_many(&[recent_id.clone(), child_id.clone()]);
         assert!(settings.find_path(&recent_id).is_none());
         assert!(settings.find_path(&child_id).is_none());
+    }
+
+    #[test]
+    fn ctx_entry_sc_carries_the_right_side_shortcut_hint() {
+        let entry = ctx_entry_sc(
+            "__ctx:copyitem:x".into(),
+            "复制".into(),
+            "⧉",
+            Some("Ctrl+C"),
+        );
+        let item = entry.item().expect("应是菜单项");
+        assert_eq!(item.shortcut.as_deref(), Some("Ctrl+C"));
+        let plain = ctx_entry("__ctx:additem:x".into(), "添加菜单项".into(), "+");
+        assert!(plain.item().unwrap().shortcut.is_none());
     }
 
     #[test]

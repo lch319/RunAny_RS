@@ -1041,6 +1041,10 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("原地复制一份", "Duplicate below");
         m.insert("按住键点击", "Modifier-click");
         m.insert("清空所有", "Clear all");
+        m.insert("重命名", "Rename");
+        m.insert("剪切", "Cut");
+        m.insert("双击", "Double-click");
+        m.insert("输入新名称", "New name");
         m.insert(
             "编辑模式显示已隐藏项",
             "Show hidden items in edit mode",

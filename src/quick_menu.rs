@@ -70,18 +70,25 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
     ));
     // 宽度按最长那条估：以前写死 220，长条目（「把选中的 1 个文件 / 文件夹加到这一项」）
     // 右边就被切掉了 —— 用户报的「右侧没显示完整」
+    let text_px = |text: &str, ascii: f32, cjk: f32| -> f32 {
+        text.chars()
+            .map(|ch| if ch.is_ascii() { ascii } else { cjk })
+            .sum()
+    };
     let widest = items
         .iter()
         .map(|item| {
-            let text_w: f32 = item
-                .label
-                .chars()
-                .map(|ch| if ch.is_ascii() { 7.0 } else { 12.5 })
-                .sum();
-            text_w + 14.0 + 8.0 + 20.0
+            let text_w = text_px(&item.label, 7.0, 12.5);
+            // 右侧快捷键提示（Ctrl+C / F2 / Delete …）也要给够宽度
+            let shortcut_w = item
+                .shortcut
+                .as_ref()
+                .map(|shortcut| text_px(shortcut, 6.0, 11.0) + 14.0)
+                .unwrap_or(0.0);
+            text_w + shortcut_w + 14.0 + 8.0 + 20.0
         })
         .fold(0.0_f32, f32::max);
-    let width = widest.clamp(180.0, 360.0).ceil();
+    let width = widest.clamp(180.0, 420.0).ceil();
 
     // 主菜单先冻住：右键菜单开着的时候它不该还能点、还能展开子菜单
     crate::popup::set_frozen(true);
@@ -369,37 +376,52 @@ impl Render for QuickMenu {
 
         for (index, item) in items.into_iter().enumerate() {
 
-            let badge = item.badge.clone();
             let id = item.id.clone();
             let label = item.label.clone();
             let label_for_click = label.clone();
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("quick-{index}")))
-                    .h(px(ROW_H))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(theme::text_primary())
-                    // 纯样式悬停：这是 NOACTIVATE 窗口，靠状态 + notify 会闪
-                    .hover(|style| style.bg(theme::row_selected()))
-                    .on_click(cx.listener(move |_this, _: &gpui::ClickEvent, _window, cx| {
-                        // 两件事都必须**推迟到本帧结束**再做：
-                        // 在窗口自己的点击回调里直接 remove_window / 改设置，GPUI 会
-                        // 报 `RefCell already borrowed`（这就是「点条目闪退」的真因）。
-                        // 先关窗，再执行命令（defer 按顺序跑）。
-                        let id = id.clone();
-                        let label = label_for_click.clone();
-                        // 两件事都丢到本帧之后：先关窗，再执行命令
-                        cx.defer(|_cx| crate::quick_menu::close_raw());
-                        cx.defer(move |cx| crate::popup::run_entry(id, label, cx));
-                    }))
-                    .child(label),
-            );
+            let shortcut = item.shortcut.clone();
+            let mut row = div()
+                .id(SharedString::from(format!("quick-{index}")))
+                .h(px(ROW_H))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(theme::text_primary())
+                // 纯样式悬停：这是 NOACTIVATE 窗口，靠状态 + notify 会闪
+                .hover(|style| style.bg(theme::row_selected()))
+                .on_click(cx.listener(move |_this, _: &gpui::ClickEvent, _window, cx| {
+                    // 两件事都必须**推迟到本帧结束**再做：
+                    // 在窗口自己的点击回调里直接 remove_window / 改设置，GPUI 会
+                    // 报 `RefCell already borrowed`（这就是「点条目闪退」的真因）。
+                    // 先关窗，再执行命令（defer 按顺序跑）。
+                    let id = id.clone();
+                    let label = label_for_click.clone();
+                    // 两件事都丢到本帧之后：先关窗，再执行命令
+                    cx.defer(|_cx| crate::quick_menu::close_raw());
+                    cx.defer(move |cx| crate::popup::run_entry(id, label, cx));
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .child(label),
+                );
+            if let Some(shortcut) = shortcut {
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .ml(px(12.))
+                        .text_size(px(10.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(shortcut),
+                );
+            }
+            list = list.child(row);
         }
 
         list

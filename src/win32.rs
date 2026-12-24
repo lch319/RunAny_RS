@@ -1526,7 +1526,31 @@ mod imp {
     /// 换到独立线程之后，主线程只是阻塞等待（界面短暂不重绘，和普通模态框一样），
     /// 对话框的消息循环跑在自己的线程里，两边互不干扰。
     fn in_dialog_thread(run: impl FnOnce() -> Option<String> + Send + 'static) -> Option<String> {
-        std::thread::spawn(run).join().ok().flatten()
+        std::thread::Builder::new()
+            .name("runany-dialog".into())
+            .spawn(move || {
+                // Win10 的系统文件夹对话框（BIF_NEWDIALOGSTYLE）/ 文件对话框
+                // 依赖当前线程的 COM STA：不初始化在部分机器上会直接失败或卡死。
+                use windows_sys::Win32::System::Com::{
+                    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+                    COINIT_DISABLE_OLE1DDE,
+                };
+                let hr = unsafe {
+                    CoInitializeEx(
+                        std::ptr::null_mut(),
+                        (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+                    )
+                };
+                let out = run();
+                if hr >= 0 {
+                    unsafe { CoUninitialize() };
+                }
+                out
+            })
+            .ok()?
+            .join()
+            .ok()
+            .flatten()
     }
 
     /// 弹出系统的「打开文件」对话框，选一张图当菜单图标。
@@ -5486,7 +5510,21 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
 
     pub fn open_folder(path: &str) {
         let template = crate::settings::read(|settings| settings.folder_opener.clone());
-        let template = template.trim().to_string();
+        let path = path.to_string();
+        // **不能在调用方（GPUI 点击回调）里同步开**：`ShellExecuteW("open", 文件夹)`
+        // 在默认资源管理器（Win10 的 Explorer / DDE）上会自己泵消息、等外壳回应，
+        // 在 GPUI 事件回调里同步跑会把消息重入到正在 update 的视图 / App，
+        // 表现就是群友反馈的「点打开配置目录 / 打开备份目录 卡住后闪退」（有
+        // Directory Opus 接管外壳的机器不经过那条路，所以本地不复现）。
+        // 设置里的「打开文件夹程序」模板先在主线程读好，实际启动丢到后台线程。
+        let _ = std::thread::Builder::new()
+            .name("runany-open-folder".into())
+            .spawn(move || open_folder_detached(&path, &template));
+    }
+
+    /// `open_folder` 的后台线程部分：不再碰 GPUI / 设置线程本地状态。
+    fn open_folder_detached(path: &str, template: &str) {
+        let template = template.trim();
         if !template.is_empty() {
             // 占位符换成路径，**带引号**（路径里有空格时不能裸拼）
             let quoted = format!("\"{path}\"");
@@ -5511,12 +5549,19 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         }
         // 兜底：交给系统的「打开」动作 —— 装了 Directory Opus 这类接管资源管理器的
         // 工具时，走的是用户自己的默认文件管理器，而不是写死 explorer.exe
+        use windows_sys::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        };
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         let wide = |text: &str| -> Vec<u16> {
             text.encode_utf16().chain(std::iter::once(0)).collect()
         };
         unsafe {
+            let hr = CoInitializeEx(
+                std::ptr::null_mut(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            );
             ShellExecuteW(
                 std::ptr::null_mut(),
                 wide("open").as_ptr(),
@@ -5525,6 +5570,9 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
                 std::ptr::null(),
                 SW_SHOWNORMAL,
             );
+            if hr >= 0 {
+                CoUninitialize();
+            }
         }
     }
 
