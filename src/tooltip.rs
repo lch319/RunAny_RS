@@ -618,18 +618,35 @@ fn show(cx: &mut App, id: &str) {
         // 按住键点击：把这一项配置的按键 / 功能也列出来（单独配置的优先，
         // 否则跟随全局的 Ctrl / Shift / Alt / 鼠标中键）
         let mut click_hints: Vec<String> = Vec::new();
-        if let Some(bindings) = &item.click_bindings {
-            for binding in bindings {
-                let keys = binding.keys.trim();
-                if keys.is_empty() {
-                    continue;
+        if item.click_custom_active() {
+            if let Some(bindings) = &item.click_bindings {
+                for binding in bindings {
+                    let keys = binding.keys.trim();
+                    if keys.is_empty() {
+                        continue;
+                    }
+                    let label = settings
+                        .item_ref(&binding.item)
+                        .map(|node| node.label.trim().to_string())
+                        .filter(|label| !label.is_empty())
+                        .unwrap_or_else(|| crate::i18n::t("自定义功能").to_string());
+                    let (pretty, mouse) = settings::describe_click_keys(keys);
+                    if mouse {
+                        // 鼠标键（中键 / 侧键 / 右键）：直接点它就触发，不用再按左键
+                        let has_mods = keys
+                            .split('+')
+                            .map(str::trim)
+                            .filter(|part| !part.is_empty())
+                            .any(|part| crate::win32::mouse_button_token(part).is_none());
+                        if has_mods {
+                            click_hints.push(format!("按住 {pretty}：{label}"));
+                        } else {
+                            click_hints.push(format!("{pretty}：{label}"));
+                        }
+                    } else {
+                        click_hints.push(format!("按住 {pretty} + 左键：{label}"));
+                    }
                 }
-                let label = settings
-                    .item_ref(&binding.item)
-                    .map(|node| node.label.trim().to_string())
-                    .filter(|label| !label.is_empty())
-                    .unwrap_or_else(|| crate::i18n::t("自定义功能").to_string());
-                click_hints.push(format!("按住 {keys} + 左键：{label}"));
             }
         } else {
             let shortcuts = &settings.ctx_shortcuts;

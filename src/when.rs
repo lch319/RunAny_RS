@@ -33,6 +33,19 @@
 //! | `ctrl:` | **活动窗口里、光标底下那个控件的类名** | `ctrl:Button` |
 //! | 不写 | exe / 标题 / 类名 / 光标下控件，**哪个命中算哪个** | `QQ` |
 //!
+//! ### 判断「某个程序 / 窗口是否存在」（不依赖当前焦点）
+//!
+//! | 前缀 | 判断什么 | 例子 |
+//! | --- | --- | --- |
+//! | `prog:` | 指定**进程**是否在运行（后台 / 隐藏窗口的程序也算） | `prog:notepad.exe` |
+//! | `win:` | 是否存在**可见**窗口（匹配标题 / 类名 / 进程 exe 任一） | `win:记事本`、`win:notepad.exe` |
+//! | `winall:` | 是否存在窗口，**包括后台隐藏窗口**（工具窗 / 托盘消息窗等） | `winall:微信` |
+//!
+//! `prog:` 别名 `proc:` / `running:` / `进程存在:` / `程序存在:`；
+//! `win:` 别名 `window:` / `窗口存在:`；
+//! `winall:` 别名 `allwin:` / `win.hidden:` / `后台窗口:` / `隐藏窗口:` / `全部窗口:`。
+//! 这些条件不写 `mouse.`，前面照样可以加 `!` 取反（如 `!prog:notepad.exe` = 记事本没在运行）。
+//!
 //! ### 活动窗口 vs 鼠标下窗口
 //!
 //! 上面那些默认看的都是**活动窗口**（按快捷键那一刻拿到焦点的那个）。想改成看
@@ -79,6 +92,12 @@ pub enum Field {
     CtrlClass,
     /// 不写前缀：上面几个里任意一个命中就算
     Any,
+    /// 指定进程是否在运行（任意进程，含后台 / 隐藏窗口的）
+    ExistsProg,
+    /// 是否存在可见顶层窗口（标题 / 类名 / 进程 exe 任一命中）
+    ExistsWin,
+    /// 是否存在顶层窗口，包含不可见 / 后台隐藏窗口
+    ExistsWinHidden,
 }
 
 /// 一个比较器。
@@ -156,6 +175,24 @@ impl Cond {
                     || self.matcher.test(class)
                     || self.matcher.test(ctrl)
             }
+            // 下面这些不看当前焦点窗口，是「全系统有没有」：
+            Field::ExistsProg => crate::win32::matching_process_names()
+                .iter()
+                .any(|name| self.matcher.test(name)),
+            Field::ExistsWin => crate::win32::window_facts(false)
+                .iter()
+                .any(|(title, class, exe)| {
+                    self.matcher.test(title)
+                        || self.matcher.test(class)
+                        || self.matcher.test(exe)
+                }),
+            Field::ExistsWinHidden => crate::win32::window_facts(true)
+                .iter()
+                .any(|(title, class, exe)| {
+                    self.matcher.test(title)
+                        || self.matcher.test(class)
+                        || self.matcher.test(exe)
+                }),
         };
         hit != self.negate
     }
@@ -441,6 +478,13 @@ fn split_field(text: &str) -> (Field, &str) {
         "title" | "标题" | "窗口" => Field::Title,
         "class" | "类名" => Field::Class,
         "ctrl" | "ctrlclass" | "控件" => Field::CtrlClass,
+        "prog" | "proc" | "running" | "运行" | "运行中" | "进程存在" | "程序存在" => {
+            Field::ExistsProg
+        }
+        "win" | "window" | "窗口存在" => Field::ExistsWin,
+        "winall" | "allwin" | "win.hidden" | "后台窗口" | "隐藏窗口" | "全部窗口" => {
+            Field::ExistsWinHidden
+        }
         _ => return (bare_field(text), text),
     };
     (field, tail)
@@ -723,5 +767,39 @@ mod tests {
         assert!(!compile("mouse.exe:notepad.exe").matches(&qq()));
         // 取反则成立
         assert!(compile("!mouse.exe:notepad.exe").matches(&qq()));
+    }
+
+    #[test]
+    fn existence_prefixes_parse_and_report_no_problem() {
+        for text in [
+            "prog:notepad.exe",
+            "proc:qq.exe",
+            "running:*chrome*",
+            "win:记事本",
+            "window:* - 记事本",
+            "winall:微信",
+            "win.hidden:*托盘*",
+            "!prog:notepad.exe",
+            "prog:explorer.exe && win:设置",
+        ] {
+            assert_eq!(problem(text), None, "{text}");
+            assert!(!compile(text).needs_mouse(), "{text} 不该要鼠标窗口");
+        }
+        // 值可以是正则 / 通配 / 精确
+        assert_eq!(problem("prog:/^chrome.*\\.exe$/"), None);
+        assert!(problem("prog:=notepad.exe").is_none());
+        // 缺值照样报错
+        assert!(problem("prog:").is_some());
+    }
+
+    #[test]
+    fn existence_conditions_match_running_processes() {
+        // 本机测试环境 explorer.exe 一定在跑（桌面壳）；瞎编的进程名不会在
+        let ctx = Context::default();
+        assert!(compile("prog:explorer.exe").matches(&ctx));
+        assert!(!compile("prog:definitely-not-running-xyz123.exe").matches(&ctx));
+        assert!(compile("!prog:definitely-not-running-xyz123.exe").matches(&ctx));
+        // 掩码写法
+        assert!(compile("prog:*explorer*").matches(&ctx));
     }
 }

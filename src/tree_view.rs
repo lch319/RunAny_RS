@@ -1074,6 +1074,7 @@ fn make_row(item: &settings::ItemSetting, path: &[usize], depth: usize) -> Row {
         click_bind: item
             .click_bindings
             .as_ref()
+            .filter(|_| item.click_custom_active())
             .map(|list| {
                 let keys: Vec<&str> = list
                     .iter()

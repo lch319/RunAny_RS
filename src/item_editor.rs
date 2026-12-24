@@ -709,6 +709,9 @@ impl ItemEditor {
         if self.id == id {
             return;
         }
+        // 这扇编辑窗口改编辑别的项了：旧项的「按住键点击功能」窗口跟着关掉
+        let old_id = self.id.clone();
+        crate::click_ui::close_for(&old_id, cx);
         // 切到别的条目之前，把上一条还没写回的动作值落下（落在旧 id 上）
         self.flush_action_values(cx);
         self.id = id;
@@ -985,6 +988,8 @@ impl ItemEditor {
     /// 显式提交：强制写盘、刷新所有窗口，并把回滚点推到当前状态。
     /// 关窗：外来编辑的窗先把改动写进目标 `.runa`（或放弃），再关。
     fn close_window(&mut self, write: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        // 「按住键点击功能」窗口绑定在编辑窗口上：编辑窗口关掉，它也一起关（未确定的草稿丢弃）
+        crate::click_ui::close_for(&self.id, cx);
         if write {
             // 关窗（确定 / 删除）前把防抖里攒着的值落下
             self.flush_action_values(cx);
@@ -3370,7 +3375,7 @@ impl ItemEditor {
                 column.child(repeat_row(node, self.id.clone(), cx))
             })
             // 按住任意键（可组合）点击这一项 → 单独执行别的功能（或跟随全局设置）
-            .child(click_bind_row(node, self.id.clone()))
+            .child(click_bind_row(node, self.id.clone(), self.chrome.hwnd.get()))
             // 适用选中内容：决定「弹出菜单时这一项出不出现」
             .child(
                 div()
@@ -5445,8 +5450,9 @@ fn grab_selection_row(node: &settings::ItemSetting, item_id: String) -> AnyEleme
 
 /// 「按住键点击」那一行：跟随全局（设置 → 行为里的修饰键点击）/ 单独设置。
 /// 开启单独设置会打开「按住键点击功能」窗口（无限添加按键组合 + 新建功能菜单项）。
-fn click_bind_row(node: &settings::ItemSetting, item_id: String) -> AnyElement {
-    let custom = node.click_bindings.is_some();
+/// 切回「跟随全局」只是停用并**保留**内容，下次切回来原样还在。
+fn click_bind_row(node: &settings::ItemSetting, item_id: String, editor_hwnd: Option<isize>) -> AnyElement {
+    let custom = node.click_custom_active();
     let count = node
         .click_bindings
         .as_ref()
@@ -5455,7 +5461,7 @@ fn click_bind_row(node: &settings::ItemSetting, item_id: String) -> AnyElement {
     let current = if custom { 1 } else { 0 };
     let seg_id = item_id.clone();
     let button_id = item_id.clone();
-    let mut row = div()
+    let row = div()
         .flex()
         .flex_col()
         .gap(px(3.))
@@ -5486,17 +5492,20 @@ fn click_bind_row(node: &settings::ItemSetting, item_id: String) -> AnyElement {
                             if let Some(path) = settings.find_path(&item_id) {
                                 if let Some(item) = settings.node_mut(&path) {
                                     if on {
+                                        // 保留之前单独设置的内容，切回来直接恢复
                                         if item.click_bindings.is_none() {
                                             item.click_bindings = Some(Vec::new());
                                         }
+                                        item.click_follow_global = false;
                                     } else {
-                                        item.click_bindings = None;
+                                        // 只停用，不清空内容（下次切回「单独设置」还在）
+                                        item.click_follow_global = true;
                                     }
                                 }
                             }
                         });
                         if on {
-                            crate::click_ui::open(&item_id, cx);
+                            crate::click_ui::open(&item_id, editor_hwnd, cx);
                         } else {
                             crate::click_ui::close_for(&item_id, cx);
                         }
@@ -5530,7 +5539,7 @@ fn click_bind_row(node: &settings::ItemSetting, item_id: String) -> AnyElement {
                         crate::i18n::t("条")
                     ))
                     .on_click(move |_, window, cx| {
-                        crate::click_ui::open(&button_id, cx);
+                        crate::click_ui::open(&button_id, editor_hwnd, cx);
                         window.refresh();
                     }),
             )
@@ -5541,12 +5550,24 @@ fn click_bind_row(node: &settings::ItemSetting, item_id: String) -> AnyElement {
                 .text_color(theme::ui_text_tertiary())
                 .child(if custom {
                     crate::i18n::t(
-                        "单独设置：按住下面的键再左键点这一项，执行对应的新建功能菜单项；点上面的按钮添加 / 修改组合键（支持 Ctrl、Shift、Ctrl+Shift、CapsLock 等任意键与组合）",
+                        "单独设置：按住下面的键再左键点这一项（鼠标键如中键 / 侧键直接点它即可，配修饰键则按住修饰键再点），执行对应的新建功能菜单项；点上面的按钮添加 / 修改组合键（支持 Ctrl、Shift、CapsLock、MButton、XButton1 等任意键与组合）",
                     )
+                    .to_string()
+                } else if count > 0 {
+                    if crate::i18n::is_english() {
+                        format!(
+                            "Follow global (Behavior → Hold modifier + click). {count} custom combo(s) are kept: switch back to Custom to restore them."
+                        )
+                    } else {
+                        format!(
+                            "跟随全局：使用「设置 → 行为 → 按住修饰键点菜单项」那一套（Ctrl / Shift / Alt / 鼠标中键）。之前单独设置的 {count} 条组合键已保留，切回「单独设置」即恢复"
+                        )
+                    }
                 } else {
                     crate::i18n::t(
                         "跟随全局：使用「设置 → 行为 → 按住修饰键点菜单项」那一套（Ctrl / Shift / Alt / 鼠标中键）",
                     )
+                    .to_string()
                 }),
         );
     row.into_any_element()

@@ -907,6 +907,10 @@ pub struct ItemSetting {    pub kind: ItemKind,
     /// （空列表 = 这一项不启用任何按住键点击功能，也不再跟随全局）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub click_bindings: Option<Vec<ClickBinding>>,
+    /// 为 true 时暂不启用 `click_bindings`（跟随全局），但**保留**里面的内容，
+    /// 下次切回「单独设置」直接恢复（用户要求切来切去不清空）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub click_follow_global: bool,
     /// 执行前要不要**抓一次选中内容**（发复制键）：`None` = 跟随全局，`Some(false)` = 不抓
     ///
     /// 用户要的是：某些项根本不关心选中内容（比如「打开设置」），
@@ -1104,6 +1108,7 @@ impl Default for ItemSetting {
             note: String::new(),
             append_selection: None,
             click_bindings: None,
+            click_follow_global: false,
             auto_icon: None,
             context_mode: ContextMode::Inherit,
             float_placement: FloatPlacement::Top,
@@ -1336,7 +1341,7 @@ impl ItemSetting {
         auto_accel: AutoAccel,
         auto_dup: bool,
     ) -> MenuEntry {
-        self.to_entry_full(show_badges, show_shortcuts, auto_icons, auto_accel, auto_dup, None)
+        self.to_entry_full(show_badges, show_shortcuts, auto_icons, auto_accel, auto_dup, None, false)
     }
 
     /// 同上，外加「这一项在同列里分到的自动加速键」（见 `assign_auto_accels`）。
@@ -1348,6 +1353,7 @@ impl ItemSetting {
         auto_accel: AutoAccel,
         auto_dup: bool,
         assigned: Option<char>,
+        include_disabled: bool,
     ) -> MenuEntry {
         if self.kind == ItemKind::Label {
             return MenuEntry::Label {
@@ -1403,13 +1409,13 @@ impl ItemSetting {
         let child_refs: Vec<&ItemSetting> = self
             .children
             .iter()
-            .filter(|child| child.enabled)
+            .filter(|child| include_disabled || child.enabled)
             .collect();
         let child_accels = assign_auto_accels(&child_refs, auto_accel, auto_dup);
         let children: Vec<MenuEntry> = self
             .children
             .iter()
-            .filter(|child| child.enabled)
+            .filter(|child| include_disabled || child.enabled)
             .map(|child| {
                 child.to_entry_full(
                     show_badges,
@@ -1418,6 +1424,7 @@ impl ItemSetting {
                     auto_accel,
                     auto_dup,
                     child_accels.get(child.id.as_str()).copied(),
+                    include_disabled,
                 )
             })
             .collect();
@@ -1428,6 +1435,7 @@ impl ItemSetting {
         if self.kind == ItemKind::Item {
             item.actions = self.actions.clone();
         }
+        item.hidden = include_disabled && !self.enabled;
         MenuEntry::Item(item)
     }
 }
@@ -3566,6 +3574,12 @@ impl MenuSettings {
         self.entries_of(&items)
     }
 
+    /// 编辑模式用的菜单树：**不按 enabled 过滤**（隐藏项也留着，灰着显示，
+    /// 右键「重新显示」才能点回来），分隔线等装饰也原样保留。
+    pub fn menu_for_edit(&self) -> Vec<MenuEntry> {
+        self.entries_of_edit(&self.items)
+    }
+
     /// 托盘图标右键弹的那一菜单（就是树里 `TRAY_ID` 那个子菜单的子项）。
     ///
     /// 风格 / 图标 / 动作 / 快捷键提示全都和弹出菜单同源，因为它本来就是同一棵树的一部分。
@@ -3659,6 +3673,7 @@ impl MenuSettings {
                     self.auto_accel,
                     self.auto_accel_dup,
                     accels.get(item.id.as_str()).copied(),
+                    false,
                 )
             })
             // 连续分隔线只留一根（关掉中间项之后很容易出现）
@@ -3686,6 +3701,30 @@ impl MenuSettings {
             matches!(a, MenuEntry::ColumnBreak(_)) && matches!(b, MenuEntry::ColumnBreak(_))
         });
         entries
+    }
+
+    /// 编辑模式版 `entries_of`：含隐藏项、含空子菜单、含被 «不显示分隔线» 藏起来的线。
+    /// 每项菜单项的 `hidden` 标出设置里的 `enabled == false`。
+    fn entries_of_edit(&self, items: &[ItemSetting]) -> Vec<MenuEntry> {
+        let visible: Vec<&ItemSetting> = items
+            .iter()
+            .filter(|item| !is_hidden_branch(&item.id))
+            .collect();
+        let accels = assign_auto_accels(&visible, self.auto_accel, self.auto_accel_dup);
+        visible
+            .into_iter()
+            .map(|item| {
+                item.to_entry_full(
+                    self.show_badges,
+                    self.show_shortcuts,
+                    self.auto_icons,
+                    self.auto_accel,
+                    self.auto_accel_dup,
+                    accels.get(item.id.as_str()).copied(),
+                    true,
+                )
+            })
+            .collect()
     }
 
     /// 这个程序该等多久（毫秒）。
@@ -4634,6 +4673,39 @@ impl MenuSettings {
         let mut best: Option<(usize, &ClickBinding)> = None;
         for binding in bindings {
             let Some(count) = crate::win32::keys_held_count(&binding.keys) else {
+                continue;
+            };
+            if best.map_or(true, |(best_count, _)| count > best_count) {
+                best = Some((count, binding));
+            }
+        }
+        let (_, binding) = best?;
+        let item = self
+            .find_path(&binding.item)
+            .and_then(|path| self.node(&path))
+            .cloned()?;
+        item.enabled.then_some(item)
+    }
+
+    /// 鼠标键（中键 / 侧键 / 右键）直接触发：只看按键里**写了这个鼠标键**的绑定；
+    /// 普通（只按键盘键 / 修饰键）的绑定不在鼠标键上误触发。
+    /// `button` 取 [`crate::win32::mouse_button_token`] 的编号：1 左 2 右 4 中 5 侧1 6 侧2。
+    pub fn match_click_binding_for_mouse(
+        &self,
+        bindings: &[ClickBinding],
+        button: u8,
+    ) -> Option<ItemSetting> {
+        let mut best: Option<(usize, &ClickBinding)> = None;
+        for binding in bindings {
+            let has_button = binding
+                .keys
+                .split('+')
+                .filter_map(|part| crate::win32::mouse_button_token(part.trim()))
+                .any(|code| code == button);
+            if !has_button {
+                continue;
+            }
+            let Some(count) = crate::win32::keys_held_count_ex(&binding.keys, Some(button)) else {
                 continue;
             };
             if best.map_or(true, |(best_count, _)| count > best_count) {
@@ -5670,6 +5742,11 @@ pub fn menu_items_for(context: Option<Context>) -> Vec<MenuEntry> {
         };
         settings.menu_for(context.as_ref())
     })
+}
+
+/// 编辑模式用的菜单树（包含隐藏项，标记 `hidden` 让界面灰显）。
+pub fn menu_items_for_edit() -> Vec<MenuEntry> {
+    read(|settings| settings.menu_for_edit())
 }
 
 /// 托盘图标右键弹的菜单。
@@ -6861,6 +6938,41 @@ fn item_context_menu_of(settings: &MenuSettings, id: &str) -> Vec<MenuEntry> {
         ));
     }
     entries
+}
+
+impl ItemSetting {
+    /// 这一项现在是否启用「单独设置」的按住键点击（有内容且没有切回跟随全局）。
+    pub fn click_custom_active(&self) -> bool {
+        self.click_bindings.is_some() && !self.click_follow_global
+    }
+}
+
+/// 给「按住键点击」的提示文案用：把鼠标键换成中文名，返回 `(展示串, 是否含鼠标键)`。
+/// 含鼠标键时不用再按左键：直接点那个鼠标键（可配着修饰键按住）。
+pub fn describe_click_keys(keys: &str) -> (String, bool) {
+    let mut parts: Vec<String> = Vec::new();
+    let mut has_mouse = false;
+    for part in keys.split('+') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(code) = crate::win32::mouse_button_token(part) {
+            has_mouse = true;
+            let name = match code {
+                1 => crate::i18n::t("鼠标左键"),
+                2 => crate::i18n::t("鼠标右键"),
+                4 => crate::i18n::t("鼠标中键"),
+                5 => crate::i18n::t("侧键1"),
+                6 => crate::i18n::t("侧键2"),
+                _ => crate::i18n::t("鼠标键"),
+            };
+            parts.push(name.to_string());
+        } else {
+            parts.push(part.to_string());
+        }
+    }
+    (parts.join("+"), has_mouse)
 }
 
 pub(crate) fn ctx_entry(id: String, label: String, badge: &str) -> MenuEntry {
@@ -8960,6 +9072,50 @@ mod tests {
     }
 
     #[test]
+    fn switching_back_to_global_keeps_click_bindings_for_later() {
+        let mut item = ItemSetting::item("demo", "演示");
+        assert!(!item.click_custom_active());
+        item.click_bindings = Some(vec![ClickBinding {
+            keys: "MButton".into(),
+            item: "__clickfn-1".into(),
+        }]);
+        assert!(item.click_custom_active());
+        // 切到「跟随全局」：只是停用，不丢内容
+        item.click_follow_global = true;
+        assert!(!item.click_custom_active());
+        assert_eq!(item.click_bindings.as_ref().unwrap().len(), 1);
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(json.contains("click_follow_global") && json.contains("MButton"));
+        // 反序列化后再切回「单独设置」：原来的组合键原样恢复
+        let mut back: ItemSetting = serde_json::from_str(&json).unwrap();
+        assert!(!back.click_custom_active());
+        back.click_follow_global = false;
+        assert!(back.click_custom_active());
+        assert_eq!(back.click_bindings.unwrap()[0].keys, "MButton");
+        // 默认项还是不写这些字段
+        let plain = ItemSetting::item("plain", "普通");
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert!(!plain_json.contains("click_follow_global"));
+        assert!(!plain_json.contains("click_bindings"));
+    }
+
+    #[test]
+    fn mouse_button_aliases_and_describe_click_keys() {
+        assert_eq!(crate::win32::mouse_button_token("MButton"), Some(4));
+        assert_eq!(crate::win32::mouse_button_token("中键"), Some(4));
+        assert_eq!(crate::win32::mouse_button_token("XButton1"), Some(5));
+        assert_eq!(crate::win32::mouse_button_token("XButton2"), Some(6));
+        assert_eq!(crate::win32::mouse_button_token("RButton"), Some(2));
+        assert_eq!(crate::win32::mouse_button_token("Ctrl"), None);
+        let (text, mouse) = describe_click_keys("Ctrl+MButton");
+        assert!(mouse);
+        assert!(text.contains("Ctrl") && text.contains("鼠标中键"), "{text}");
+        let (text, mouse) = describe_click_keys("Ctrl+Shift");
+        assert!(!mouse);
+        assert_eq!(text, "Ctrl+Shift");
+    }
+
+    #[test]
     fn keys_held_count_rejects_empty_and_unknown_keys() {
         assert_eq!(crate::win32::keys_held_count(""), None);
         assert_eq!(crate::win32::keys_held_count("   "), None);
@@ -8971,16 +9127,16 @@ mod tests {
     fn separators_labels_and_column_breaks_carry_their_settings_id() {
         let mut sep = ItemSetting::item("sep-x".to_string(), "");
         sep.kind = ItemKind::Separator;
-        let entry = sep.to_entry_full(true, true, false, AutoAccel::Off, false, None);
+        let entry = sep.to_entry_full(true, true, false, AutoAccel::Off, false, None, false);
         assert_eq!(entry.edit_id(), Some("sep-x"));
         let mut label = ItemSetting::item("lbl-x".to_string(), "分组一");
         label.kind = ItemKind::Label;
-        let entry = label.to_entry_full(true, true, false, AutoAccel::Off, false, None);
+        let entry = label.to_entry_full(true, true, false, AutoAccel::Off, false, None, false);
         assert_eq!(entry.edit_id(), Some("lbl-x"));
         let mut col = ItemSetting::item("col-x".to_string(), "");
         col.kind = ItemKind::Separator;
         col.column_break = true;
-        let entry = col.to_entry_full(true, true, false, AutoAccel::Off, false, None);
+        let entry = col.to_entry_full(true, true, false, AutoAccel::Off, false, None, false);
         assert_eq!(entry.edit_id(), Some("col-x"));
     }
 

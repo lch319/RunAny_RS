@@ -2423,6 +2423,13 @@ mod imp {
     /// 返回参与判定的键数（越多越具体）；解析不出来 / 没按全 → None。
     /// 支持修饰键、CapsLock、任意 AHK 键名和组合（`Ctrl+Shift` / `CapsLock` / `Ctrl+F8`）。
     pub fn keys_held_count(keys: &str) -> Option<usize> {
+        keys_held_count_ex(keys, None)
+    }
+
+    /// 同上；`assume_mouse` 是「刚刚被按下、触发这次判定的那个鼠标键」（1 左 2 右
+    /// 4 中 5 侧1 6 侧2）。鼠标键事件里这个键的事件已经送到、异步按键状态可能
+    /// 还没更新，按「它此刻确实按着」算。
+    pub fn keys_held_count_ex(keys: &str, assume_mouse: Option<u8>) -> Option<usize> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
         let mut tokens: Vec<(u16, u8)> = Vec::new();
         for part in keys.split('+') {
@@ -2431,31 +2438,47 @@ mod imp {
                 continue;
             }
             let lower = part.to_ascii_lowercase();
-            let (vk, family) = match lower.as_str() {
-                "ctrl" | "control" => (0u16, 1u8),
-                "lctrl" | "leftctrl" => (0xA2u16, 1u8),
-                "rctrl" | "rightctrl" => (0xA3u16, 1u8),
-                "shift" => (0u16, 2u8),
-                "lshift" | "leftshift" => (0xA0u16, 2u8),
-                "rshift" | "rightshift" => (0xA1u16, 2u8),
-                "alt" => (0u16, 3u8),
-                "lalt" | "leftalt" => (0xA4u16, 3u8),
-                "ralt" | "rightalt" => (0xA5u16, 3u8),
-                "win" | "lwin" | "super" | "cmd" | "meta" => (0x5Bu16, 4u8),
-                "rwin" => (0x5Cu16, 4u8),
-                _ => (virtual_key(part)?, 0u8),
-            };
-            unsafe {
-                let is_down = |code: i32| (GetAsyncKeyState(code) as u16 & 0x8000) != 0;
-                let pressed = match (family, vk) {
-                    (1, 0) => is_down(0xA2) || is_down(0xA3),
-                    (2, 0) => is_down(0xA0) || is_down(0xA1),
-                    (3, 0) => is_down(0xA4) || is_down(0xA5),
-                    (4, 0x5B) => is_down(0x5B) || is_down(0x5C),
-                    _ => is_down(vk as i32),
+            let (vk, family, mouse_code) = if let Some(code) = mouse_button_token(part) {
+                let vk = match code {
+                    1 => 0x01u16,
+                    2 => 0x02u16,
+                    4 => 0x04u16,
+                    5 => 0x05u16,
+                    6 => 0x06u16,
+                    _ => 0u16,
                 };
-                if !pressed {
-                    return None;
+                (vk, 0u8, Some(code))
+            } else {
+                let (vk, family) = match lower.as_str() {
+                    "ctrl" | "control" => (0u16, 1u8),
+                    "lctrl" | "leftctrl" => (0xA2u16, 1u8),
+                    "rctrl" | "rightctrl" => (0xA3u16, 1u8),
+                    "shift" => (0u16, 2u8),
+                    "lshift" | "leftshift" => (0xA0u16, 2u8),
+                    "rshift" | "rightshift" => (0xA1u16, 2u8),
+                    "alt" => (0u16, 3u8),
+                    "lalt" | "leftalt" => (0xA4u16, 3u8),
+                    "ralt" | "rightalt" => (0xA5u16, 3u8),
+                    "win" | "lwin" | "super" | "cmd" | "meta" => (0x5Bu16, 4u8),
+                    "rwin" => (0x5Cu16, 4u8),
+                    _ => (virtual_key(part)?, 0u8),
+                };
+                (vk, family, None)
+            };
+            let assumed = mouse_code.is_some() && mouse_code == assume_mouse;
+            if !assumed {
+                unsafe {
+                    let is_down = |code: i32| (GetAsyncKeyState(code) as u16 & 0x8000) != 0;
+                    let pressed = match (family, vk) {
+                        (1, 0) => is_down(0xA2) || is_down(0xA3),
+                        (2, 0) => is_down(0xA0) || is_down(0xA1),
+                        (3, 0) => is_down(0xA4) || is_down(0xA5),
+                        (4, 0x5B) => is_down(0x5B) || is_down(0x5C),
+                        _ => is_down(vk as i32),
+                    };
+                    if !pressed {
+                        return None;
+                    }
                 }
             }
             if !tokens.iter().any(|(seen_vk, seen_fam)| *seen_vk == vk && *seen_fam == family) {
@@ -2486,6 +2509,90 @@ mod imp {
             }
         }
         Some(tokens.len())
+    }
+
+    /// 鼠标键写法（AHK 风格 / 中文）→ 编号：1 左 2 右 4 中 5 侧1 6 侧2。
+    pub fn mouse_button_token(name: &str) -> Option<u8> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "lbutton" | "leftbutton" | "mouseleft" | "左键" => Some(1),
+            "rbutton" | "rightbutton" | "mouseright" | "右键" => Some(2),
+            "mbutton" | "middlebutton" | "mousemiddle" | "中键" => Some(4),
+            "xbutton1" | "x1button" | "side1" | "侧键1" => Some(5),
+            "xbutton2" | "x2button" | "side2" | "侧键2" => Some(6),
+            _ => None,
+        }
+    }
+
+    /// 「某个进程是否在运行」条件用：当前运行进程的 exe 名（短 TTL 缓存）。
+    pub fn matching_process_names() -> Vec<String> {
+        use std::cell::RefCell;
+        thread_local! {
+            static CACHE: RefCell<Option<(std::time::Instant, Vec<String>)>> = const { RefCell::new(None) };
+        }
+        CACHE.with(|slot| {
+            if let Some((at, names)) = slot.borrow().as_ref() {
+                if at.elapsed() < std::time::Duration::from_millis(300) {
+                    return names.clone();
+                }
+            }
+            let names = running_process_names();
+            *slot.borrow_mut() = Some((std::time::Instant::now(), names.clone()));
+            names
+        })
+    }
+
+    /// 「窗口是否存在」条件用：顶层窗口的 `(标题, 类名, 进程 exe 名)`。
+    /// `include_hidden == true` 时包含不可见的后台 / 隐藏窗口。短 TTL 缓存。
+    pub fn window_facts(include_hidden: bool) -> Vec<(String, String, String)> {
+        use std::cell::RefCell;
+        use windows_sys::Win32::Foundation::{LPARAM, BOOL};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetClassNameW, GetWindowTextW, IsWindowVisible,
+        };
+        type Row = (String, String, String);
+        thread_local! {
+            static CACHE: RefCell<Option<(std::time::Instant, Vec<Row>, Vec<Row>)>> = const { RefCell::new(None) };
+        }
+        CACHE.with(|slot| {
+            let fresh = {
+                let borrow = slot.borrow();
+                borrow.as_ref().and_then(|(at, visible, all)| {
+                    if at.elapsed() < std::time::Duration::from_millis(250) {
+                        Some(if include_hidden { all.clone() } else { visible.clone() })
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(list) = fresh {
+                return list;
+            }
+            unsafe extern "system" fn walk(hwnd: HWND, lparam: LPARAM) -> BOOL {
+                let out = &mut *(lparam as *mut Vec<(bool, Row)>);
+                let visible = IsWindowVisible(hwnd) != 0;
+                let mut class = [0u16; 256];
+                let clen = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+                let class_name = String::from_utf16_lossy(&class[..clen.max(0) as usize]);
+                let mut title = [0u16; 512];
+                let tlen = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+                let title_text = String::from_utf16_lossy(&title[..tlen.max(0) as usize]);
+                let exe = process_name_of_window(hwnd as isize).unwrap_or_default();
+                out.push((visible, (title_text, class_name, exe)));
+                1
+            }
+            let mut rows: Vec<(bool, Row)> = Vec::new();
+            unsafe {
+                EnumWindows(Some(walk), &mut rows as *mut _ as LPARAM);
+            }
+            let all: Vec<Row> = rows.iter().map(|(_, row)| row.clone()).collect();
+            let visible: Vec<Row> = rows
+                .iter()
+                .filter(|(visible, _)| *visible)
+                .map(|(_, row)| row.clone())
+                .collect();
+            *slot.borrow_mut() = Some((std::time::Instant::now(), visible.clone(), all.clone()));
+            if include_hidden { all } else { visible }
+        })
     }
 
     pub(crate) fn virtual_key(name: &str) -> Option<u16> {
@@ -5185,6 +5292,20 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
     /// GPUI 的 `WindowKind::PopUp` 带 `WS_EX_TOOLWINDOW`，天生不进任务栏。
     /// 这里改成 `WS_EX_APPWINDOW` 并摘掉 `WS_EX_NOACTIVATE`（否则任务栏点了也不激活）；
     /// 改完样式在同一个调用栈里隐藏再显示一次，任务栏按钮才会立刻跟着出现 / 消失。
+    /// 让 `hwnd` 归 `owner` 所有（WS_EX 之外的窗口从属关系）：
+    /// 从属窗永远压在宿主窗上面、随宿主最小化，切换程序时不会盖到别的程序头上。
+    pub fn set_window_owner(hwnd: isize, owner: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowLongPtrW, GWLP_HWNDPARENT,
+        };
+        if hwnd == 0 || owner == 0 || !window_alive(hwnd) || !window_alive(owner) {
+            return;
+        }
+        unsafe {
+            SetWindowLongPtrW(hwnd as HWND, GWLP_HWNDPARENT, owner);
+        }
+    }
+
     pub fn set_edit_taskbar(hwnd: isize, on: bool, title: &str, no_activate: bool) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetWindowLongPtrW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, GWL_EXSTYLE,
@@ -6394,6 +6515,7 @@ pub use imp::{
     work_area_insets, window_rect, write_clipboard_text, zed_window_handles,
     trim_working_set,
     cancel_ime_composition, cancel_ime_composition_in, place_ime_in,
+    keys_held_count_ex, mouse_button_token, matching_process_names, window_facts, set_window_owner,
 };
 
 /// 写法 → 虚拟键码（`Num7` / `PgUp` / `F13` 这些都在里面）。
@@ -6406,6 +6528,29 @@ pub use imp::keys_held_count;
 pub fn keys_held_count(_keys: &str) -> Option<usize> {
     None
 }
+
+#[cfg(not(windows))]
+pub fn keys_held_count_ex(_keys: &str, _assume_mouse: Option<u8>) -> Option<usize> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn mouse_button_token(_name: &str) -> Option<u8> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn matching_process_names() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn window_facts(_include_hidden: bool) -> Vec<(String, String, String)> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn set_window_owner(_hwnd: isize, _owner: isize) {}
 
 #[cfg(not(windows))]
 pub(crate) fn virtual_key(_name: &str) -> Option<u16> {

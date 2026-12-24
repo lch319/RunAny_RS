@@ -937,9 +937,13 @@ fn main() {
                 settings_ui::revert_if_dirty(cx);
             }
             if !item_editor::window_alive(cx) {
-                // 编辑窗口没了，「生效条件」那扇也别自己飘着
+                // 编辑窗口没了，「生效条件」和「按住键点击功能」那两扇也别自己飘着
                 when_ui::close(cx);
+                crate::click_ui::close_all(cx);
                 item_editor::revert_if_dirty(cx);
+            } else if !crate::click_ui::window_alive(cx) {
+                // 按住键点击窗口被系统关掉（Alt+F4 等）：清掉这次新建还没确认的隐藏功能项
+                crate::click_ui::forget_window(cx);
             }
         });
         // 这个订阅要活到进程结束（掉了就等于没注册）

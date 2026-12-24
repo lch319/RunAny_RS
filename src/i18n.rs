@@ -1040,6 +1040,33 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("只有完整菜单可以编辑布局", "Only the full menu supports layout editing");
         m.insert("原地复制一份", "Duplicate below");
         m.insert("按住键点击", "Modifier-click");
+        m.insert("清空所有", "Clear all");
+        m.insert("已隐藏", "Hidden");
+        m.insert("鼠标左键", "Left mouse button");
+        m.insert("鼠标中键", "Middle mouse button");
+        m.insert("鼠标右键", "Right mouse button");
+        m.insert("鼠标键", "Mouse button");
+        m.insert("侧键1", "Side button 1");
+        m.insert("侧键2", "Side button 2");
+        m.insert("● 有未保存的改动（点「确定」才保存）", "● Unsaved changes (click OK to save)");
+        m.insert("点「确定」才保存修改，取消会放弃这次改动", "Changes are saved only when you click OK; Cancel discards them");
+        m.insert("例如 Ctrl / Ctrl+Shift / CapsLock / MButton", "e.g. Ctrl / Ctrl+Shift / CapsLock / MButton");
+        m.insert(
+            "按住下面的键再点这个菜单项，就执行右边的功能（不再执行它本身的动作）。按键可写 Ctrl / Shift / Ctrl+Shift / CapsLock / F8 等任意键与组合；鼠标键写 MButton（中键）/ XButton1 / XButton2（侧键）/ RButton，直接点它即可，不用再按左键（如 Ctrl+MButton 就是按住 Ctrl 再点中键）。点「键盘」也能选；点「确定」才保存修改。",
+            "Hold the keys below and click this menu item to run the action on the right instead (its own action is skipped). Keys can be Ctrl / Shift / Ctrl+Shift / CapsLock / F8 or any other key / combo; for mouse buttons write MButton (middle) / XButton1 / XButton2 (side) / RButton — just click that button directly, no left click needed (Ctrl+MButton = hold Ctrl and middle-click). The Keyboard button works too; changes are saved only when you click OK.",
+        );
+        m.insert(
+            "「编辑功能」打开常规菜单项编辑窗口（可改名、设多条动作）；不需要的功能点「删除」。改动只有点「确定」才保存。",
+            "Edit action opens the normal menu-item editor (rename, multiple actions); click Delete to remove an unneeded action. Changes are saved only when you click OK.",
+        );
+        m.insert(
+            "单独设置：按住下面的键再左键点这一项（鼠标键如中键 / 侧键直接点它即可，配修饰键则按住修饰键再点），执行对应的新建功能菜单项；点上面的按钮添加 / 修改组合键（支持 Ctrl、Shift、CapsLock、MButton、XButton1 等任意键与组合）",
+            "Custom: hold the keys below and click this item (for mouse buttons such as middle / side, just click that button directly, or hold modifiers then click it) to run its own action item; click above to add / edit combos (Ctrl, Shift, CapsLock, MButton, XButton1, or any other key).",
+        );
+        m.insert(
+            "判断程序 / 窗口是否存在（不依赖当前焦点）：prog:notepad.exe = 进程在运行（后台 / 隐藏窗口也算）；win:记事本 = 存在可见窗口（比标题 / 类名 / exe）；winall:微信 = 连后台隐藏窗口也算。前面加 ! 取反",
+            "Check whether a program / window exists (independent of focus): prog:notepad.exe = process is running (background / hidden windows too); win:Notepad = a visible window exists (title / class / exe); winall:WeChat = include hidden background windows. Prefix ! to negate",
+        );
         m.insert("按住键点击（未设组合键）", "Modifier-click (no combo)");
         m.insert("退出编辑模式", "Exit edit mode");
         m.insert("按住键点击功能", "Modifier-click actions");

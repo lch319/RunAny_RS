@@ -422,43 +422,33 @@ impl ColumnView {
         crate::popup::run_ctx_command(&command, &id, cx);
     }
 
-    /// 这一项是否单独配置了「按住键点击」（Some：不再走全局那套）。
-    fn custom_click_configured(&self, idx: usize, cx: &Context<Self>) -> bool {
+    /// 这一项单独配置且**启用中**的「按住键点击」列表；`None` = 走全局那套。
+    fn custom_click_bindings(
+        &self,
+        idx: usize,
+        cx: &Context<Self>,
+    ) -> Option<Vec<crate::settings::ClickBinding>> {
         let id = self
             .state
             .read(cx)
             .item_at(self.level, idx)
-            .map(|item| item.id.to_string());
-        let Some(id) = id else {
-            return false;
-        };
+            .map(|item| item.id.to_string())?;
         crate::settings::read(|settings| {
-            settings
+            let node = settings
                 .find_path(&id)
-                .and_then(|path| settings.node(&path))
-                .map(|node| node.click_bindings.is_some())
-                .unwrap_or(false)
+                .and_then(|path| settings.node(&path))?;
+            if node.click_custom_active() {
+                Some(node.click_bindings.clone().unwrap_or_default())
+            } else {
+                None
+            }
         })
     }
 
-    /// 单独配置的「按住键点击」：命中哪条就执行对应的功能菜单项；返回 true 表示
-    /// 这一项由单独配置接管（不管有没有命中，都不再走全局设置）。
+    /// 单独配置的「按住键点击」（左键 / 键盘键）：命中哪条就执行对应的功能菜单项；
+    /// 返回 true 表示这一项由单独配置接管（不管有没有命中，都不再走全局设置）。
     fn fire_custom_click(&mut self, idx: usize, cx: &mut Context<Self>) -> bool {
-        let id = self
-            .state
-            .read(cx)
-            .item_at(self.level, idx)
-            .map(|item| item.id.to_string());
-        let Some(id) = id else {
-            return false;
-        };
-        let custom = crate::settings::read(|settings| {
-            settings
-                .find_path(&id)
-                .and_then(|path| settings.node(&path))
-                .and_then(|node| node.click_bindings.clone())
-        });
-        let Some(list) = custom else {
+        let Some(list) = self.custom_click_bindings(idx, cx) else {
             return false;
         };
         let target = crate::settings::read(|settings| settings.match_click_binding(&list));
@@ -468,6 +458,33 @@ impl ColumnView {
             crate::popup::run_click_function(item, cx);
         }
         true
+    }
+
+    /// 鼠标键（中键 / 侧键 / 右键）**直接点**：只在单独配置里写了这个鼠标键的绑定中找，
+    /// 命中就执行对应功能（不需要再按左键）；返回 `Some(命中与否)` 表示这一项由单独
+    /// 配置接管，`None` 表示没单独配置（继续走全局）。
+    fn fire_custom_mouse_click(
+        &mut self,
+        idx: usize,
+        button: u8,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let list = self.custom_click_bindings(idx, cx)?;
+        let target = crate::settings::read(|settings| {
+            settings.match_click_binding_for_mouse(&list, button)
+        });
+        let hit = target.is_some();
+        if let Some(item) = target {
+            self.ctx_shortcut_fired = true;
+            crate::popup::set_active_menu(self.menu_index, cx);
+            crate::popup::run_click_function(item, cx);
+        }
+        Some(hit)
+    }
+
+    /// 这一项是否单独配置了「按住键点击」且启用中（中键这类的全局手势要让位）。
+    fn custom_click_configured(&self, idx: usize, cx: &Context<Self>) -> bool {
+        self.custom_click_bindings(idx, cx).is_some()
     }
 
     fn click(&mut self, idx: usize, event: &ClickEvent, cx: &mut Context<Self>) {
@@ -1950,6 +1967,7 @@ fn row(
             style.border_b_2().border_color(theme::accent())
         })
         .when(drag_source, |style| style.opacity(0.35))
+        .when(editing && item.hidden, |style| style.opacity(0.5))
         .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
             if *hovered {
                 this.hover(idx, cx);
@@ -2005,18 +2023,42 @@ fn row(
         .on_mouse_down(
             MouseButton::Middle,
             cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
-                // 单独配置了按住键点击的项：中键不再套用全局那套
-                if this.custom_click_configured(idx, cx) {
+                // 单独配置了按住键点击的项：中键直接点 = 按写有中键的那条绑定触发；
+                // 没写中键就什么都不做（不再套用全局那套）
+                if this.fire_custom_mouse_click(idx, 4, cx).is_some() {
                     return;
                 }
                 let command = crate::settings::read(|settings| settings.ctx_shortcuts.middle.clone());
                 this.fire_ctx_shortcut(idx, command, cx);
             }),
         )
-        // 右键：弹这一项的快捷操作（编辑 / 隐藏 / 删除 …）
+        // 鼠标侧键（XButton1 / XButton2）：写了对应侧键绑定的单独设置项直接触发
+        .on_mouse_down(
+            MouseButton::Navigate(gpui::NavigationDirection::Back),
+            cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                if !this.state.read(cx).edit_mode() {
+                    this.fire_custom_mouse_click(idx, 5, cx);
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Navigate(gpui::NavigationDirection::Forward),
+            cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                if !this.state.read(cx).edit_mode() {
+                    this.fire_custom_mouse_click(idx, 6, cx);
+                }
+            }),
+        )
+        // 右键：弹这一项的快捷操作（编辑 / 隐藏 / 删除 …）；
+        // 如果这一项单独配置了「右键」的按住键点击绑定，右键优先按绑定执行
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                if !this.state.read(cx).edit_mode()
+                    && this.fire_custom_mouse_click(idx, 2, cx) == Some(true)
+                {
+                    return;
+                }
                 this.context(idx, cx);
             }),
         );
@@ -2110,6 +2152,21 @@ fn row(
     );
 
     row = row.child(lead);
+
+    // 编辑模式里被隐藏的项：灰着显示 + 一颗「已隐藏」小签，方便右键「重新显示」
+    if editing && item.hidden {
+        row = row.child(
+            div()
+                .flex_none()
+                .px(px(4.))
+                .py(px(1.))
+                .rounded(px(4.))
+                .bg(theme::badge_fill())
+                .text_size(px(9.5))
+                .text_color(theme::ui_text_tertiary())
+                .child(crate::i18n::t("已隐藏")),
+        );
+    }
 
     if let Some(shortcut) = &item.shortcut {
         row = row.child(

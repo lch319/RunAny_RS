@@ -80,6 +80,9 @@ pub struct MenuItem {
     pub children: Vec<MenuEntry>,
     /// 点击后要依次执行的动作（由设置里的菜单项带过来；子菜单为空）
     pub actions: Vec<crate::settings::ActionStep>,
+    /// 设置里被隐藏（`enabled == false`）：只在编辑模式里出现（灰显），
+    /// 普通菜单构建时已经被过滤掉了。
+    pub hidden: bool,
 }
 
 impl MenuItem {
@@ -97,6 +100,7 @@ impl MenuItem {
             note: None,
             children: Vec::new(),
             actions: Vec::new(),
+            hidden: false,
         }
     }
 

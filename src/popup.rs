@@ -1558,7 +1558,7 @@ pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, Stri
         settings
             .find_path(id)
             .and_then(|path| settings.node(&path))
-            .map(|node| (node.kind, node.column_break))
+            .map(|node| (node.kind, node.column_break, node.enabled))
     });
     // 批量删除：右键的这一项在多选集合里，且选了不止一项
     let multi: Vec<String> = if crate::menu_edit::is_selected(id)
@@ -1583,9 +1583,9 @@ pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, Stri
     }
     let editable = matches!(
         kind,
-        Some((settings::ItemKind::Item, _))
-            | Some((settings::ItemKind::Submenu, _))
-            | Some((settings::ItemKind::Label, _))
+        Some((settings::ItemKind::Item, _, _))
+            | Some((settings::ItemKind::Submenu, _, _))
+            | Some((settings::ItemKind::Label, _, _))
     );
     if editable {
         entries.push(ctx_entry(
@@ -1636,6 +1636,32 @@ pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, Stri
             "⫼",
         ),
     ]);
+    // 在菜单里隐藏 / 重新显示：菜单项与子菜单才有意义
+    if matches!(
+        kind,
+        Some((settings::ItemKind::Item, _, _)) | Some((settings::ItemKind::Submenu, _, _))
+    ) {
+        let enabled = matches!(kind, Some((_, _, true)));
+        if let Some(at) = entries.iter().position(|entry| {
+            entry
+                .item()
+                .map(|item| item.id.starts_with("__ctx:delete:"))
+                .unwrap_or(false)
+        }) {
+            entries.insert(
+                at + 1,
+                ctx_entry(
+                    format!("__ctx:toggle:{id}"),
+                    if enabled {
+                        crate::i18n::t("在菜单里隐藏").to_string()
+                    } else {
+                        crate::i18n::t("重新显示").to_string()
+                    },
+                    if enabled { "◌" } else { "◉" },
+                ),
+            );
+        }
+    }
     for (sep_id, label) in neighbors {
         if sep_id == id {
             continue;
@@ -2904,7 +2930,10 @@ fn run_context_action(rest: &str, cx: &mut App) {
                     }
                 }
             });
-            close_all(cx);
+            // 编辑模式：不关菜单，稍后 run_entry 里 refresh_edit_after_change 原地刷新
+            if !crate::menu_edit::active() {
+                close_all(cx);
+            }
         }
         "icon" => {
             settings::update(cx, |settings| {
@@ -2981,8 +3010,11 @@ fn run_context_action(rest: &str, cx: &mut App) {
                 let container = path[..path.len().saturating_sub(1)].to_vec();
                 settings.paste_items(&container, Some(&path), items);
             });
-            // 菜单内容变了：主菜单跟着收掉（下次打开才是新的样子）
-            close_all(cx);
+            // 菜单内容变了：普通模式收掉主菜单（下次打开才是新的样子）；
+            // 编辑模式不关菜单，由 run_entry 里的 refresh_edit_after_change 原地重排
+            if !crate::menu_edit::active() {
+                close_all(cx);
+            }
         }
         // 把当前选中的东西变成菜单项，插在这一项后面。
         //
