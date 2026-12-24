@@ -38,8 +38,16 @@ pub const MAGIC_ID: &str = "__magic__";
 /// 这两支「寄居」在内存树的根层，但它们不是菜单的一部分：
 /// 托盘右键菜单（`TRAY_ID`）和 一键直达的直达项（`MAGIC_ID`）。
 fn is_hidden_branch(id: &str) -> bool {
-    id == TRAY_ID || id == MAGIC_ID || id == FAV_ID || id.starts_with(RULE_PREFIX)
+    id == TRAY_ID
+        || id == MAGIC_ID
+        || id == FAV_ID
+        || id.starts_with(RULE_PREFIX)
+        || id.starts_with(CLICK_PREFIX)
 }
+
+/// 自定义「按住键点击」功能的隐藏容器：里面挂「新建功能菜单项」，跟着这台机器走
+/// （和托盘 / 一键直达一样放在 settings.json 里，不写进某套 `.runa`）。
+pub const CLICK_PREFIX: &str = "__clickbind__";
 
 /// 自动规则的菜单项挂在根层的一个**隐藏子菜单**里：id 带这个前缀。
 ///
@@ -894,6 +902,11 @@ pub struct ItemSetting {    pub kind: ItemKind,
     /// `Some` = 这一项自己定 —— 局部优先级高于全局。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub append_selection: Option<bool>,
+    /// 这一项单独配置的「按住指定键点击执行别的功能」：
+    /// `None` = 跟随全局「按住修饰键点菜单项」设置；`Some(list)` = 单独配置
+    /// （空列表 = 这一项不启用任何按住键点击功能，也不再跟随全局）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_bindings: Option<Vec<ClickBinding>>,
     /// 执行前要不要**抓一次选中内容**（发复制键）：`None` = 跟随全局，`Some(false)` = 不抓
     ///
     /// 用户要的是：某些项根本不关心选中内容（比如「打开设置」），
@@ -1090,6 +1103,7 @@ impl Default for ItemSetting {
             file_exts: String::new(),
             note: String::new(),
             append_selection: None,
+            click_bindings: None,
             auto_icon: None,
             context_mode: ContextMode::Inherit,
             float_placement: FloatPlacement::Top,
@@ -2763,6 +2777,17 @@ fn default_repeat_rate() -> u32 {
 fn default_floating_topmost_ms() -> u32 {
     // 20 秒：用户要的默认值（以前是 300ms，太频繁地抢最前会打断别的窗口）
     20_000
+}
+
+/// 某一个菜单项「按住键点击」的一条绑定：按住 `keys` 里的键再左键点这一项，
+/// 执行 `item`（隐藏容器里的一个功能菜单项，带自己的标签和动作）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClickBinding {
+    /// 要按住的键写法：`Ctrl` / `Shift` / `Ctrl+Shift` / `CapsLock` / `Ctrl+F8` …
+    pub keys: String,
+    /// 功能菜单项的 id（挂在隐藏容器 `__clickbind__` 下）
+    pub item: String,
 }
 
 /// 「按住修饰键 + 左键点菜单项 → 执行右键菜单里的某条」。
@@ -4548,6 +4573,79 @@ impl MenuSettings {
             }
         }
         moved_any
+    }
+
+    /// 「按住键点击」隐藏功能容器（第一次用到时建出来）；返回它的路径。
+    pub fn ensure_click_container(&mut self) -> Vec<usize> {
+        if let Some(path) = self.find_path(CLICK_PREFIX) {
+            if let Some(node) = self.node_mut(&path) {
+                node.kind = ItemKind::Submenu;
+            }
+            return path;
+        }
+        let mut node = ItemSetting::item(CLICK_PREFIX, "按住键点击功能（内部）");
+        node.kind = ItemKind::Submenu;
+        self.items.push(node);
+        self.find_path(CLICK_PREFIX).unwrap_or_default()
+    }
+
+    /// 新建一个「功能菜单项」（隐藏，挂在 `__clickbind__` 下，由菜单项编辑器编辑），
+    /// 返回它的 id。时间戳 + 序号保证不跟别的配置里的项撞 id。
+    pub fn add_click_function(&mut self, label: &str) -> String {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SEQ: AtomicU32 = AtomicU32::new(1);
+        let container = self.ensure_click_container();
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let id = format!("__clickfn-{stamp:x}-{seq}");
+        let mut node = ItemSetting::item(id.clone(), label);
+        node.actions = vec![ActionStep::new(ActionKind::Run, String::new())];
+        if let Some(holder) = self.node_mut(&container) {
+            holder.children.push(node);
+        } else {
+            self.items.push(node);
+        }
+        self.normalize_tree();
+        id
+    }
+
+    /// 删除一个按住键点击功能菜单项（只删隐藏容器里的，别的分支不碰）。
+    pub fn remove_click_function(&mut self, id: &str) {
+        let Some(path) = self.find_path(id) else {
+            return;
+        };
+        let inside = path
+            .first()
+            .and_then(|&index| self.items.get(index))
+            .map(|root| root.id.starts_with(CLICK_PREFIX))
+            .unwrap_or(false);
+        if inside && path.len() > 1 {
+            self.remove_at(&path);
+        }
+    }
+
+    /// 这一项单独配置的「按住键点击」有没有命中：按键（含 CapsLock / 任意键 / 组合）
+    /// 全部按着、且没按到没写的修饰键族；多条命中取最具体（键最多）的那条。
+    /// 命中的功能菜单项必须存在且启用。
+    pub fn match_click_binding(&self, bindings: &[ClickBinding]) -> Option<ItemSetting> {
+        let mut best: Option<(usize, &ClickBinding)> = None;
+        for binding in bindings {
+            let Some(count) = crate::win32::keys_held_count(&binding.keys) else {
+                continue;
+            };
+            if best.map_or(true, |(best_count, _)| count > best_count) {
+                best = Some((count, binding));
+            }
+        }
+        let (_, binding) = best?;
+        let item = self
+            .find_path(&binding.item)
+            .and_then(|path| self.node(&path))
+            .cloned()?;
+        item.enabled.then_some(item)
     }
 
     /// 编辑模式**批量删除**：按 id 删掉这些节点（连同各自子树）。
@@ -6680,6 +6778,12 @@ fn item_context_menu_of(settings: &MenuSettings, id: &str) -> Vec<MenuEntry> {
     };
     let favorite = settings.is_favorite(id);
     let mut entries = vec![
+        // 「编辑这一项」放最上面（设置-菜单项页右键最常用的入口）
+        ctx_entry(
+            format!("__ctx:edit:{id}"),
+            crate::i18n::t("编辑这一项…").to_string(),
+            "✎",
+        ),
         ctx_entry(
             format!("__ctx:fav:{id}"),
             if favorite {
@@ -6693,21 +6797,6 @@ fn item_context_menu_of(settings: &MenuSettings, id: &str) -> Vec<MenuEntry> {
             format!("__ctx:float:{id}"),
             crate::i18n::t("悬浮为桌面按钮").to_string(),
             "◉",
-        ),
-        ctx_entry(
-            format!("__ctx:editmode:{id}"),
-            crate::i18n::t(if crate::menu_edit::active() {
-                "退出编辑模式"
-            } else {
-                "编辑模式（拖动布局）"
-            })
-            .to_string(),
-            "⠿",
-        ),
-        ctx_entry(
-            format!("__ctx:edit:{id}"),
-            crate::i18n::t("编辑这一项…").to_string(),
-            "✎",
         ),
         ctx_entry(
             format!("__ctx:copy:{id}"),
@@ -8821,6 +8910,61 @@ mod tests {
         settings.remove_many(&[recent_id.clone(), child_id.clone()]);
         assert!(settings.find_path(&recent_id).is_none());
         assert!(settings.find_path(&child_id).is_none());
+    }
+
+    #[test]
+    fn click_bindings_round_trip_and_hidden_functions_can_be_added_removed() {
+        let mut settings = MenuSettings::default();
+        let fn_id = settings.add_click_function("复制路径");
+        assert!(fn_id.starts_with("__clickfn-"), "id = {fn_id}");
+        assert!(is_hidden_branch(CLICK_PREFIX), "功能容器要算隐藏分支");
+        assert!(settings.find_path(CLICK_PREFIX).is_some());
+        assert!(settings.find_path(&fn_id).is_some());
+        let path = settings.find_path("settings").expect("默认菜单里有打开设置");
+        let item = settings.node_mut(&path).unwrap();
+        item.click_bindings = Some(vec![ClickBinding {
+            keys: "Ctrl+Shift".to_string(),
+            item: fn_id.clone(),
+        }]);
+        // 序列化再读回来：绑定和指向的功能菜单项都要原样在
+        let item = settings.node(&path).unwrap().clone();
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(json.contains("click_bindings"));
+        let back: ItemSetting = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.click_bindings, item.click_bindings);
+        // 没配置的项不写这个字段（老配置 / 默认表现都不变）
+        let plain = ItemSetting::item("plain", "普通项");
+        assert!(!serde_json::to_string(&plain).unwrap().contains("click_bindings"));
+        // 删除功能菜单项：隐藏容器里对应项没了，别的项还在
+        settings.remove_click_function(&fn_id);
+        assert!(settings.find_path(&fn_id).is_none());
+        assert!(settings.find_path("settings").is_some());
+    }
+
+    #[test]
+    fn settings_item_context_menu_puts_edit_first_and_drops_editmode() {
+        let settings = MenuSettings::default();
+        let entries = item_context_menu_of(&settings, "settings");
+        let first = entries
+            .first()
+            .and_then(|entry| entry.item())
+            .map(|item| item.id.to_string());
+        assert_eq!(first.as_deref(), Some("__ctx:edit:settings"));
+        assert!(
+            entries.iter().all(|entry| entry
+                .item()
+                .map(|item| !item.id.starts_with("__ctx:editmode:"))
+                .unwrap_or(true)),
+            "设置页菜单项右键里不该再有「编辑模式（拖动布局）」"
+        );
+    }
+
+    #[test]
+    fn keys_held_count_rejects_empty_and_unknown_keys() {
+        assert_eq!(crate::win32::keys_held_count(""), None);
+        assert_eq!(crate::win32::keys_held_count("   "), None);
+        assert_eq!(crate::win32::keys_held_count("NotAKey"), None);
+        assert_eq!(crate::win32::keys_held_count("+"), None);
     }
 
     #[test]

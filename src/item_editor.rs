@@ -3369,6 +3369,8 @@ impl ItemEditor {
             .when(!is_submenu, |column| {
                 column.child(repeat_row(node, self.id.clone(), cx))
             })
+            // 按住任意键（可组合）点击这一项 → 单独执行别的功能（或跟随全局设置）
+            .child(click_bind_row(node, self.id.clone()))
             // 适用选中内容：决定「弹出菜单时这一项出不出现」
             .child(
                 div()
@@ -5439,6 +5441,115 @@ fn grab_selection_row(node: &settings::ItemSetting, item_id: String) -> AnyEleme
                 )),
         )
         .into_any_element()
+}
+
+/// 「按住键点击」那一行：跟随全局（设置 → 行为里的修饰键点击）/ 单独设置。
+/// 开启单独设置会打开「按住键点击功能」窗口（无限添加按键组合 + 新建功能菜单项）。
+fn click_bind_row(node: &settings::ItemSetting, item_id: String) -> AnyElement {
+    let custom = node.click_bindings.is_some();
+    let count = node
+        .click_bindings
+        .as_ref()
+        .map(|list| list.len())
+        .unwrap_or(0);
+    let current = if custom { 1 } else { 0 };
+    let seg_id = item_id.clone();
+    let button_id = item_id.clone();
+    let mut row = div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .w(px(if crate::i18n::is_english() { 64. + 34. } else { 64. }))
+                        .flex_none()
+                        .text_size(px(10.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(crate::i18n::t("按住键点击")),
+                )
+                .child(segmented(
+                    "edit-click-bindings",
+                    &[
+                        (0, crate::i18n::t("跟随全局")),
+                        (1, crate::i18n::t("单独设置")),
+                    ],
+                    current,
+                    move |value, window, cx| {
+                        let on = *value == 1;
+                        let item_id = seg_id.clone();
+                        settings::update(cx, |settings| {
+                            if let Some(path) = settings.find_path(&item_id) {
+                                if let Some(item) = settings.node_mut(&path) {
+                                    if on {
+                                        if item.click_bindings.is_none() {
+                                            item.click_bindings = Some(Vec::new());
+                                        }
+                                    } else {
+                                        item.click_bindings = None;
+                                    }
+                                }
+                            }
+                        });
+                        if on {
+                            crate::click_ui::open(&item_id, cx);
+                        } else {
+                            crate::click_ui::close_for(&item_id, cx);
+                        }
+                        window.refresh();
+                    },
+                )),
+        )
+        .when(custom, |column| {
+            let count = count;
+            column.child(
+                div()
+                    .id(SharedString::from(format!("edit-click-bind-open-{}", button_id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .w_full()
+                    .min_h(px(24.))
+                    .px(px(7.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme::border_strong())
+                    .bg(theme::surface_elevated())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .text_size(px(10.5))
+                    .text_color(theme::text_secondary())
+                    .child(format!(
+                        "{}（{} {}）",
+                        crate::i18n::t("设置按住键点击功能…"),
+                        count,
+                        crate::i18n::t("条")
+                    ))
+                    .on_click(move |_, window, cx| {
+                        crate::click_ui::open(&button_id, cx);
+                        window.refresh();
+                    }),
+            )
+        })
+        .child(
+            div()
+                .text_size(px(9.5))
+                .text_color(theme::ui_text_tertiary())
+                .child(if custom {
+                    crate::i18n::t(
+                        "单独设置：按住下面的键再左键点这一项，执行对应的新建功能菜单项；点上面的按钮添加 / 修改组合键（支持 Ctrl、Shift、Ctrl+Shift、CapsLock 等任意键与组合）",
+                    )
+                } else {
+                    crate::i18n::t(
+                        "跟随全局：使用「设置 → 行为 → 按住修饰键点菜单项」那一套（Ctrl / Shift / Alt / 鼠标中键）",
+                    )
+                }),
+        );
+    row.into_any_element()
 }
 
 fn append_selection_row(

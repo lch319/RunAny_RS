@@ -170,6 +170,16 @@ impl MenuState {
         self.entries(level).get(idx).and_then(|entry| entry.edit_id())
     }
 
+    /// 把展开路径截到最多 `depth` 层（收起比它更深的子列）；返回有没有变。
+    pub fn collapse_to_depth(&mut self, depth: usize) -> bool {
+        if self.path.len() <= depth {
+            return false;
+        }
+        self.path.truncate(depth);
+        self.scroll.truncate(depth);
+        true
+    }
+
     /// 编辑模式：拖动的这几个节点里，只要有一个正展开着子菜单，就先把它收起
     /// （用户要求：移动一个当前展开的子菜单时，先关掉展开再拖）。
     pub fn collapse_for_ids(&mut self, ids: &[String]) -> bool {

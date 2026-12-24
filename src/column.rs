@@ -422,6 +422,54 @@ impl ColumnView {
         crate::popup::run_ctx_command(&command, &id, cx);
     }
 
+    /// 这一项是否单独配置了「按住键点击」（Some：不再走全局那套）。
+    fn custom_click_configured(&self, idx: usize, cx: &Context<Self>) -> bool {
+        let id = self
+            .state
+            .read(cx)
+            .item_at(self.level, idx)
+            .map(|item| item.id.to_string());
+        let Some(id) = id else {
+            return false;
+        };
+        crate::settings::read(|settings| {
+            settings
+                .find_path(&id)
+                .and_then(|path| settings.node(&path))
+                .map(|node| node.click_bindings.is_some())
+                .unwrap_or(false)
+        })
+    }
+
+    /// 单独配置的「按住键点击」：命中哪条就执行对应的功能菜单项；返回 true 表示
+    /// 这一项由单独配置接管（不管有没有命中，都不再走全局设置）。
+    fn fire_custom_click(&mut self, idx: usize, cx: &mut Context<Self>) -> bool {
+        let id = self
+            .state
+            .read(cx)
+            .item_at(self.level, idx)
+            .map(|item| item.id.to_string());
+        let Some(id) = id else {
+            return false;
+        };
+        let custom = crate::settings::read(|settings| {
+            settings
+                .find_path(&id)
+                .and_then(|path| settings.node(&path))
+                .and_then(|node| node.click_bindings.clone())
+        });
+        let Some(list) = custom else {
+            return false;
+        };
+        let target = crate::settings::read(|settings| settings.match_click_binding(&list));
+        if let Some(item) = target {
+            self.ctx_shortcut_fired = true;
+            crate::popup::set_active_menu(self.menu_index, cx);
+            crate::popup::run_click_function(item, cx);
+        }
+        true
+    }
+
     fn click(&mut self, idx: usize, event: &ClickEvent, cx: &mut Context<Self>) {
         // 点的这一行列属于哪张菜单，就把「当前菜单」切到那张：
         // 行上的 click 不一定冒泡到卡片根，不在这里对齐，
@@ -1334,6 +1382,17 @@ impl Render for ColumnView {
 
 /// 编辑模式顶部标题栏：提示 + 取消（✕ 需二次确认，还原进入前的菜单）/ 确定（✓ 保留并退出）。
 /// 按住标题栏空白处可拖动移动整个菜单（走系统拖动，停稳后校正菜单原点、子列跟着走）。
+/// 线性铅笔图标（内嵌的 `icons/edit.svg`，16px 网格、1.4 描边、跟 currentColor 走）。
+fn edit_pencil_icon(size: f32, color: gpui::Rgba) -> AnyElement {
+    gpui::svg()
+        .path("icons/edit.svg")
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
+        .into_any_element()
+}
+
+/// 编辑模式顶部标题栏：提示文案 + ✕ 取消（二次确认）/ ✓ 确定；按住标题栏可拖动整个菜单。
 fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnView>) -> AnyElement {
     let icon_button = |id: &'static str, glyph: &'static str, primary: bool, danger: bool| {
         div()
@@ -1375,15 +1434,15 @@ fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnVi
             .child(glyph)
     };
     let selected_count = crate::menu_edit::selected_count();
-    let (lead, text, text_color) = if cancel_armed {
+    // 标题栏左侧：取消确认时是警示三角（文字字形够用），平时是线性铅笔图标
+    // （和菜单/设置页的图标同一套线条风格，不再用「✎」这种跟 UI 不搭的字形）
+    let (text, text_color) = if cancel_armed {
         (
-            "⚠",
             crate::i18n::t("再点一次 ✕ 将不保存已更改内容").to_string(),
             theme::danger(),
         )
     } else if selected_count > 1 {
         (
-            "✎",
             format!(
                 "{} {} {} · {}",
                 crate::i18n::t("已选"),
@@ -1395,7 +1454,6 @@ fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnVi
         )
     } else {
         (
-            "✎",
             crate::i18n::t("编辑模式 · 拖动调整布局 · Ctrl+点击多选").to_string(),
             theme::text_primary(),
         )
@@ -1456,17 +1514,18 @@ fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnVi
                 task.detach();
             }),
         )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(11.0))
-                .text_color(if cancel_armed {
-                    theme::danger()
-                } else {
-                    theme::accent()
-                })
-                .child(lead),
-        )
+        .when(cancel_armed, |bar| {
+            bar.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(theme::danger())
+                    .child("⚠"),
+            )
+        })
+        .when(!cancel_armed, |bar| {
+            bar.child(edit_pencil_icon(13.0, theme::accent()))
+        })
         .child(
             div()
                 .flex_1()
@@ -1924,6 +1983,10 @@ fn row(
                     this.edit_press(idx, event.position, cx);
                     return;
                 }
+                // 这一项单独配置了「按住键点击」：只按它来（未命中就什么都不做）
+                if this.fire_custom_click(idx, cx) {
+                    return;
+                }
                 let command = crate::settings::read(|settings| {
                     let shortcuts = &settings.ctx_shortcuts;
                     if event.modifiers.control {
@@ -1942,6 +2005,10 @@ fn row(
         .on_mouse_down(
             MouseButton::Middle,
             cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                // 单独配置了按住键点击的项：中键不再套用全局那套
+                if this.custom_click_configured(idx, cx) {
+                    return;
+                }
                 let command = crate::settings::read(|settings| settings.ctx_shortcuts.middle.clone());
                 this.fire_ctx_shortcut(idx, command, cx);
             }),
@@ -2248,13 +2315,14 @@ fn edit_label_row(
             })
             .child(text.clone()),
     )
-    .child(
-        div()
-            .flex_none()
-            .text_size(px(9.0))
-            .text_color(theme::ui_text_tertiary())
-            .child("✎"),
-    )
+    .child(edit_pencil_icon(
+        11.0,
+        if multi_selected {
+            theme::accent()
+        } else {
+            theme::ui_text_tertiary()
+        },
+    ))
     .into_any_element()
 }
 

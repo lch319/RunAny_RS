@@ -1039,6 +1039,43 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         );
         m.insert("只有完整菜单可以编辑布局", "Only the full menu supports layout editing");
         m.insert("原地复制一份", "Duplicate below");
+        m.insert("按住键点击", "Modifier-click");
+        m.insert("按住键点击功能", "Modifier-click actions");
+        m.insert("正在设置菜单项", "Item");
+        m.insert("例如 Ctrl / Ctrl+Shift / CapsLock", "e.g. Ctrl / Ctrl+Shift / CapsLock");
+        m.insert("自定义功能", "Custom action");
+        m.insert("未命名功能", "Unnamed action");
+        m.insert("（未命名）", "(unnamed)");
+        m.insert("功能已丢失", "Action missing");
+        m.insert("这个功能菜单项已经不存在", "This action item no longer exists");
+        m.insert("还没设置动作", "No action set yet");
+        m.insert("编辑功能", "Edit action");
+        m.insert("删除", "Delete");
+        m.insert("添加组合键", "Add key combo");
+        m.insert(
+            "还没有组合键：点下面的「添加组合键」新建一条，再选按住哪些键",
+            "No key combos yet: click Add key combo below, then choose which keys to hold",
+        );
+        m.insert(
+            "按住下面的键再左键点这个菜单项，就执行右边的功能（不再执行它本身的动作）。按键可写 Ctrl / Shift / Ctrl+Shift / CapsLock / F8 等任意键与组合；点「键盘」也能选，键盘面板里只选修饰键也行。",
+            "Hold the keys below and left-click this menu item to run the action on the right instead (its own action is skipped). Keys can be Ctrl / Shift / Ctrl+Shift / CapsLock / F8 or any other key / combo; the Keyboard button works too (modifier-only is allowed).",
+        );
+        m.insert(
+            "「编辑功能」打开常规菜单项编辑窗口（可改名、设多条动作）；不需要的功能点「删除」。",
+            "Edit action opens the normal menu-item editor (rename, multiple actions); click Delete to remove an unneeded action.",
+        );
+        m.insert("设置按住键点击功能…", "Configure modifier-click actions…");
+        m.insert("单独设置", "Custom");
+        m.insert("跟随全局", "Follow global");
+        m.insert("条", "combo(s)");
+        m.insert(
+            "单独设置：按住下面的键再左键点这一项，执行对应的新建功能菜单项；点上面的按钮添加 / 修改组合键（支持 Ctrl、Shift、Ctrl+Shift、CapsLock 等任意键与组合）",
+            "Custom: hold the keys below and left-click this item to run its own action item; click above to add / edit combos (Ctrl, Shift, Ctrl+Shift, CapsLock, or any other key).",
+        );
+        m.insert(
+            "跟随全局：使用「设置 → 行为 → 按住修饰键点菜单项」那一套（Ctrl / Shift / Alt / 鼠标中键）",
+            "Follow global: uses Behavior → Hold modifier + click menu item (Ctrl / Shift / Alt / middle mouse).",
+        );
         m.insert("触发快捷键 / 局部快捷键", "Trigger hotkeys / local hotkeys");
         m
     })

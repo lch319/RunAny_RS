@@ -40,6 +40,9 @@ thread_local! {
     static SELECTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Shift 范围选择的锚点 id
     static ANCHOR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// 拖动时因为「在子菜单上停留」自动展开的那些子菜单：`(层号, 那一项的 id)`。
+    /// 指针移出它的子树后要按这个记录把它们收起来（手动点击展开的不算）。
+    static DWELL_OPEN: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
     /// 「编辑模式开着吗」的线程本地镜像（渲染 / 右键菜单文案用，不用拿 App）
     static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// 拖动中「悬停在子菜单上等它自动展开」的代次：落点一变就 +1，旧定时器作废
@@ -222,6 +225,28 @@ pub fn clear_selection() {
     ANCHOR.with(|slot| *slot.borrow_mut() = None);
 }
 
+/// 记下「因为悬停自动展开」的子菜单（按层号 + 项 id）。
+pub fn push_dwell_open(level: usize, id: &str) {
+    DWELL_OPEN.with(|slot| {
+        let mut list = slot.borrow_mut();
+        if !list.iter().any(|(lvl, one)| *lvl == level && one == id) {
+            list.push((level, id.to_string()));
+        }
+    });
+}
+
+pub fn dwell_opened() -> Vec<(usize, String)> {
+    DWELL_OPEN.with(|slot| slot.borrow().clone())
+}
+
+pub fn set_dwell_opened(list: Vec<(usize, String)>) {
+    DWELL_OPEN.with(|slot| *slot.borrow_mut() = list);
+}
+
+pub fn clear_dwell_opened() {
+    DWELL_OPEN.with(|slot| slot.borrow_mut().clear());
+}
+
 /// 源窗口算出的落点，存给所有列窗口渲染提示用。返回有没有变。
 pub fn set_hint(menu_index: usize, hint: Option<DropHint>) -> bool {
     DRAG.with(|slot| {
@@ -258,12 +283,14 @@ pub fn hint_for(menu_index: usize, level: usize) -> Option<DropHint> {
 /// 松开鼠标时取走整份拖拽状态。
 pub fn take() -> Option<DragSource> {
     bump_dwell();
+    clear_dwell_opened();
     DRAG.with(|slot| slot.borrow_mut().take())
 }
 
 /// 取消拖动（退出编辑模式 / 菜单关闭 / 新按下时调）。
 pub fn cancel() {
     bump_dwell();
+    clear_dwell_opened();
     DRAG.with(|slot| {
         *slot.borrow_mut() = None;
     });

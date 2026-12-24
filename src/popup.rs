@@ -549,6 +549,53 @@ pub(crate) fn update_edit_drag_hint(menu_index: usize, cx: &mut App) {
     if !crate::menu_edit::set_hint(menu_index, hint.clone()) {
         return;
     }
+    // 拖动时「停在子菜单上自动展开」的那些列：指针移出它的子树（换到别的行 / 移出菜单）
+    // 就收起来 —— 以前只负责展开，移开后子菜单一直挂着（群友反馈）。
+    // 还停在它自己或它的子孙上就留着（方便继续往子菜单里拖）。
+    let mut collapsed_any = false;
+    {
+        let state = cx
+            .try_global::<MenuHost>()
+            .and_then(|host| host.menus.get(menu_index))
+            .map(|menu| menu.state.clone());
+        let target = hint.as_ref().map(|hint| hint.target_id.clone());
+        let mut keep: Vec<(usize, String)> = Vec::new();
+        for (lvl, opened_id) in crate::menu_edit::dwell_opened() {
+            let still_under = target.as_ref().is_some_and(|tid| {
+                crate::settings::read(|settings| {
+                    let Some(opened_path) = settings.find_path(&opened_id) else {
+                        return false;
+                    };
+                    let Some(target_path) = settings.find_path(tid) else {
+                        return false;
+                    };
+                    target_path.starts_with(&opened_path)
+                })
+            });
+            if still_under {
+                keep.push((lvl, opened_id));
+            } else {
+                if let Some(state) = &state {
+                    let did = state.update(cx, |state, cx| {
+                        let did = state.collapse_to_depth(lvl + 1);
+                        if did {
+                            cx.notify();
+                        }
+                        did
+                    });
+                    if did {
+                        collapsed_any = true;
+                    }
+                }
+                // 更深的自动展开随这一刀一起收掉了
+                break;
+            }
+        }
+        crate::menu_edit::set_dwell_opened(keep);
+    }
+    if collapsed_any {
+        sync(cx);
+    }
     let gen = crate::menu_edit::bump_dwell();
     let state = cx
         .try_global::<MenuHost>()
@@ -612,6 +659,8 @@ pub(crate) fn update_edit_drag_hint(menu_index: usize, cx: &mut App) {
                 changed
             });
             if changed {
+                // 记下这个子菜单是「停留自动展开」的：指针移出它的子树时要收起来
+                crate::menu_edit::push_dwell_open(level, &target_id);
                 sync(app);
             }
         });
@@ -1632,11 +1681,23 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
         crate::settings::item_context_menu_in(Some(&menu_profile), &items, id)
     };
     if with_add {
-        // 「复制 id」：给命令行 `--run` / 写配置时用
-        let at_top = entries
-            .iter()
-            .position(|entry| matches!(entry, crate::menu::MenuEntry::Item(_)))
-            .unwrap_or(entries.len());
+        // 「复制 id」：给命令行 `--run` / 写配置时用。
+        // 设置页右键最顶上是「编辑这一项」（用户要求），所以复制 id 插在它后面；
+        // 其它来源没有这一条，照旧插在最上面的第一项前面。
+        let edit_first = entries.first().is_some_and(|entry| {
+            entry
+                .item()
+                .map(|item| item.id.as_str() == format!("__ctx:edit:{id}").as_str())
+                .unwrap_or(false)
+        });
+        let at_top = if edit_first {
+            1
+        } else {
+            entries
+                .iter()
+                .position(|entry| matches!(entry, crate::menu::MenuEntry::Item(_)))
+                .unwrap_or(entries.len())
+        };
         entries.insert(
             at_top,
             crate::menu::MenuEntry::Item(
@@ -2383,6 +2444,18 @@ pub fn run_item_from_cli(cx: &mut App, id: &str) {
             .unwrap_or_default()
     });
     run_entry(SharedString::from(id.to_string()), SharedString::from(label), cx);
+}
+
+/// 按住键点击命中的「功能菜单项」：和普通点击一样关菜单 → 按顺序执行它的动作。
+/// 功能项的 id 以 `__` 开头（隐藏容器里的），不会进「最近运行」。
+pub fn run_click_function(item: crate::settings::ItemSetting, cx: &mut App) {
+    crate::quick_menu::close_raw();
+    finish(
+        SharedString::from(item.id),
+        SharedString::from(item.label),
+        item.actions,
+        cx,
+    );
 }
 
 pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {

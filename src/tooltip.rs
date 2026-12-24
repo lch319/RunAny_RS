@@ -615,6 +615,62 @@ fn show(cx: &mut App, id: &str) {
                 title: false,
             });
         }
+        // 按住键点击：把这一项配置的按键 / 功能也列出来（单独配置的优先，
+        // 否则跟随全局的 Ctrl / Shift / Alt / 鼠标中键）
+        let mut click_hints: Vec<String> = Vec::new();
+        if let Some(bindings) = &item.click_bindings {
+            for binding in bindings {
+                let keys = binding.keys.trim();
+                if keys.is_empty() {
+                    continue;
+                }
+                let label = settings
+                    .item_ref(&binding.item)
+                    .map(|node| node.label.trim().to_string())
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| crate::i18n::t("自定义功能").to_string());
+                click_hints.push(format!("按住 {keys} + 左键：{label}"));
+            }
+        } else {
+            let shortcuts = &settings.ctx_shortcuts;
+            let mut push = |mod_name: &str, command: &str, click: &str| {
+                if command.trim().is_empty() {
+                    return;
+                }
+                let label = match command {
+                    "float" => crate::i18n::t("悬浮为按钮"),
+                    "edit" => crate::i18n::t("编辑这一项"),
+                    "copy" => crate::i18n::t("复制名称"),
+                    "copyitem" => crate::i18n::t("复制整项"),
+                    "paste" => crate::i18n::t("粘贴到下面"),
+                    "fav" => crate::i18n::t("加入收藏"),
+                    other => other,
+                };
+                if mod_name.is_empty() {
+                    click_hints.push(format!("{click}：{label}"));
+                } else {
+                    click_hints.push(format!("按住 {mod_name} + 左键：{label}"));
+                }
+            };
+            push("Ctrl", &shortcuts.ctrl, "");
+            push("Shift", &shortcuts.shift, "");
+            push("Alt", &shortcuts.alt, "");
+            push("", &shortcuts.middle, crate::i18n::t("鼠标中键"));
+        }
+        if !click_hints.is_empty() {
+            lines.push(crate::tip_template::TipLine {
+                text: crate::i18n::t("按住键点击").to_string(),
+                align: cfg.align,
+                title: true,
+            });
+            for hint in click_hints {
+                lines.push(crate::tip_template::TipLine {
+                    text: hint,
+                    align: cfg.align,
+                    title: false,
+                });
+            }
+        }
         (lines, cfg)
     });
     if !cfg.enabled || lines.is_empty() {

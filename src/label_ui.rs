@@ -3,7 +3,8 @@
 //! 分隔标记只是一行文字，没必要复用「编辑菜单项」那一整套窗口
 //! （用户明确要求：就弹个输入框，输完就完事）。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
@@ -44,6 +45,9 @@ pub fn open(id: &str, initial: &str, cx: &mut App) {
 
     let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
     let initial = initial.to_string();
+    let hwnd_cell: Rc<Cell<Option<isize>>> = Rc::new(Cell::new(None));
+    let held = hwnd_cell.clone();
+    let before = crate::win32::zed_window_handles();
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -58,22 +62,60 @@ pub fn open(id: &str, initial: &str, cx: &mut App) {
             window_background: gpui::WindowBackgroundAppearance::Opaque,
             ..Default::default()
         },
-        move |_window, cx| cx.new(|cx| LabelDialog::new(initial.clone(), cx)),
+        move |_window, cx| cx.new(|cx| LabelDialog::new(initial.clone(), hwnd_cell, cx)),
     );
     if let Ok(handle) = opened {
         let any: gpui::AnyWindowHandle = handle.into();
         HANDLE.with(|slot| *slot.borrow_mut() = Some(any));
+        if let Some(hwnd) = crate::win32::zed_window_handles()
+            .into_iter()
+            .find(|candidate| !before.contains(candidate))
+        {
+            held.set(Some(hwnd));
+            crate::chrome::apply(hwnd);
+        }
     }
 }
 
 struct LabelDialog {
     input: gpui::Entity<TextInput>,
+    chrome: crate::chrome::Chrome,
 }
 
 impl LabelDialog {
-    fn new(initial: String, cx: &mut Context<Self>) -> Self {
+    fn new(initial: String, hwnd: Rc<Cell<Option<isize>>>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new(initial, crate::i18n::t("这里写分组标题"), 12.0, cx));
-        Self { input }
+        Self {
+            input,
+            chrome: crate::chrome::Chrome::new(hwnd),
+        }
+    }
+
+    /// 自绘标题栏：拖动区 + 标题 + 关闭。
+    fn header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .id("label-header")
+            .h(px(36.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(6.))
+            .border_b_1()
+            .border_color(theme::border())
+            .bg(theme::surface())
+            .child(
+                crate::chrome::drag_area("label-titlebar", &self.chrome)
+                    .flex_1()
+                    .min_w_0()
+                    .child(crate::chrome::title_row(true, crate::i18n::t("分隔标记"))),
+            )
+            .child(crate::chrome::caption_button_action(
+                "✕",
+                "label-close",
+                cx,
+                |_this, _: &gpui::ClickEvent, window, _cx| window.remove_window(),
+            ))
+            .into_any_element()
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -105,7 +147,7 @@ impl Render for LabelDialog {
             .flex()
             .flex_col()
             .bg(theme::surface_window())
-            .child(crate::chrome::title_row(false, crate::i18n::t("分隔标记")))
+            .child(self.header(cx))
             .child(
                 div()
                     .flex()

@@ -2419,6 +2419,75 @@ mod imp {
     }
 
     /// 虚拟键码（表里没有的返回 `None`）。
+    /// 按住键点击：`keys` 里的键此刻是否全部按着（且没按到没写的 Ctrl/Shift/Alt/Win 族）。
+    /// 返回参与判定的键数（越多越具体）；解析不出来 / 没按全 → None。
+    /// 支持修饰键、CapsLock、任意 AHK 键名和组合（`Ctrl+Shift` / `CapsLock` / `Ctrl+F8`）。
+    pub fn keys_held_count(keys: &str) -> Option<usize> {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let mut tokens: Vec<(u16, u8)> = Vec::new();
+        for part in keys.split('+') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let lower = part.to_ascii_lowercase();
+            let (vk, family) = match lower.as_str() {
+                "ctrl" | "control" => (0u16, 1u8),
+                "lctrl" | "leftctrl" => (0xA2u16, 1u8),
+                "rctrl" | "rightctrl" => (0xA3u16, 1u8),
+                "shift" => (0u16, 2u8),
+                "lshift" | "leftshift" => (0xA0u16, 2u8),
+                "rshift" | "rightshift" => (0xA1u16, 2u8),
+                "alt" => (0u16, 3u8),
+                "lalt" | "leftalt" => (0xA4u16, 3u8),
+                "ralt" | "rightalt" => (0xA5u16, 3u8),
+                "win" | "lwin" | "super" | "cmd" | "meta" => (0x5Bu16, 4u8),
+                "rwin" => (0x5Cu16, 4u8),
+                _ => (virtual_key(part)?, 0u8),
+            };
+            unsafe {
+                let is_down = |code: i32| (GetAsyncKeyState(code) as u16 & 0x8000) != 0;
+                let pressed = match (family, vk) {
+                    (1, 0) => is_down(0xA2) || is_down(0xA3),
+                    (2, 0) => is_down(0xA0) || is_down(0xA1),
+                    (3, 0) => is_down(0xA4) || is_down(0xA5),
+                    (4, 0x5B) => is_down(0x5B) || is_down(0x5C),
+                    _ => is_down(vk as i32),
+                };
+                if !pressed {
+                    return None;
+                }
+            }
+            if !tokens.iter().any(|(seen_vk, seen_fam)| *seen_vk == vk && *seen_fam == family) {
+                tokens.push((vk, family));
+            }
+        }
+        if tokens.is_empty() {
+            return None;
+        }
+        // 没写的修饰键族不许按着：按 Ctrl+Shift 时不会误触发只写了 Ctrl 的那条
+        let used = |fam: u8| tokens.iter().any(|(_, f)| *f == fam);
+        unsafe {
+            let any_down = |a: i32, b: i32| {
+                (GetAsyncKeyState(a) as u16 & 0x8000) != 0
+                    || (GetAsyncKeyState(b) as u16 & 0x8000) != 0
+            };
+            if !used(1) && any_down(0xA2, 0xA3) {
+                return None;
+            }
+            if !used(2) && any_down(0xA0, 0xA1) {
+                return None;
+            }
+            if !used(3) && any_down(0xA4, 0xA5) {
+                return None;
+            }
+            if !used(4) && any_down(0x5B, 0x5C) {
+                return None;
+            }
+        }
+        Some(tokens.len())
+    }
+
     pub(crate) fn virtual_key(name: &str) -> Option<u16> {
         let lower = name.to_ascii_lowercase();
         let mut chars = lower.chars();
@@ -6330,6 +6399,13 @@ pub use imp::{
 /// 写法 → 虚拟键码（`Num7` / `PgUp` / `F13` 这些都在里面）。
 #[cfg(windows)]
 pub(crate) use imp::virtual_key;
+#[cfg(windows)]
+pub use imp::keys_held_count;
+
+#[cfg(not(windows))]
+pub fn keys_held_count(_keys: &str) -> Option<usize> {
+    None
+}
 
 #[cfg(not(windows))]
 pub(crate) fn virtual_key(_name: &str) -> Option<u16> {

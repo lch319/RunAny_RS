@@ -644,6 +644,22 @@ impl SidedTarget {
 /// `sided` 是「正在编辑哪一条快捷键」：`None` = 这次不是配快捷键（比如「发送按键」
 /// 那种序列），右上角就不显示那个开关。
 pub fn open(target: Entity<TextInput>, append: bool, sided: Option<SidedTarget>, cx: &mut App) {
+    open_ex(target, append, sided, false, cx);
+}
+
+/// 给「按住键点击」绑定用：允许**只选修饰键**（`Ctrl` / `Ctrl+Shift`），不强制要主键；
+/// 其它任意键 / 组合照常点。
+pub fn open_mods_only(target: Entity<TextInput>, cx: &mut App) {
+    open_ex(target, false, None, true, cx);
+}
+
+fn open_ex(
+    target: Entity<TextInput>,
+    append: bool,
+    sided: Option<SidedTarget>,
+    mods_only: bool,
+    cx: &mut App,
+) {
     // 同一时间只留一扇：改另一个输入框时直接换掉旧的
     close(cx);
     let (mods, mains) = seed(&target.read(cx).text());
@@ -697,6 +713,7 @@ pub fn open(target: Entity<TextInput>, append: bool, sided: Option<SidedTarget>,
                 media_open: false,
                 tilde: tilde_state,
                 on_up: up_on,
+                mods_only,
                 zoom: 1.0,
                 _subs: Vec::new(),
                 focus: cx.focus_handle(),
@@ -772,6 +789,37 @@ pub fn open_button(
         .into_any_element()
 }
 
+/// 同 [`open_button`]，但打开的面板允许**只选修饰键**（按住键点击绑定用）。
+pub fn open_button_mods_only(
+    id: impl Into<SharedString>,
+    target: &Entity<TextInput>,
+) -> AnyElement {
+    let target = target.clone();
+    div()
+        .id(id.into())
+        .h(px(24.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme::border_strong())
+        .bg(theme::surface_elevated())
+        .text_size(px(11.))
+        .text_color(theme::ui_text_secondary())
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::surface_hover()))
+        .child("⌨")
+        .child(crate::i18n::t("键盘"))
+        .on_click(move |_event, window, cx| {
+            open_mods_only(target.clone(), cx);
+            window.refresh();
+        })
+        .into_any_element()
+}
+
 pub struct KeyPadView {
     target: Entity<TextInput>,
     /// 追加到现有内容后面（「发送按键」的序列用），否则整条替换
@@ -796,6 +844,8 @@ pub struct KeyPadView {
     tilde: Option<bool>,
     /// AHK 的 `Up` 后缀：**松开**时触发，而不是按下
     on_up: bool,
+    /// 允许只选修饰键（`Ctrl` / `Ctrl+Shift`）：按住键点击的绑定用
+    mods_only: bool,
     _subs: Vec<gpui::Subscription>,
     focus: gpui::FocusHandle,
 }
@@ -814,7 +864,19 @@ impl KeyPadView {
                 Some(index) => {
                     self.mods.remove(index);
                 }
-                None => self.mods.push(token.to_string()),
+                None => {
+                    // 区分左右时：点 `LCtrl` 把之前从文本里读出来的泛用 `Ctrl` 顶掉，
+                    // 不再拼出 `Ctrl+LCtrl` 这种看着像重复的写法
+                    if self.sided {
+                        let generic_token = generic(token);
+                        if generic_token != token {
+                            if let Some(pos) = self.mods.iter().position(|seen| seen == &generic_token) {
+                                self.mods.remove(pos);
+                            }
+                        }
+                    }
+                    self.mods.push(token.to_string());
+                }
             }
         } else if let Some(index) = self.mains.iter().position(|seen| seen == token) {
             // 再点一次取消这颗
@@ -847,14 +909,18 @@ impl KeyPadView {
     fn commit(&mut self, window: &mut Window, cx: &mut App) {
         // 没选任何键 = 清空这一条（以前 `compose` 返回 None 就直接 return，
         // 表现成「清空后点了没反应」）
-        let Some(mut text) = compose(&self.mods, &self.mains, self.append) else {
+        let Some(mut text) = compose(&self.mods, &self.mains, self.append).or_else(|| {
+            // 按住键点击的绑定：可以只按修饰键（Ctrl / Ctrl+Shift），不用再点主键
+            (self.mods_only && self.mains.is_empty() && !self.mods.is_empty())
+                .then(|| self.mods.join("+"))
+        }) else {
             self.target
                 .update(cx, |input, cx| input.set_text(String::new(), cx));
             window.remove_window();
             return;
         };
         // AHK 的 `~` / `Up`：只对「一条快捷键」有意义，追加序列（发送按键）不加
-        if !self.append {
+        if !self.append && !self.mods_only {
             let tilde = self.tilde.unwrap_or_else(|| self.auto_tilde()) || self.forced_tilde();
             if tilde {
                 text = format!("~{text}");

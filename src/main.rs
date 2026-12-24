@@ -16,6 +16,7 @@ mod label_ui;
 mod runlog;
 mod chrome;
 mod column;
+mod click_ui;
 mod confirm;
 mod quick_menu;
 mod quick_search;
