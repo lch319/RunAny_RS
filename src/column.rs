@@ -1470,10 +1470,23 @@ fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnVi
             theme::accent(),
         )
     } else {
-        (
-            crate::i18n::t("编辑模式 · 拖动调整布局 · Ctrl+点击多选").to_string(),
-            theme::text_primary(),
-        )
+        let hidden_count = crate::settings::hidden_item_count();
+        let hidden_shown = crate::menu_edit::hidden_shown();
+        let title = if hidden_count > 0 || hidden_shown {
+            format!(
+                "{} · {} {hidden_count} · {}",
+                crate::i18n::t("编辑模式"),
+                crate::i18n::t("隐藏项"),
+                if hidden_shown {
+                    crate::i18n::t("按 H 隐藏")
+                } else {
+                    crate::i18n::t("按 H 显示")
+                }
+            )
+        } else {
+            crate::i18n::t("编辑模式 · 拖动调整布局 · Ctrl+点击多选").to_string()
+        };
+        (title, theme::text_primary())
     };
     div()
         .id(ElementId::Name("menu-edit-titlebar".into()))

@@ -267,6 +267,8 @@ fn set_edit_mode_exit(cx: &mut App, on: bool, revert: bool) {
         crate::menu_edit::clear_snapshot();
     }
     crate::menu_edit::set_active(on);
+    // 进入 / 离开编辑模式都回到设置里的默认（临时按 H 切换的不带出去）
+    crate::menu_edit::reset_hidden_shown();
     if on {
         // 搜索框先清空：编辑模式按完整菜单来，不让搜索词筛掉项
         let input = cx.global::<MenuHost>().a().search.clone();
@@ -351,6 +353,25 @@ fn apply_edit_chrome(cx: &mut App, on: bool) {
             }
         }
     });
+}
+
+/// 编辑模式：按 H 临时显示 / 隐藏「已隐藏项」（不改设置，退出编辑模式恢复默认）。
+pub fn toggle_edit_hidden_items(cx: &mut App) {
+    if !crate::menu_edit::active() {
+        return;
+    }
+    crate::menu_edit::toggle_hidden_shown();
+    let state = cx
+        .try_global::<MenuHost>()
+        .and_then(|host| host.live.as_ref().map(|_| host.state.clone()));
+    if let Some(state) = state {
+        state.update(cx, |state, cx| {
+            state.reload_for_edit();
+            cx.notify();
+        });
+    }
+    after_edit_layout_change(cx);
+    cx.refresh_windows();
 }
 
 /// 编辑模式下拖完一项：设置已经改了，把窗口尺寸/重画对齐到新的菜单树。
@@ -5094,11 +5115,20 @@ fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
     // （用户的要求：菜单存在期间按键 → 关提示；鼠标移动 → 恢复）。
     // 放在最前面，Ctrl/Alt 那些被放行的键也算「按过键」。
     crate::tooltip::suppress_on_key(cx);
+    let key = keystroke.key.as_str();
+    // 编辑模式：按 H 临时显示 / 隐藏「已隐藏项」
+    if crate::menu_edit::active()
+        && key == "h"
+        && !keystroke.modifiers.control
+        && !keystroke.modifiers.alt
+    {
+        toggle_edit_hidden_items(cx);
+        return;
+    }
     // Ctrl / Alt 组合留给全局热键和系统，别在菜单里吃掉
     if keystroke.modifiers.control || keystroke.modifiers.alt {
         return;
     }
-    let key = keystroke.key.as_str();
     // 编辑模式开关：F2 进/出；Esc 先退出编辑模式（不直接关菜单）
     if key == "f2" {
         set_edit_mode(cx, !crate::menu_edit::active());
@@ -5213,6 +5243,11 @@ fn handle_key(key: &str, cx: &mut App) {
                     });
                     refresh_edit_after_change(cx);
                 }
+                return;
+            }
+            // H：临时显示 / 隐藏「已隐藏项」
+            "h" => {
+                toggle_edit_hidden_items(cx);
                 return;
             }
             "up" | "down" | "arrowup" | "arrowdown" | "left" | "right" | "arrowleft"

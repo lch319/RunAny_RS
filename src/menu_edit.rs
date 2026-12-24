@@ -4,7 +4,7 @@
 //! （GPUI 在 mouse down 时会 `SetCapture`），所以跨列 / 跨子菜单窗口的落点只能靠
 //! 全局光标位置 + 各列窗口的几何反算。落点提示存在这里，每一列渲染时都来读一份。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// 放到目标项的前面 / 后面 / 里面（变成它的子项）。
@@ -31,6 +31,28 @@ pub struct DragSource {
     /// 第一个是鼠标按下的那一项；批量拖动时后面跟着其他被选中的项
     pub ids: Vec<String>,
     pub hint: Option<DropHint>,
+}
+
+thread_local! {
+    /// 编辑模式里按 H 临时切换「显示已隐藏项」：None = 跟随设置 `edit_show_hidden`
+    static HIDDEN_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// 编辑模式当前是否显示已隐藏项（临时覆盖优先，否则看设置）。
+pub fn hidden_shown() -> bool {
+    HIDDEN_OVERRIDE
+        .with(|slot| slot.get())
+        .unwrap_or_else(|| crate::settings::read(|settings| settings.edit_show_hidden))
+}
+
+pub fn reset_hidden_shown() {
+    HIDDEN_OVERRIDE.with(|slot| slot.set(None));
+}
+
+pub fn toggle_hidden_shown() -> bool {
+    let next = !hidden_shown();
+    HIDDEN_OVERRIDE.with(|slot| slot.set(Some(next)));
+    next
 }
 
 thread_local! {

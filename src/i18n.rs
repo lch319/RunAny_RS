@@ -1041,6 +1041,19 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("原地复制一份", "Duplicate below");
         m.insert("按住键点击", "Modifier-click");
         m.insert("清空所有", "Clear all");
+        m.insert(
+            "编辑模式显示已隐藏项",
+            "Show hidden items in edit mode",
+        );
+        m.insert(
+            "进入菜单编辑模式时，把「在菜单里隐藏」的项也灰着显示出来；编辑模式里按 H 可临时显示 / 隐藏（不改这个默认值）",
+            "When entering menu edit mode, also show items hidden from the menu (dimmed); press H in edit mode to toggle temporarily without changing this default",
+        );
+        m.insert("隐藏项", "hidden");
+        m.insert("编辑模式", "Edit mode");
+        m.insert("编辑模式 · 拖动调整布局", "Edit mode · drag to rearrange");
+        m.insert("按 H 隐藏", "H to hide");
+        m.insert("按 H 显示", "H to show");
         m.insert("已隐藏", "Hidden");
         m.insert("鼠标左键", "Left mouse button");
         m.insert("鼠标中键", "Middle mouse button");

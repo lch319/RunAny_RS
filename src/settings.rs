@@ -1820,6 +1820,9 @@ pub struct MenuSettings {
     pub show_shortcuts: bool,
     pub show_badges: bool,
     pub show_separators: bool,
+    /// 编辑模式默认是否显示「已隐藏项」（灰显可操作）；编辑模式里按 H 可临时切换。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edit_show_hidden: bool,
     /// 菜单项的加速键留空时，要不要自动分配、按什么规则分（只影响显示，
     /// **不写进配置**：每次建菜单现算，改规则 / 改名称立刻跟着变）。
     #[serde(default)]
@@ -3077,6 +3080,7 @@ impl MenuSettings {
             show_shortcuts: true,
             show_badges: true,
             show_separators: true,
+            edit_show_hidden: false,
             auto_accel: AutoAccel::default(),
             auto_accel_dup: true,
             selection_enabled: true,
@@ -3574,10 +3578,11 @@ impl MenuSettings {
         self.entries_of(&items)
     }
 
-    /// 编辑模式用的菜单树：**不按 enabled 过滤**（隐藏项也留着，灰着显示，
-    /// 右键「重新显示」才能点回来），分隔线等装饰也原样保留。
-    pub fn menu_for_edit(&self) -> Vec<MenuEntry> {
-        self.entries_of_edit(&self.items)
+    /// 编辑模式用的菜单树：`show_hidden = true` 时**不按 enabled 过滤**
+    /// （隐藏项也留着，灰着显示，右键「重新显示」才能点回来）；
+    /// false 时只留启用的项。两种模式都保留全部装饰（分隔线 / 分隔标记 / 多列符）。
+    pub fn menu_for_edit(&self, show_hidden: bool) -> Vec<MenuEntry> {
+        self.entries_of_edit(&self.items, show_hidden)
     }
 
     /// 托盘图标右键弹的那一菜单（就是树里 `TRAY_ID` 那个子菜单的子项）。
@@ -3705,10 +3710,11 @@ impl MenuSettings {
 
     /// 编辑模式版 `entries_of`：含隐藏项、含空子菜单、含被 «不显示分隔线» 藏起来的线。
     /// 每项菜单项的 `hidden` 标出设置里的 `enabled == false`。
-    fn entries_of_edit(&self, items: &[ItemSetting]) -> Vec<MenuEntry> {
+    fn entries_of_edit(&self, items: &[ItemSetting], show_hidden: bool) -> Vec<MenuEntry> {
         let visible: Vec<&ItemSetting> = items
             .iter()
             .filter(|item| !is_hidden_branch(&item.id))
+            .filter(|item| show_hidden || item.enabled)
             .collect();
         let accels = assign_auto_accels(&visible, self.auto_accel, self.auto_accel_dup);
         visible
@@ -3721,7 +3727,7 @@ impl MenuSettings {
                     self.auto_accel,
                     self.auto_accel_dup,
                     accels.get(item.id.as_str()).copied(),
-                    true,
+                    show_hidden,
                 )
             })
             .collect()
@@ -5745,8 +5751,24 @@ pub fn menu_items_for(context: Option<Context>) -> Vec<MenuEntry> {
 }
 
 /// 编辑模式用的菜单树（包含隐藏项，标记 `hidden` 让界面灰显）。
-pub fn menu_items_for_edit() -> Vec<MenuEntry> {
-    read(|settings| settings.menu_for_edit())
+pub fn menu_items_for_edit(show_hidden: bool) -> Vec<MenuEntry> {
+    read(|settings| settings.menu_for_edit(show_hidden))
+}
+
+/// 当前配置里被隐藏（`enabled == false`）的菜单项 / 子菜单数量。
+pub fn hidden_item_count() -> usize {
+    fn walk(items: &[ItemSetting]) -> usize {
+        items
+            .iter()
+            .filter(|item| !is_hidden_branch(&item.id))
+            .map(|item| {
+                usize::from(
+                    !item.enabled && matches!(item.kind, ItemKind::Item | ItemKind::Submenu),
+                ) + walk(&item.children)
+            })
+            .sum()
+    }
+    read(|settings| walk(&settings.items))
 }
 
 /// 托盘图标右键弹的菜单。
@@ -9069,6 +9091,43 @@ mod tests {
                 .unwrap_or(true)),
             "设置页菜单项右键里不该再有「编辑模式（拖动布局）」"
         );
+    }
+
+    #[test]
+    fn edit_menu_tree_can_show_or_hide_disabled_items() {
+        let mut settings = MenuSettings::default();
+        let mut hidden = ItemSetting::item("hid", "藏起来的");
+        hidden.enabled = false;
+        settings.items.push(hidden);
+        settings.items.push(ItemSetting::item("shown", "看得见的"));
+        let hidden_count = settings
+            .items
+            .iter()
+            .filter(|item| !item.enabled && matches!(item.kind, ItemKind::Item | ItemKind::Submenu))
+            .count();
+        assert_eq!(hidden_count, 1);
+        // 默认（不显示已隐藏项）：编辑树里没有它
+        let without = settings.menu_for_edit(false);
+        let ids: Vec<String> = without
+            .iter()
+            .filter_map(|entry| entry.item().map(|item| item.id.to_string()))
+            .collect();
+        assert!(ids.iter().any(|id| id == "shown"));
+        assert!(!ids.iter().any(|id| id == "hid"), "{ids:?}");
+        // 显示已隐藏项：它回来且标着 hidden
+        let with = settings.menu_for_edit(true);
+        let hidden_entry = with
+            .iter()
+            .filter_map(|entry| entry.item())
+            .find(|item| item.id.as_ref() == "hid")
+            .expect("打开选项后要能看到已隐藏项");
+        assert!(hidden_entry.hidden);
+        let shown_entry = with
+            .iter()
+            .filter_map(|entry| entry.item())
+            .find(|item| item.id.as_ref() == "shown")
+            .unwrap();
+        assert!(!shown_entry.hidden);
     }
 
     #[test]

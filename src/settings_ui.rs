@@ -3878,6 +3878,18 @@ impl SettingsView {
                         }),
                     ),
                     toggle_row(
+                        "编辑模式显示已隐藏项",
+                        "进入菜单编辑模式时，把「在菜单里隐藏」的项也灰着显示出来；编辑模式里按 H 可临时显示 / 隐藏（不改这个默认值）",
+                        settings.edit_show_hidden,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.edit_show_hidden = !settings.edit_show_hidden
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
+                    toggle_row(
                         "自动取程序图标",
                         "图标位空着时，用第一个「运行程序」动作里那个 exe 的图标（单项可以在编辑窗口里关掉）",
                         settings.auto_icons,

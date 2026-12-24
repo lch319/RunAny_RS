@@ -75,7 +75,7 @@ impl MenuState {
         let ids = self.path_ids();
         // **只取设置里真实的菜单项**：不带「最近运行 / 抓到的选中内容 / 显示全部」
         // 这些临时条目（它们只是借用了原项的 id，拖它们会把另一处的原项挪走）。
-        self.base = settings::menu_items_for_edit();
+        self.base = settings::menu_items_for_edit(crate::menu_edit::hidden_shown());
         self.menu = self.base.clone();
         self.query.clear();
         self.favorites_only = false;
@@ -100,7 +100,7 @@ impl MenuState {
             return;
         }
         let ids = self.path_ids();
-        self.base = settings::menu_items_for_edit();
+        self.base = settings::menu_items_for_edit(crate::menu_edit::hidden_shown());
         self.menu = self.base.clone();
         self.revision = settings::revision();
         self.restore_path_ids(&ids);
