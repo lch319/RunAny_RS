@@ -746,6 +746,8 @@ pub struct SettingsView {
     tip_text: Entity<crate::text_area::TextArea>,
     /// 上面那个编辑框的订阅（要留住，掉了就不跟着改了）
     _tip_sub: Subscription,
+    /// 悬停提示的最大卡片宽度（可自由填写，不封顶 560）
+    tip_width: Entity<TextInput>,
     /// 常规页：「打开文件夹的程序」输入框（第三方文件管理器）
     folder_opener_input: Entity<TextInput>,
     /// 自动规则页：拖动中的规则 id / 悬停到的落点下标
@@ -1175,6 +1177,32 @@ impl SettingsView {
             )
         });
         let tip_sub = cx.observe(&tip_text, |this, _input, cx| this.tip_changed(cx));
+        // 最大卡片宽度：自由填写（以前是滑块，最大只到 560）
+        let tip_width_text = settings::read(|settings| {
+            let width = settings.tooltip.width;
+            if width.is_finite() && width >= 1.0 {
+                format!("{}", width.round() as i64)
+            } else {
+                String::new()
+            }
+        });
+        let tip_width = cx.new(|cx| TextInput::new(tip_width_text, "400", 11.5, cx));
+        let tip_width_ref = tip_width.clone();
+        cx.observe(&tip_width, move |_this, _input, cx| {
+            let text = tip_width_ref.read(cx).text();
+            let Some(value) = text.trim().parse::<f32>().ok() else {
+                return;
+            };
+            if !value.is_finite() {
+                return;
+            }
+            let (min, max) = settings::TooltipSettings::limits_width();
+            let value = value.clamp(min, max).round();
+            if (settings::read(|settings| settings.tooltip.width) - value).abs() > 0.5 {
+                settings::update(cx, |settings| settings.tooltip.width = value);
+            }
+        })
+        .detach();
 
         // 动作库页：搜动作的输入框
         let action_query = cx.new(|cx| {
@@ -1384,6 +1412,7 @@ impl SettingsView {
             tray_icon,
             tip_text,
             _tip_sub: tip_sub,
+            tip_width,
             action_query,
             auto_drag: None,
             auto_drop: None,
@@ -4102,7 +4131,6 @@ impl SettingsView {
             // 悬停提示：鼠标在菜单项上停一会儿，弹一张小卡片说明它是什么
             {
                 let tip = settings.tooltip.clone();
-                let (min_w, max_w) = crate::settings::TooltipSettings::limits_width();
                 let mut rows: Vec<AnyElement> = vec![
                     toggle_row(
                         "显示悬停提示",
@@ -4116,16 +4144,34 @@ impl SettingsView {
                             cx.notify();
                         }),
                     ),
-                    self.slider(
-                        "tip-width",
+                    row_with_control(
                         "最大卡片宽度",
-                        tip.width,
-                        min_w,
-                        max_w,
-                        4.0,
-                        "px",
-                        |settings, value| settings.tooltip.width = value,
-                        cx,
+                        "可自由填写（最小 180，不封顶）；提示内容超过这个宽度就自动折行",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .w(px(84.))
+                                    .h(px(24.))
+                                    .px(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .bg(theme::surface_sunken())
+                                    .border_1()
+                                    .border_color(theme::border_strong())
+                                    .child(self.tip_width.clone())
+                                    .into_any_element(),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme::ui_text_tertiary())
+                                    .child("px"),
+                            )
+                            .into_any_element(),
                     ),
                 ];
                 let (min, max) = crate::settings::TooltipSettings::limits_delay();

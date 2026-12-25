@@ -81,6 +81,8 @@ pub struct ColumnView {
     cancel_armed_at: Option<std::time::Instant>,
     /// 编辑模式：正在原地重命名的那一行
     rename: Option<InlineRename>,
+    /// 编辑模式：鼠标停在编辑标题栏上（标题被截断时显示完整内容的悬停提示）
+    title_hovered: bool,
 }
 
 /// 编辑模式点 ✕ 后，隔多久内再点一次才算确认取消
@@ -124,6 +126,7 @@ impl ColumnView {
             edit_swallow_click: false,
             cancel_armed_at: None,
             rename: None,
+            title_hovered: false,
             _obs,
         }
     }
@@ -1596,7 +1599,17 @@ impl Render for ColumnView {
         // 编辑模式标题栏：单独占最上面一行（高度由 layout::EDIT_BAR_H 预留），
         // 左侧提示 + 右侧 ✕ 取消 / ✓ 完成（不再浮在底部盖住最后一项）
         if editing && level == 0 && crate::layout::is_full_menu() {
-            card = card.child(edit_title_bar(self.hwnd, cancel_armed, cx));
+            let viewport_w = f32::from(window.viewport_size().width);
+            card = card.child(edit_title_bar(
+                self.hwnd,
+                cancel_armed,
+                self.title_hovered,
+                viewport_w,
+                window,
+                cx,
+            ));
+        } else if !editing {
+            self.title_hovered = false;
         }
         card
     }
@@ -1615,7 +1628,16 @@ fn edit_pencil_icon(size: f32, color: gpui::Rgba) -> AnyElement {
 }
 
 /// 编辑模式顶部标题栏：提示文案 + ✕ 取消（二次确认）/ ✓ 确定；按住标题栏可拖动整个菜单。
-fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnView>) -> AnyElement {
+///
+/// 标题太长被截断时，鼠标停在标题栏上弹一张小卡显示完整内容。
+fn edit_title_bar(
+    hwnd: Option<isize>,
+    cancel_armed: bool,
+    hovered: bool,
+    viewport_w: f32,
+    window: &Window,
+    cx: &Context<ColumnView>,
+) -> AnyElement {
     let icon_button = |id: &'static str, glyph: &'static str, primary: bool, danger: bool| {
         div()
             .id(ElementId::Name(format!("menu-edit-{id}").into()))
@@ -1693,6 +1715,27 @@ fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnVi
         };
         (title, theme::text_primary())
     };
+    // 标题栏里除文字以外的占位：左右各 4 的外边距 + 左右各 8 的内边距 + 铅笔 13
+    // + 两颗 20 的按钮 + 三个 6 的间隙。文字比这宽就是被截断了 → 悬停显示全文。
+    let fixed = 8.0 + 16.0 + 13.0 + 20.0 + 20.0 + 18.0 + if cancel_armed { 4.0 } else { 0.0 };
+    let available = (viewport_w - fixed).max(24.0);
+    let family = theme::font_family();
+    let text_w = layout::measure_text(window.text_system(), &family, 11.5, &text);
+    let truncated = text_w > available + 0.5;
+    let tooltip_overlay = div()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .top(px(layout::EDIT_BAR_H - 1.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .rounded(px(7.0))
+        .bg(theme::surface_elevated())
+        .border_1()
+        .border_color(theme::border_strong())
+        .text_size(px(11.5))
+        .text_color(theme::text_primary())
+        .child(text.clone());
     div()
         .id(ElementId::Name("menu-edit-titlebar".into()))
         .occlude()
@@ -1707,6 +1750,12 @@ fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnVi
         .gap(px(6.0))
         .rounded(px(6.0))
         .bg(theme::surface_hover())
+        .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+            if this.title_hovered != *hovered {
+                this.title_hovered = *hovered;
+                cx.notify();
+            }
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -1801,6 +1850,7 @@ fn edit_title_bar(hwnd: Option<isize>, cancel_armed: bool, cx: &Context<ColumnVi
                 },
             )),
         )
+        .when(truncated && hovered, |bar| bar.child(tooltip_overlay))
         .into_any_element()
 }
 

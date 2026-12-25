@@ -252,10 +252,15 @@ fn ensure_window(cx: &mut App, scale: f32) -> bool {
     true
 }
 
-/// 提示卡的宽度（设置里可以拖）。
+/// 提示卡的宽度（设置里可以填）。
 fn tip_width() -> f32 {
     let (min, max) = settings::TooltipSettings::limits_width();
-    settings::read(|settings| settings.tooltip.width).clamp(min, max)
+    let value = settings::read(|settings| settings.tooltip.width);
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        min.max(400.0)
+    }
 }
 
 /// 鼠标停到某一项上：`delay` 毫秒后弹提示。
@@ -422,7 +427,14 @@ pub fn schedule(cx: &mut App, id: &str) {
         if !still_wanted {
             return;
         }
-        let _ = cx.update(move |app| show(app, &id));
+        let _ = cx.update(move |app| {
+            // 延迟到点前光标可能已经移走了（悬浮按钮的悬停离开不一定会取消等待）：
+            // 这时提示不能按新光标位置弹到别处去。
+            if !crate::win32::cursor_over_self() {
+                return;
+            }
+            show(app, &id);
+        });
     })
     .detach();
 }
@@ -733,24 +745,68 @@ fn show(cx: &mut App, id: &str) {
     // 没事，175% 时提示会甩到屏幕左上角去（用户截图报过）：逻辑坐标本来就
     // 是除法得来的浮点数，再乘回去，误差 + 窗口自身的 DPI 一叠加就偏了几百像素。
     // 现在直接从系统拿物理光标位置，按 scale 放大**偏移量**，一次换算都不来回。
-    let tip_scale = hwnd
-        .and_then(win32::window_scale)
+    let (cursor_x, cursor_y) = win32::cursor_position_physical().unwrap_or((0, 0));
+    // 缩放按**光标所在那块屏**取，不用提示窗口自己的（它可能还停在上一块屏上，
+    // 拿旧屏比例算尺寸 / 偏移，换屏后就会弹到错的位置、大小也不对）
+    let tip_scale = win32::scale_factor_at_point(cursor_x, cursor_y)
+        .or_else(|| hwnd.and_then(win32::window_scale))
         .unwrap_or_else(|| crate::cursor::scale_factor(cx))
         .max(0.5);
     let (physical_width, physical_height) = ((width * tip_scale) as i32, (height * tip_scale) as i32);
-    let (cursor_x, cursor_y) = win32::cursor_position_physical().unwrap_or((0, 0));
-    let (screen_w, screen_h) = win32::screen_size_physical();
+    // 翻转 / 夹紧都按光标所在显示器的**工作区**算（不是主屏尺寸：
+    // 副屏在左/在上有负坐标、高度和主屏也不一样，拿主屏尺寸判会翻错边）
+    let works = win32::monitor_work_rects();
+    let (area_x, area_y, area_w, area_h) = works
+        .iter()
+        .copied()
+        .find(|&(wx, wy, ww, wh)| {
+            cursor_x >= wx && cursor_x < wx + ww && cursor_y >= wy && cursor_y < wy + wh
+        })
+        .or_else(|| {
+            // 光标压在任务栏上等不在任何工作区里：找离它最近的屏
+            works.iter().copied().min_by_key(|&(wx, wy, ww, wh)| {
+                let dx = if cursor_x < wx {
+                    wx - cursor_x
+                } else if cursor_x >= wx + ww {
+                    cursor_x - (wx + ww)
+                } else {
+                    0
+                };
+                let dy = if cursor_y < wy {
+                    wy - cursor_y
+                } else if cursor_y >= wy + wh {
+                    cursor_y - (wy + wh)
+                } else {
+                    0
+                };
+                dx.abs() + dy.abs()
+            })
+        })
+        .unwrap_or_else(|| {
+            let (sw, sh) = win32::screen_size_physical();
+            (0, 0, sw, sh)
+        });
     let gap = (OFFSET.0 * tip_scale) as i32;
     let gap_y = (OFFSET.1 * tip_scale) as i32;
     let mut x = cursor_x + gap;
     let mut y = cursor_y + gap_y;
-    // 右/下放不下就翻到左边/上面，别跑出屏幕
-    if x + physical_width > screen_w {
-        x = (cursor_x - physical_width - gap).max(4);
+    // 右/下放不下就翻到左边/上面，再整体夹进工作区，别跑出屏幕
+    if x + physical_width > area_x + area_w {
+        x = cursor_x - physical_width - gap;
     }
-    if y + physical_height > screen_h {
-        y = (cursor_y - physical_height - gap_y).max(4);
+    if y + physical_height > area_y + area_h {
+        y = cursor_y - physical_height - gap_y;
     }
+    x = if physical_width <= area_w {
+        x.clamp(area_x, area_x + area_w - physical_width)
+    } else {
+        area_x
+    };
+    y = if physical_height <= area_h {
+        y.clamp(area_y, area_y + area_h - physical_height)
+    } else {
+        area_y
+    };
 
     HOST.with(|host| {
         let mut host = host.borrow_mut();
@@ -766,16 +822,18 @@ fn show(cx: &mut App, id: &str) {
         // **不用 `window.resize()`**：它内部那次 `SetWindowPos` 没带
         // `SWP_NOACTIVATE`，会把提示自身抢成前台，菜单 watchdog 立刻判定
         // 「用户点走了」把整张菜单收掉（实测必现）。这里改用不激活的那版。
-        // 用**这扇提示窗口**的实际 DPI（而不是主窗口的）：多屏不同缩放、
-        // 或者系统是 175% 这种小数缩放时，拿错比例就会少算几个像素、最后一行被裁
-        win32::fit_client_size(hwnd, width, height, scale);
+        // 按**光标那块屏**的比例定尺寸（不读窗口自己的 DPI：窗口可能还停在旧屏上）
+        win32::fit_client_size_at(hwnd, width, height, tip_scale);
         // 位置本来就是物理像素了，只把「非客户区左边那圈阴影」扣掉
         let frame = (crate::layout::FRAME_INSET * tip_scale) as i32;
+        // 放到光标所在屏上会触发一次 WM_DPICHANGED，GPUI 可能按系统建议的矩形
+        // 重新摆一次；所以 show 之后再按算好的位置摆一次（以我们为准）。
         win32::move_window(hwnd, x - frame, y);
         // 鼠标穿透：提示卡就贴在鼠标右上，不穿透的话鼠标一进卡片，
         // 底下那一行就收到 hover(false) → 卡片立刻消失（「只有第一项能显示」）
         win32::set_click_through(hwnd, true);
         win32::show_window(hwnd);
+        win32::move_window(hwnd, x - frame, y);
         // 提示要压在菜单（TOPMOST）上面
         win32::raise_window(hwnd);
     }

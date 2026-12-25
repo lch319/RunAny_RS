@@ -111,6 +111,11 @@ struct FloatingView {
     applied: Option<(u32, u32)>,
     /// 上一次设区域裁剪时用的圆角（圆角设置一改也要重设）
     applied_radius: f32,
+    /// 左键按下那一刻「按住键点击」接管的结果：
+    /// `Some(None)` = 单独设置接管但没命中；`Some(Some(项))` = 命中对应功能项；
+    /// `None` = 跟随全局（Ctrl / Shift / Alt / 中键那套手势）。
+    /// 等左键松开（没拖动）时才执行 —— 按下可能只是开始拖按钮。
+    custom_click: Option<Option<settings::ItemSetting>>,
 }
 
 /// 悬浮按钮圆角（逻辑像素）：取设置里的值，夹到 0 ~ 边长的一半。
@@ -217,6 +222,8 @@ impl Render for FloatingView {
                     this.dragging_window = false;
                     // 按住 Ctrl / Shift / Alt 点按钮 = 执行右键菜单里指定的那一条
                     this.pressed_mods = Some(event.modifiers);
+                    // 单独设置了「按住键点击」：按下这一刻就按住的键判好，松手（没拖动）才执行
+                    this.custom_click = this.match_custom_click();
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -251,8 +258,17 @@ impl Render for FloatingView {
                     let dragged = this.dragging_window;
                     this.pressed_at = None;
                     this.dragging_window = false;
+                    let custom_click = this.custom_click.take();
                     if dragged {
                         this.save_position(cx);
+                        return;
+                    }
+                    // 单独设置了「按住键点击」：由它接管（命中就执行对应功能项，
+                    // 没命中就什么都不做），不再走普通点击 / 全局手势
+                    if let Some(target) = custom_click {
+                        if let Some(item) = target {
+                            crate::popup::run_click_function(item, cx);
+                        }
                         return;
                     }
                     let id = this.item_id.clone();
@@ -302,17 +318,26 @@ impl Render for FloatingView {
             )
             // ---- 悬停：弹和主菜单同款的提示卡（备注 / 路径 / 快捷键都在里面）
             .on_hover(cx.listener(|this, hovered, _window, cx| {
-                // 只在「进入」时排一次；离开**不**取消 —— 看门狗 / 重绘都会
-                // 让 GPUI 补发一对 hover(false)+hover(true)，取消掉就会永远等不到。
-                // 真的移走了，提示卡自己那条「光标还在自己人窗口上吗」的轮询会收掉它。
+                // 进入时排一次；离开时**只在光标真的不在按钮上**才撤掉等待。
+                // 看门狗 / 重绘会让 GPUI 补发一对 hover(false)+hover(true)，
+                // 那种假离开（光标还在按钮上）不能取消，否则永远等不到提示。
+                // 真离开还留着等待的话，延迟到点会按新光标位置弹到别处去。
                 if *hovered {
                     crate::tooltip::schedule(cx, &this.item_id);
+                } else if this.hwnd == 0
+                    || !crate::win32::cursor_over_hwnd(this.hwnd)
+                {
+                    crate::tooltip::cancel(cx, &this.item_id);
                 }
             }))
-            // ---- 中键：按设置里的手势命令执行（没配就什么都不做）
+            // ---- 中键：单独设置了「按住键点击」且写了中键 → 执行对应功能项；
+            //      否则按设置里的手势命令执行（没配就什么都不做）
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    if this.fire_custom_mouse_click(4, cx).is_some() {
+                        return;
+                    }
                     let command = this.gesture_command(false);
                     crate::runlog::note(&format!(
                         "[float] 中键命令={command:?} 按钮={}",
@@ -331,10 +356,26 @@ impl Render for FloatingView {
                     );
                 }),
             )
-            // ---- 右键：弹快捷菜单（不是直接关掉）
+            // ---- 鼠标侧键：单独设置里写了对应侧键（XButton1 / XButton2）就直接触发
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    this.fire_custom_mouse_click(5, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    this.fire_custom_mouse_click(6, cx);
+                }),
+            )
+            // ---- 右键：单独设置里写了右键绑定就直接触发，否则弹快捷菜单
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    if this.fire_custom_mouse_click(2, cx) == Some(true) {
+                        return;
+                    }
                     let id = this.item_id.clone();
                     open_menu(&id, cx);
                 }),
@@ -342,7 +383,52 @@ impl Render for FloatingView {
     }
 }
 
+/// 悬浮按钮对应的菜单项设置：本配置的直接查，跨配置的（`配置名::项id`）走
+/// `foreign_item`；收藏里的 `#fav` 后缀要去掉。
+fn floating_item(item_id: &str) -> Option<settings::ItemSetting> {
+    let (profile, raw) = split_profile(item_id);
+    let raw = raw.trim_end_matches("#fav");
+    match profile {
+        Some(profile) => crate::settings::foreign_item(&profile, raw),
+        None => settings::read(|settings| {
+            settings
+                .find_path(raw)
+                .and_then(|path| settings.node(&path).cloned())
+        }),
+    }
+}
+
 impl FloatingView {
+    /// 这一项单独配置且**启用中**的「按住键点击」列表；`None` = 跟随全局。
+    fn custom_click_bindings(&self) -> Option<Vec<settings::ClickBinding>> {
+        let node = floating_item(&self.item_id)?;
+        if !node.click_custom_active() {
+            return None;
+        }
+        Some(node.click_bindings.clone().unwrap_or_default())
+    }
+
+    /// 左键按下时判一次「按住键点击」：单独设置接管时返回 `Some(命中项)`，
+    /// 没命中返回 `Some(None)`（不再走普通点击）；没单独设置返回 `None`。
+    fn match_custom_click(&self) -> Option<Option<settings::ItemSetting>> {
+        let list = self.custom_click_bindings()?;
+        let target = settings::read(|settings| settings.match_click_binding(&list));
+        Some(target)
+    }
+
+    /// 鼠标键（中键 / 右键 / 侧键）**直接点**：只看单独设置里写了这个鼠标键的
+    /// 绑定，命中就执行对应功能项；`Some(_)` = 单独设置已接管，`None` = 跟随全局。
+    fn fire_custom_mouse_click(&self, button: u8, cx: &mut Context<Self>) -> Option<bool> {
+        let list = self.custom_click_bindings()?;
+        let target =
+            settings::read(|settings| settings.match_click_binding_for_mouse(&list, button));
+        let hit = target.is_some();
+        if let Some(item) = target {
+            crate::popup::run_click_function(item, cx);
+        }
+        Some(hit)
+    }
+
     /// 这次点击要不要走手势：返回右键菜单里的命令名（`floatrun` / `edit` / `copy` …）。
     ///
     /// `left` = 左键（看 Ctrl / Shift / Alt），`false` = 中键。
@@ -573,6 +659,7 @@ fn spawn(
                 pressed_mods: None,
                 dragging_window: false,
                 applied: None,
+                custom_click: None,
             })
         },
     );

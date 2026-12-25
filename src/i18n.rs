@@ -205,6 +205,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("鼠标在菜单项上停一会儿，在光标旁边弹一张小卡片", "Hover a row for a moment to pop a small card next to the cursor");
         m.insert("停多久弹出来", "Delay");
         m.insert("最大卡片宽度", "Max card width");
+        m.insert("可自由填写（最小 180，不封顶）；提示内容超过这个宽度就自动折行", "Type any value (minimum 180, no upper cap); lines wider than this wrap automatically");
         m.insert("只是「看一眼」用的，不影响点击；关掉就完全不弹", "Read-only, never affects clicks; turn off to hide entirely");
         m.insert("到点自己消失（鼠标停在上面时不会消失）", "Auto-hides (stays while hovered)");
         m.insert("鼠标移上去不消失；列了好几条的时候，点哪条就直接执行哪条", "Stays while hovered; with several matches, click one to run it");

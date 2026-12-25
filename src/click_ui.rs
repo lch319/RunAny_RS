@@ -114,7 +114,10 @@ pub fn open(item_id: &str, editor_hwnd: Option<isize>, cx: &mut App) {
     }
 }
 
-/// 把配置窗口摆到编辑窗口旁边（右边放不下就放左边；上下夹在工作区里）。
+/// 把配置窗口摆到编辑窗口**正中间**（超出工作区就往里夹，别跑到屏幕外）。
+///
+/// 以前是「贴在编辑窗口右边、顶对齐」，在屏幕上看着像甩到了右上角；
+/// 现在居中压在编辑窗口上，位置一眼就能对上。
 fn dock_window(click: isize, editor: isize) {
     let Some((el, et, er, eb)) = crate::win32::window_rect(editor) else {
         return;
@@ -124,22 +127,31 @@ fn dock_window(click: isize, editor: isize) {
     };
     let cw = (cr - cl).max(1);
     let ch = (cb - ct).max(1);
+    let ew = (er - el).max(1);
+    let eh = (eb - et).max(1);
+    let mut x = el + (ew - cw) / 2;
+    let mut y = et + (eh - ch) / 2;
     let works = crate::win32::monitor_work_rects();
+    let center = (el + er) / 2;
+    let middle = (et + eb) / 2;
     let area = works
         .iter()
         .copied()
-        .find(|&(x, y, w, h)| er > x && el < x + w && eb > y && et < y + h)
+        .find(|&(wx, wy, ww, wh)| {
+            center >= wx && center < wx + ww && middle >= wy && middle < wy + wh
+        })
         .or_else(|| works.first().copied());
-    let mut x = er + 12;
-    let mut y = et;
     if let Some((wx, wy, ww, wh)) = area {
-        if x + cw > wx + ww {
-            x = el - cw - 12;
-        }
-        if x < wx {
-            x = (wx + ww - cw).max(wx);
-        }
-        y = y.clamp(wy, (wy + wh - ch).max(wy));
+        x = if cw <= ww {
+            x.clamp(wx, wx + ww - cw)
+        } else {
+            wx
+        };
+        y = if ch <= wh {
+            y.clamp(wy, wy + wh - ch)
+        } else {
+            wy
+        };
     }
     crate::win32::move_window(click, x, y);
 }
