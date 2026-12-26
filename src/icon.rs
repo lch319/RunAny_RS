@@ -456,6 +456,32 @@ fn raster(path: &str) -> Option<Arc<RenderImage>> {
     image
 }
 
+/// 把编译进 exe 的图片字节（PNG / JPEG 等）解码成 gpui 能画的位图。
+///
+/// 和 [`raster`] 一样处理 BGRA 通道顺序；结果按 `key` 缓存，
+/// 设置页这类每帧重绘的地方不会反复解码同一张图。
+pub fn embedded_raster(key: &'static str, bytes: &'static [u8]) -> Option<Arc<RenderImage>> {
+    thread_local! {
+        static EMBEDDED: std::cell::RefCell<
+            std::collections::HashMap<&'static str, Option<Arc<RenderImage>>>,
+        > = std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    if let Some(hit) = EMBEDDED.with(|cache| cache.borrow().get(key).cloned()) {
+        return hit;
+    }
+    let image = image::load_from_memory(bytes).ok().map(|decoded| {
+        let mut buffer = decoded.to_rgba8();
+        for pixel in buffer.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
+    });
+    EMBEDDED.with(|cache| {
+        cache.borrow_mut().insert(key, image.clone());
+    });
+    image
+}
+
 /// 从 `.exe` / `.lnk` / `.ico` 里把图标抠出来（带缓存）。
 ///
 /// 走的是 `win32::icon_pixels`（`ExtractIconExW` + `GetDIBits`，见那边的注释），

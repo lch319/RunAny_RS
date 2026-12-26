@@ -1,88 +1,133 @@
 # RunAny_RS
 
-[RunAny](https://github.com/hui-Zz/RunAny)（AutoHotkey 写）是这套交互的原创者，功能极全。
-本项目是同一套思路的**重写**：界面和配置系统都是重新做的，底层换成 Rust + GPUI 原生渲染。
+<img src="assets/icon.png" width="96" alt="RunAny_RS">
 
-Windows 上最省事的那一层：常用程序、常用文件夹、常用脚本，全压成「一次按键 + 一次点击」。纯便携，不需要安装。
+![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows11&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-GPUI-orange?style=for-the-badge&logo=rust&logoColor=white)
+![Release](https://img.shields.io/github/v/release/lch319/RunAny_RS?style=for-the-badge&label=Release&color=brightgreen)
+![Stars](https://img.shields.io/github/stars/lch319/RunAny_RS?style=for-the-badge&logo=github&color=yellow)
+![Downloads](https://img.shields.io/github/downloads/lch319/RunAny_RS/total?style=for-the-badge&color=blueviolet)
+![License](https://img.shields.io/github/license/lch319/RunAny_RS?style=for-the-badge&color=orange)
 
-![弹出菜单](docs/images/menu.png)
+**简体中文**
 
----
+**RunAny_RS 重写自 [RunAny](https://github.com/hui-Zz/RunAny)（AutoHotkey），是一套纯 Rust、基于 GPUI 原生渲染的 Windows 快捷启动菜单。** 常用程序、文件夹、脚本和常规动作全部收进一张随手唤出的多列菜单：一次按键、一次点击就完成。它保留了同类工具的核心体验，同时在界面、响应速度和配置方式上重新做了设计。纯绿色便携，解压即用，配置是可读可 diff 的 JSON 文件。
 
-## 它解决什么
+当前面向 **Windows 10 / 11**。
 
-每天重复的动作，其实只要两秒：
+## 为什么选择 RunAny_RS
 
-| 原本要做的 | 现在 |
-|---|---|
-| 开资源管理器 → 一层层点进项目目录 | 选中项目文件夹 → 按 `` ` `` → 点「在 VS Code 打开」 |
-| 复制链接 → 切浏览器 → 粘贴 → 回车 | 选中链接 → 按 `` ` `` → 点「浏览器打开」 |
-| 复制手机号 → 打开 CRM → 搜索 → 粘贴 | 选中号码 → 按 `` ` `` → 点「查客户」 |
-| 记住十几个软件各自的热键 | 全塞进一张菜单，一颗键搞定 |
+### 最顺手的操作，收进一张菜单
 
-**关键在「选中什么，菜单就变成什么」**：同一颗 `` ` ``，选中文件、选中网址、选中一段 JSON、什么都没选 —— 弹出来的是四张完全不同的菜单。
+每天重复的动作不该来回切换窗口、翻找文件夹。RunAny_RS 用多列级联菜单把高频操作集中到一起，弹出即用、选完即走。
+
+- **多列级联**：一列放不下就自动展开子列，四列、五列还能顺畅浏览，自动避开屏幕边缘。
+- **选中什么，菜单就变成什么**：选中文件、图片、网址、颜色、JSON、特定窗口……只显示当下用得上的项。
+- **置顶与悬浮**：菜单可以钉在桌面上连续操作，也可以把任意一项变成桌面悬浮按钮。
+- **全局快捷键、局部快捷键、热字符串**：全局随时呼出；局部只在指定窗口 / 程序存在时生效；热字符串敲完即展开。
+
+### 快捷键直接执行，不弹菜单
+
+并不是每次操作都要先打开菜单。给常用的菜单项配一颗快捷键或一条规则，按下就直接执行。
+
+- **触发快捷键**：每个菜单项都能单独绑定全局快捷键，支持左右修饰键、鼠标键（中键 / 侧键）和生效条件。
+- **一键直达**：抓取选中内容后按规则表判断（正则 / 网址 / 文件 / 颜色 / IP / 后缀…），命中第一条就执行。
+- **按住键点击**：对某一项设置任意组合键（`Ctrl`、`CapsLock`、`F8`、鼠标中键…），按住它再点这一项就执行另一条功能；支持与全局手势共存。
+- **极简搜索框**：用快捷键呼出独立的搜索窗口，边打边筛，回车执行。
+
+### 强大的动作系统
+
+六种动作加上占位符和动作链，覆盖绝大多数启动器和自动化需求。
+
+- **动作类型**：运行程序、打开网址、发送按键、发送文本、内置动作、运行脚本（AutoHotkey v1 / v2）。
+- **动作链**：一个菜单项可以挂多条动作，每条可设间隔延迟、可单独测试，前一条执行完再走下一条。
+- **占位符**：`{selection}`、`{clipboard}`、`{path}`、`{date}`、`{env:NAME}`……随时把当前选中的文字、剪贴板、时间等带进命令。
+- **运行选项**：管理员权限、工作目录、窗口状态、已在运行时激活 / 重启，一条菜单项全部搞定。
+
+### 所见即所得的可视化编辑
+
+不用背配置格式，菜单和外观都能直接改。
+
+- **编辑模式**：在菜单里按快捷键进入编辑模式，双击直接编辑、选中再点原地重命名，支持拖拽排序、多选批量移动 / 删除、右键隐藏和复制粘贴。
+- **图形化菜单项编辑器**：基本信息、图标、快捷键、抓手、生效条件、上下文菜单动作……一个窗口改完。
+- **自动规则与文件夹生成**：子菜单内容可以由文件夹决定，也可以按规则自动生成。
+- **多套菜单配置**：配置随时切换、导入导出、备份恢复，也能直接读取原版 `RunAny.ini`。
+
+### 界面现代，细节可控
+
+- **原生 GPU 渲染**：GPUI 原生界面，不依赖 WebView 或浏览器内核，圆角、阴影、透明度和明暗主题全部原生绘制。
+- **主题配色**：内置多套浅色 / 深色主题，也可以逐项调整颜色、字号、行高、列宽、圆角和透明度，支持跟随系统。
+- **悬浮桌面按钮**：把常用项钉在桌面角落，支持拖动、调整大小、右键菜单和悬停提示。
+- **悬停提示**：鼠标停一会儿弹出内容卡片，模板可自定义，支持按住键点击提示、路径和快捷键说明。
+- **轻量常驻**：单个 exe、零依赖，启动器本身只做轻量本地处理；Everything 作为可选的路径搜索加速。
+
+## 界面预览
+
+### 多列弹出菜单
+
+![多列弹出菜单](docs/images/menu.png)
+
+**多列级联**  
+主菜单、子菜单和分组列一眼看清，菜单项自动适配宽度。
+
+### 深色主题
 
 ![深色主题](docs/images/menu-dark.png)
 
----
+**深色主题**  
+同一套菜单在深色配色下依然清晰，跟随系统或固定明暗都可以。
 
-## 特性
+### 编辑模式与极简搜索
 
-- **弹出式多列菜单** — 全局热键唤出，多列级联、自动避让屏幕边缘、可置顶、可悬浮成桌面按钮
-- **选中什么弹什么** — 每项可挂「使用条件」：选中的是文件 / 文件夹 / 图片 / 网址 / 颜色 / JSON / 特定窗口，才出现在菜单里
-- **一键直达** — 抓选中内容 → 规则表判断（正则 / 网址 / 文件 / 颜色 / IP / 后缀…）→ **不弹菜单，直接执行**
-- **三套触发** — 全局热键 / 只在某些窗口生效的局部热键 / 热字符串（`::ftw::` 那种）
-- **六种动作 + 动作链** — 运行程序、打开网址、发送按键、发送文本、内置动作、运行脚本（AHK v1/v2）；一项可挂多条动作，每条可设延迟、可单独测试
-- **图形化编辑器** — 拖拽排序、多选批量、右键增删子菜单 / 分隔线 / 多列符、实时预览
-- **从文件夹自动生成** — 子菜单内容由文件夹决定（仅当前层或含子目录），不污染配置文件
-- **多套菜单并存** — 配置随时切换，菜单可整棵导出成 JSON 分享
-- **直接读原版 `RunAny.ini`** — 菜单树、加速键、插件调用一次搬过来
+<table>
+<tr>
+<td width="42%" valign="top">
+<img src="docs/images/menu-edit.png" alt="编辑模式">
+<br>
+<b>编辑模式</b><br>
+拖动调整布局、双击编辑、多选批量操作，不离开菜单就能改。
+</td>
+<td width="58%" valign="top">
+<img src="docs/images/quick-search.png" alt="极简搜索">
+<br>
+<b>极简搜索</b><br>
+按快捷键呼出搜索框，边打字边筛选菜单项，回车直接执行。
+</td>
+</tr>
+</table>
 
-![菜单项编辑器](docs/images/settings-items.png)
+### 菜单项编辑窗口
 
----
+![菜单项编辑](docs/images/editor.png)
 
-## 快速开始
+**编辑菜单项**  
+左侧基本信息、图标、快捷键和生效条件，右侧动作链编辑和逐条测试。
 
-**用现成的**：下载 Release 里的 `RunAny_RS-<版本>.zip`，解压到任意目录，双击 `RunAny_RS.exe`。
-首次运行会在同目录生成 `settings.json` 与 `menus/默认.runa`。
+### 设置与外观
 
-**自己编译**：
+![设置-菜单项](docs/images/settings-items.png)
 
-```bash
-git clone https://github.com/lch319/RunAny_RS.git
-cd RunAny_RS
-cargo build --release   # 产物：target/release/RunAny_RS.exe
-```
+**菜单项管理**  
+搜索、筛选、批量增删改，列表里直接显示子菜单、选中条件和按住键点击等标记。
 
-需要 Rust 1.75+ 与 Windows 10/11。
-`Everything64.dll` 要和 exe 放在一起（「运行程序」只写文件名时靠它解析完整路径；没有它只是退化成不搜索）。
+![设置-外观](docs/images/settings-appearance.png)
 
----
+**主题与外观**  
+内置多套配色方案，颜色、字号、列宽、行高、透明度和圆角都可以按自己的习惯调整。
 
-## 默认键
+## 开始使用
 
-| 键 | 作用 |
-|---|---|
-| `` ` `` | 弹出菜单（在 **设置 → 常规** 里改） |
-| 托盘图标左键 | 同上；右键是托盘菜单 |
+前往 [下载页面](https://github.com/lch319/RunAny_RS/releases) 下载最新版本：
 
----
+- **绿色便携版**：解压 `RunAny_RS-<版本>.zip` 到任意目录，双击 `RunAny_RS.exe`。
+- 首次运行会在同目录生成 `settings.json` 和 `menus/默认.runa`。
+- `Everything64.dll` 建议和 exe 放在一起：菜单项只写文件名时，用它快速解析完整路径；没有它也能用，只是少了一层搜索加速。
 
-## 和原版 RunAny 的区别
+默认按 **`` ` ``**（反引号）在鼠标位置弹出菜单；托盘图标左键也能呼出，右键是托盘菜单。呼出键可以在 **设置 → 热键** 里修改。
 
-| | 原版 | **RunAny_RS** |
-|---|---|---|
-| 运行环境 | 需要 AutoHotkey | **单个 exe**，零依赖 |
-| 渲染 | AHK 控件 / 自绘 | **GPUI 原生 GPU 渲染**：圆角、明暗主题、跟随系统 |
-| 配置 | `.ini` | **JSON**（`settings.json` + `menus/*.runa`，可读、可 diff、可进版本库） |
-| 编辑 | 改 ini | **图形编辑器**，拖拽排序 / 批量 / 逐条测试 |
-| 选中判断 | 正则 | **规则表**：正则 / 网址 / 文件 / 颜色 / JSON / IP / 后缀，可多行 |
-| 导入 | — | **直接读 `RunAny.ini`** |
+> 首次打开菜单前会抓取当前选中的内容，如果没有选中文字，菜单会稍等片刻再弹出，这是正常现象。
 
-**一句话**：功能覆盖面接近原版，换来的是「开箱即用、界面现代、配置干净」。
-
----
+更多说明见 **[docs/使用说明.md](docs/使用说明.md)**。
 
 ## 命令行
 
@@ -90,36 +135,67 @@ cargo build --release   # 产物：target/release/RunAny_RS.exe
 RunAny_RS.exe --menu                 # 弹出菜单（当前配置）
 RunAny_RS.exe --menu 工作             # 弹出「工作」那套配置
 RunAny_RS.exe --run "打开设置"         # 直接执行某个菜单项（按名字或 id）
-RunAny_RS.exe --run 工作:custom-12    # 在「工作」那套配置里执行（也支持中文冒号）
+RunAny_RS.exe --run 工作:custom-12    # 在指定配置里执行（也支持中文冒号）
 RunAny_RS.exe --search               # 打开极简搜索框
 RunAny_RS.exe --settings             # 打开设置窗口
-RunAny_RS.exe --settings 常规         # 直接落到某一页（中英文都认：通用 / 热键 / ahk插件 …）
+RunAny_RS.exe --settings 常规         # 直接落到某一页（中英文都认）
 ```
 
-已经有实例在跑时不会重启，命令会转给那个实例执行。
+已经有实例在运行时不会重启，命令会转交给正在运行的实例。
 
----
+## 和原版 RunAny 的区别
 
-## 文档
+| | 原版 RunAny | **RunAny_RS** |
+|---|---|---|
+| 运行环境 | 需要 AutoHotkey | **单个 exe**，零依赖 |
+| 界面渲染 | AHK 控件 / 自绘 | **GPUI 原生 GPU 渲染**：圆角、明暗主题、跟随系统 |
+| 配置格式 | `.ini` | **JSON**（`settings.json` + `menus/*.runa`，可读、可 diff） |
+| 菜单编辑 | 修改 ini | **图形编辑器**：拖拽排序、批量操作、逐条测试 |
+| 选中判断 | 正则 | **规则表**：正则 / 网址 / 文件 / 颜色 / JSON / IP / 后缀 |
+| 原版配置 | — | **直接读取 `RunAny.ini`** |
 
-完整用法在 **[docs/使用说明.md](docs/使用说明.md)**：
+## 反馈与建议
 
-[界面总览](docs/使用说明.md#界面总览) ·
-[菜单项与拖拽](docs/使用说明.md#菜单项) ·
-[动作与占位符](docs/使用说明.md#动作) ·
-[触发方式](docs/使用说明.md#触发方式) ·
-[生效条件](docs/使用说明.md#生效条件) ·
-[一键直达](docs/使用说明.md#一键直达) ·
-[文件夹自动生成](docs/使用说明.md#从文件夹自动生成) ·
-[导入原版配置](docs/使用说明.md#导入原版配置) ·
-[配置文件](docs/使用说明.md#配置文件) ·
-[常见问题](docs/使用说明.md#常见问题)
+使用中遇到问题，或有希望增加的功能，欢迎在 [问题反馈页面](https://github.com/lch319/RunAny_RS/issues) 留言。
 
----
+## 社区交流
+
+欢迎加入 **RunAny_RS 交流群**，交流使用体验、提出建议、了解后续开发进展。
+
+**RunAny_RS 交流群**  
+群号：246308937
+
+<img src="docs/images/qq-group.png" width="240" alt="RunAny_RS 交流群二维码，群号 246308937">
+
+打开 QQ 搜索群号 **246308937**，或扫描上面的二维码加入。也可以在软件的 **设置 → 关于 → 交流群** 里查看同一张二维码，点「复制群号」即可复制群号。
+
+## 开发与构建
+
+需要 Rust 工具链、Visual Studio 的「使用 C++ 的桌面开发」工作负载和 Windows SDK。
+
+```bash
+git clone https://github.com/lch319/RunAny_RS.git
+cd RunAny_RS
+
+# 开发调试版本
+cargo run
+
+# 常规发布版本，产物在 target/release/RunAny_RS.exe
+cargo build --release
+
+# 测试
+cargo test --release
+```
+
+发布用的极致体积构建（只用于打包上传）：
+
+```bash
+cargo build --profile dist -j 1
+```
 
 ## 许可
 
-MIT。
+[MIT](LICENSE)
 
 > 第三方组件：[GPUI](https://github.com/zed-industries/zed)（Apache-2.0）、
 > [Everything SDK](https://www.voidtools.com/support/everything/sdk/)（voidtools 许可，DLL 见 `third_party/everything-sdk/`）。

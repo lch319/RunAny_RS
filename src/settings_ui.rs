@@ -11102,6 +11102,88 @@ impl SettingsView {
             );
         }
 
+        // ---- 交流群（二维码图片编译进 exe，离线也能显示）----
+        static QQ_GROUP_PNG: &[u8] = include_bytes!("../assets/qq_group.png");
+        const QQ_GROUP: &str = "246308937";
+        let qq_block = {
+            let mut card = div()
+                .px(px(9.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(14.));
+            if let Some(image) = crate::icon::embedded_raster("about-qq-group", QQ_GROUP_PNG)
+            {
+                card = card.child(
+                    div()
+                        .flex_none()
+                        .p(px(4.))
+                        .rounded(px(10.))
+                        .bg(theme::surface_elevated())
+                        .border_1()
+                        .border_color(theme::border())
+                        .child(
+                            gpui::img(image)
+                                .w(px(164.))
+                                .h(px(164.))
+                                .object_fit(gpui::ObjectFit::Contain),
+                        ),
+                );
+            }
+            card.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme::text_primary())
+                            .child(crate::i18n::t("RunAny_RS 交流群")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::accent())
+                            .child(format!("{}：{QQ_GROUP}", crate::i18n::t("QQ 群号"))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(crate::i18n::t(
+                                "扫码，或在 QQ 里搜索群号加入；使用问题、功能建议、新版本进展都可以在群里聊",
+                            )),
+                    )
+                    .child(
+                        div().flex().items_center().child(ghost_button_tagged(
+                            "about-copy-qq",
+                            "复制群号",
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    QQ_GROUP.to_string(),
+                                ));
+                                if crate::win32::read_clipboard_text().as_deref() != Some(QQ_GROUP)
+                                {
+                                    crate::win32::write_clipboard_text(QQ_GROUP);
+                                }
+                                this.toast(
+                                    format!(
+                                        "{}：{QQ_GROUP}",
+                                        crate::i18n::t("已复制群号")
+                                    ),
+                                    cx,
+                                );
+                                window.refresh();
+                            }),
+                        )),
+                    ),
+            )
+            .into_any_element()
+        };
+
         vec![
             section(
                 "关于",
@@ -11111,6 +11193,11 @@ impl SettingsView {
                     info_row("版本", env!("CARGO_PKG_VERSION")),
                     info_row("许可", "MIT（可自由使用 / 修改 / 再发布）"),
                 ],
+            ),
+            section(
+                "交流群",
+                "使用问题 / 建议 / 新版本进展",
+                vec![qq_block],
             ),
             section("更新", "问 GitHub 上的最新 release", update_rows),
             section(
