@@ -179,7 +179,7 @@ pub fn open(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(180))
+                .timer(std::time::Duration::from_millis(80))
                 .await;
             let state = cx
                 .update(|app| {
@@ -232,17 +232,24 @@ pub fn open(cx: &mut App) {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(250));
             let mut clicks = crate::win32::click_tick();
+            let mut busy_wait = 0u32;
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(60));
+                // 点外面立刻关（16ms 一轮）；系统右键菜单开着时放慢到 80ms 再问
+                std::thread::sleep(std::time::Duration::from_millis(if busy_wait > 0 {
+                    80
+                } else {
+                    16
+                }));
                 if !crate::win32::window_alive(opened_hwnd) {
                     return;
                 }
                 // 系统右键菜单开着：这时点菜单算「点到窗口外面」，不能关搜索框
                 if crate::shell_menu::is_busy() {
                     clicks = crate::win32::click_tick();
-                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    busy_wait = 1;
                     continue;
                 }
+                busy_wait = 0;
                 let now = crate::win32::click_tick();
                 if now != clicks {
                     if !crate::win32::cursor_over_hwnd(opened_hwnd) {

@@ -524,8 +524,23 @@ pub fn install(cx: &mut App) {
                 if close_first {
                     let was_open = cx.update(|app| crate::popup::is_open(app));
                     if was_open {
+                        let menu_hwnds = cx.update(|app| crate::popup::menu_windows(app));
                         let _ = cx.update(|app| crate::popup::close_all(app));
-                        cx.background_executor().timer(FOCUS_BACK).await;
+                        // 等前台从菜单窗口交还回去（通常几毫秒就成），最多等 FOCUS_BACK。
+                        // 以前固定睡满 140ms：菜单开着按项快捷键总要多等这一截。
+                        let deadline = std::time::Instant::now() + FOCUS_BACK;
+                        loop {
+                            let fg = crate::win32::foreground_window();
+                            if fg == 0 || !menu_hwnds.contains(&fg) {
+                                break;
+                            }
+                            if std::time::Instant::now() >= deadline {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(4))
+                                .await;
+                        }
                     }
                 }
                 let _ = cx.update(move |app| dispatch(target, app));

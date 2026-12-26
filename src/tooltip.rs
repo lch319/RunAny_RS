@@ -860,7 +860,7 @@ fn watch_cursor(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
-                .timer(Duration::from_millis(250))
+                .timer(Duration::from_millis(80))
                 .await;
             if !HOST.with(|host| host.borrow().visible) {
                 break;

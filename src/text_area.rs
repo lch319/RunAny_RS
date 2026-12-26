@@ -456,6 +456,8 @@ impl TextArea {
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
         crate::win32::cancel_ime_composition_in(window);
+        // 失焦后选区不再是「当前选中内容」
+        crate::selection::remember_local_text("");
         cx.notify();
     }
 
@@ -1088,6 +1090,19 @@ impl Element for AreaElement {
 
 impl Render for TextArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 和多行输入框一样：把聚焦中的选区交给 selection（本程序窗口里按快捷键
+        // 执行菜单项时通过它拿到选中文字；往 GPUI 自绘输入框发 Ctrl+C 抓不到）。
+        if self.focus_handle.is_focused(window) {
+            let text = if self.selected_range.is_empty() {
+                String::new()
+            } else {
+                self.content
+                    .get(self.selected_range.clone())
+                    .map(str::to_string)
+                    .unwrap_or_default()
+            };
+            crate::selection::remember_local_text(&text);
+        }
         if !self.blur_hooked {
             self.blur_hooked = true;
             let handle = self.focus_handle.clone();

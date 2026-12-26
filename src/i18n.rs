@@ -204,6 +204,8 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("显示悬停提示", "Show hover tooltip");
         m.insert("鼠标在菜单项上停一会儿，在光标旁边弹一张小卡片", "Hover a row for a moment to pop a small card next to the cursor");
         m.insert("停多久弹出来", "Delay");
+        m.insert("与「按住键点击」单独设置共存", "Coexist with per-item Hold-key-click");
+        m.insert("打开：某一项单独设置了按住键点击，但按住的键不是它单独设的那些时，下面这些全局按住修饰键点击（菜单项和悬浮按钮都算）照常生效；按的键和单独设置命中相同则优先执行单独设置。关掉：单独设置的项只认它自己的组合键。同一按键在单独设置里命中时，始终优先单独设置。", "On: when an item has its own Hold-key-click bindings but the keys you hold are not among them, the global modifier-click shortcuts below (for both menu items and floating buttons) still apply; a matching per-item binding wins. Off: custom items only respond to their own bindings. Note: a mouse-middle binding in the custom list still takes priority.");
         m.insert("最大卡片宽度", "Max card width");
         m.insert("可自由填写（最小 180，不封顶）；提示内容超过这个宽度就自动折行", "Type any value (minimum 180, no upper cap); lines wider than this wrap automatically");
         m.insert("只是「看一眼」用的，不影响点击；关掉就完全不弹", "Read-only, never affects clicks; turn off to hide entirely");

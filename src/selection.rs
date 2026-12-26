@@ -783,11 +783,16 @@ pub fn remember_local_text(text: &str) {
     }
 }
 
-/// 取一次「刚选中的本程序文本」（30 秒内有效）。
-fn take_local_text() -> Option<String> {
-    let mut slot = LOCAL_TEXT.lock().ok()?;
-    match slot.take() {
-        Some((text, at)) if at.elapsed() < std::time::Duration::from_secs(30) => Some(text),
+/// 读一次「本程序输入框里选中的文字」。
+///
+/// **不取走、只读**，选中文字还在输入框里就一直有效（5 分钟内）。
+/// 以前是取一次就清空：同一个选区连按两下快捷键测试不同菜单项，
+/// 第二次就拿不到选中内容、还会白等剪贴板抓取。
+/// 清空靠输入框自己：选区清掉时渲染会登记空串，失焦（`on_blur`）也会清。
+fn peek_local_text() -> Option<String> {
+    let slot = LOCAL_TEXT.lock().ok()?;
+    match &*slot {
+        Some((text, at)) if at.elapsed() < Duration::from_secs(300) => Some(text.clone()),
         _ => None,
     }
 }
@@ -855,10 +860,14 @@ fn capture_trying_at(attempts: usize, forced_target: isize) -> Option<Rc<Selecti
     if cfg!(test) {
         return None;
     }
+    // 前台是我们自己的窗口：走下面「本程序输入框选中文字」那条快路，
+    // 不参与这个去抖 —— 否则刚换完选区、800ms 内再按快捷键会拿到上一次的（或空）。
+    let self_in_front = forced_target == 0
+        && win32::window_process_id(win32::foreground_window()) == std::process::id();
     // 同一次触发里别重复发复制键：快捷键路径先抓了一次（没抓到），
     // 紧接着 `execute_step` 又要追加选中内容——不拦一下就会再发一次。
     // 800ms 内只认第一次的结果（抓到就沿用，没抓到就认了）。
-    if attempts == 1 && forced_target == 0 {
+    if attempts == 1 && forced_target == 0 && !self_in_front {
         let fresh = LAST_QUICK.with(|slot| {
             slot.get()
                 .map(|at: std::time::Instant| at.elapsed() < Duration::from_millis(800))
@@ -942,7 +951,7 @@ fn capture_trying_at(attempts: usize, forced_target: isize) -> Option<Rc<Selecti
     if forced_target == 0
         && win32::window_process_id(win32::foreground_window()) == std::process::id()
     {
-        if let Some(text) = take_local_text() {
+        if let Some(text) = peek_local_text() {
             let selection = Rc::new(Selection {
                 kinds: vec![SelectionKind::Text],
                 text,
@@ -954,6 +963,10 @@ fn capture_trying_at(attempts: usize, forced_target: isize) -> Option<Rc<Selecti
             set(Some(selection.clone()));
             return Some(selection);
         }
+        // 本程序窗口里没有登记到选中文字（焦点在按钮上 / 没选中）：
+        // 往 GPUI 自绘窗口发 Ctrl+C 抓不到，别白等几百毫秒，直接当没选中。
+        clear();
+        return None;
     }
     // 真正的前台窗口（判断「是不是我们自己的 / 桌面」必须用它）
     let foreground = win32::foreground_window();

@@ -6811,6 +6811,18 @@ impl SettingsView {
                 "按住修饰键点菜单项",
                 "按住下面那颗键再左键点菜单项，直接执行该项右键菜单里的那一条（不用先开右键菜单）",
                 vec![
+                    toggle_row(
+                        "与「按住键点击」单独设置共存",
+                        "打开：某一项单独设置了按住键点击，但按住的键不是它单独设的那些时，下面这些全局按住修饰键点击（菜单项和悬浮按钮都算）照常生效；按的键和单独设置命中相同则优先执行单独设置。关掉：单独设置的项只认它自己的组合键。同一按键在单独设置里命中时，始终优先单独设置。",
+                        settings.click_coexist,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.click_coexist = !settings.click_coexist
+                            });
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
                     self.ctx_shortcut_row(
                         "ctx-ctrl",
                         "ctrl",

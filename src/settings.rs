@@ -1762,6 +1762,14 @@ pub struct MenuSettings {
     /// 悬浮桌面按钮上的同款手势（按住 Ctrl / Shift / Alt 点按钮、或中键点）
     #[serde(default)]
     pub floating_ctx: CtxShortcuts,
+    /// 「按住键点击」单独设置与全局「按住修饰键点菜单项 / 悬浮按钮」共存模式。
+    ///
+    /// 打开（默认）：某一项单独设置了按住键点击，但按住的键**不是**它单独设的那些时，
+    /// 全局的按住修饰键点击仍然生效（菜单项走 `ctx_shortcuts`，悬浮按钮走 `floating_ctx`）；
+    /// 按住的键跟单独设置命中相同 → 优先执行单独设置的功能项。
+    /// 关掉：单独设置接管这一项的按住键点击，未命中时不再走全局那套。
+    #[serde(default = "default_true")]
+    pub click_coexist: bool,
     /// 桌面上的悬浮按钮（Quicker 那种悬浮动作）：存菜单项 id + 屏幕坐标。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<FloatingButton>,
@@ -3064,6 +3072,7 @@ impl MenuSettings {
             floating_click_slop: default_floating_slop(),
             ctx_shortcuts: CtxShortcuts::default(),
             floating_ctx: CtxShortcuts::default(),
+            click_coexist: true,
             plugin_kill_registered: true,
             plugin_kill_unregistered: false,
             plugin_disabled: Vec::new(),
@@ -6439,11 +6448,19 @@ pub fn item_needs_selection(id: &str) -> bool {
     })
 }
 
+/// 一条动作里有没有引用选中内容：既看 `value`，也看 `params` 里的值
+/// （内置动作 / 插件调用的参数都存在 `params` 里，`{selection}` 常写在那儿）。
+pub fn step_mentions_selection(step: &ActionStep) -> bool {
+    crate::placeholders::mentions_selection(&step.value)
+        || step
+            .params
+            .values()
+            .any(|value| crate::placeholders::mentions_selection(value))
+}
+
 /// 一批「裸动作」要不要先抓选中内容（悬浮按钮 / 自动规则这类没有 ItemSetting 的场合）。
 pub fn actions_need_selection(actions: &[ActionStep]) -> bool {
-    let mentions = actions
-        .iter()
-        .any(|step| crate::placeholders::mentions_selection(&step.value));
+    let mentions = actions.iter().any(step_mentions_selection);
     let has_run = actions
         .iter()
         .any(|step| step.kind == ActionKind::Run);
@@ -6452,12 +6469,8 @@ pub fn actions_need_selection(actions: &[ActionStep]) -> bool {
 
 /// 纯逻辑版（方便单测）：这一项跑之前要不要先抓一次选中内容。
 pub fn needs_selection(item: &ItemSetting, global_append: bool) -> bool {
-    // 1) 动作里明确写了 `{selection}` / `%getZz%`：必须抓
-    if item
-        .actions
-        .iter()
-        .any(|step| crate::placeholders::mentions_selection(&step.value))
-    {
+    // 1) 动作里明确写了 `{selection}` / `%getZz%`（不管写在值还是参数里）：必须抓
+    if item.actions.iter().any(step_mentions_selection) {
         return true;
     }
     // 这一项自己说了「不抓」：除了动作里明确要 `{selection}`，其余情况都不抓
@@ -9316,6 +9329,24 @@ mod tests {
         // 写了 {selection} 的文本动作：必须抓
         let text = ItemSetting::item("t", "发出去").action(ActionKind::Text, "选中了：{selection}");
         assert!(needs_selection(&text, false));
+
+        // 写在动作参数（params）里的 {selection} 也算（内置动作 / 插件调用的参数都存那儿）
+        let mut builtin = ItemSetting::item("b", "内置");
+        let mut step = ActionStep::new(ActionKind::Builtin, "sys.volume");
+        step.params.insert("text".into(), "前缀 {selection}".into());
+        builtin.actions = vec![step];
+        assert!(step_mentions_selection(&builtin.actions[0]));
+        assert!(needs_selection(&builtin, false));
+        assert!(actions_need_selection(&builtin.actions));
+    }
+
+    #[test]
+    fn click_coexist_defaults_on_and_survives_missing_field() {
+        assert!(MenuSettings::default().click_coexist);
+        let mut value = serde_json::to_value(MenuSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("click_coexist");
+        let back: MenuSettings = serde_json::from_value(value).unwrap();
+        assert!(back.click_coexist, "老配置没这个字段时默认开启共存");
     }
 
     #[test]

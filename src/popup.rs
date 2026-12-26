@@ -646,7 +646,7 @@ pub(crate) fn update_edit_drag_hint(menu_index: usize, cx: &mut App) {
     let target_id = hint.target_id.clone();
     cx.spawn(async move |cx| {
         cx.background_executor()
-            .timer(Duration::from_millis(420))
+            .timer(Duration::from_millis(240))
             .await;
         let _ = cx.update(|app| {
             if !crate::menu_edit::dragging() || crate::menu_edit::dwell_gen() != gen {
@@ -693,13 +693,13 @@ pub(crate) fn update_edit_drag_hint(menu_index: usize, cx: &mut App) {
     .detach();
 }
 
-/// 拖动期间每 30ms 按全局光标算一次落点：鼠标离开源窗口后系统只把事件发给
-/// 捕获窗口（出了窗口连移动都收不到），不能只靠窗口里的 mouse_move。
+/// 拖动期间每 16ms（约 60 帧）按全局光标算一次落点：鼠标离开源窗口后系统只把
+/// 事件发给捕获窗口（出了窗口连移动都收不到），不能只靠窗口里的 mouse_move。
 /// 同时用 `left_button_down` 兜底松开（在外面松开时 mouse_up 也可能丢）。
 pub(crate) fn start_edit_drag_poll(menu_index: usize, cx: &mut App) {
     cx.spawn(async move |cx| loop {
         cx.background_executor()
-            .timer(Duration::from_millis(30))
+            .timer(Duration::from_millis(16))
             .await;
         let active = cx.update(|app| crate::menu_edit::source_id(menu_index).is_some());
         if !active {
@@ -826,6 +826,11 @@ fn all_menu_windows(cx: &App) -> Vec<isize> {
         .filter(|slot| slot.on_screen)
         .filter_map(|slot| slot.hwnd)
         .collect()
+}
+
+/// 当前所有菜单列窗口的 HWND（关菜单后判断前台是否已经离开菜单用）。
+pub fn menu_windows(cx: &App) -> Vec<isize> {
+    all_menu_windows(cx)
 }
 
 /// 主菜单是否被「冻住」：右键小窗开着的时候，主菜单不许点、不许展开子菜单。
@@ -2605,19 +2610,21 @@ pub fn finish(id: SharedString, label: SharedString, actions: Vec<ActionStep>, c
     }
     // 置顶 + 「点了也不收」：连续点几项时菜单不该每点一次就消失
     // 只关**执行的那一张**（置顶的其它菜单不该被它带走）
+    let menu_was_open = is_open(cx) || crate::quick_menu::is_open();
     let stay_open = is_pinned(cx) && crate::settings::read(|settings| settings.pin_stays_open);
-    if !stay_open {
+    if !stay_open && menu_was_open {
         // 快捷键直接执行时菜单本来就没开：没必要走一遍 close_active_menu
         // （它会写日志、清空搜索框、重置菜单状态并 notify，长按连发时白做几十次）。
-        // 只有主菜单或右键小窗真开着才收。
-        if is_open(cx) || crate::quick_menu::is_open() {
-            close_active_menu(cx);
-        }
+        close_active_menu(cx);
     }
     let append = crate::settings::appends_selection(&id);
     // 要现场抓的话，先把前台还给别人：置顶菜单 + 「不抢焦点」关闭时，
     // 此刻前台就是我们自己的菜单窗口，Ctrl+C 发过去抓不到任何东西。
-    if policy == crate::selection::RunPolicy::Fresh {
+    //
+    // **只在菜单真的开着时做**：如果是编辑菜单项 / 设置窗口在前台（比如在输入框里
+    // 选中文字，按触发快捷键直接执行一项），把前台还给「最近一个别人的窗口」会把
+    // 编辑窗口的焦点抢走 —— 用户看到的就是「编辑菜单项失去焦点、也抓不到选中内容」。
+    if policy == crate::selection::RunPolicy::Fresh && menu_was_open {
         crate::win32::release_foreground_for_capture();
     }
     run_actions(actions, append, None, false, cx);
@@ -3592,8 +3599,7 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             // 命令里**已经写了** `{selection}` / `%getZz%`：说明作者自己在控制选中内容
             // 放在哪儿，再往末尾接一份就成了两份（用户要求：这种情况下不管
             // 「末尾自动接上选中」开没开，都不追加）。
-            let already_uses_selection =
-                crate::placeholders::mentions_selection(step.value.trim());
+            let already_uses_selection = crate::settings::step_mentions_selection(step);
             let appended = if append_selection && !already_uses_selection {
                 match crate::selection::append_arg() {
                     Some(arg) => Some(arg),
@@ -5061,10 +5067,21 @@ fn settle_frame(
         if was_hidden {
             win32::set_window_opacity(hwnd, layout::menu_opacity());
         }
-        // 第二帧：等异步 resize 落地，让内容按新高度重新排一次
-        cx.background_executor()
-            .timer(Duration::from_millis(32))
-            .await;
+        // 第二帧：等异步 resize 落地，让内容按新高度重新排一次。
+        // 不再固定等 32ms：每 4ms 看一眼实际客户区尺寸，对上了立刻补帧
+        // （通常几毫秒就到位），最多等 48ms 兜底。
+        for _ in 0..12 {
+            cx.background_executor()
+                .timer(Duration::from_millis(4))
+                .await;
+            let matched = win32::client_size(hwnd).is_some_and(|(client_w, client_h)| {
+                (client_w as f32 / scale - width).abs() <= 0.5
+                    && (client_h as f32 / scale - height).abs() <= 1.0
+            });
+            if matched {
+                break;
+            }
+        }
         draw(cx, false);
     })
     .detach();
@@ -5822,7 +5839,7 @@ fn spawn_watchdog(cx: &mut App) {
                     clicks = crate::win32::click_tick();
                     misses = 0;
                     cx.background_executor()
-                        .timer(Duration::from_millis(60))
+                        .timer(Duration::from_millis(16))
                         .await;
                     continue;
                 }
@@ -5834,7 +5851,7 @@ fn spawn_watchdog(cx: &mut App) {
                 clicks = crate::win32::click_tick();
                 misses = 0;
                 cx.background_executor()
-                    .timer(Duration::from_millis(60))
+                    .timer(Duration::from_millis(16))
                     .await;
                 continue;
             }
@@ -5844,8 +5861,9 @@ fn spawn_watchdog(cx: &mut App) {
             if pinned && !has_unpinned {
                 clicks = crate::win32::click_tick();
                 misses = 0;
+                // 置顶菜单会长时间挂着：不用 16ms 全速转，40ms 足够跟手也不烧 CPU
                 cx.background_executor()
-                    .timer(Duration::from_millis(60))
+                    .timer(Duration::from_millis(40))
                     .await;
                 continue;
             }
@@ -5870,7 +5888,7 @@ fn spawn_watchdog(cx: &mut App) {
                     clicks = now_clicks;
                     misses = 0;
                     cx.background_executor()
-                        .timer(Duration::from_millis(60))
+                        .timer(Duration::from_millis(16))
                         .await;
                     continue;
                 }
@@ -5902,7 +5920,7 @@ fn spawn_watchdog(cx: &mut App) {
                     clicks = crate::win32::click_tick();
                     misses = 0;
                     cx.background_executor()
-                        .timer(Duration::from_millis(60))
+                        .timer(Duration::from_millis(16))
                         .await;
                     continue;
                 }
@@ -5929,7 +5947,7 @@ fn spawn_watchdog(cx: &mut App) {
                     }
                     misses = 0;
                     cx.background_executor()
-                        .timer(Duration::from_millis(60))
+                        .timer(Duration::from_millis(16))
                         .await;
                     continue;
                 }
@@ -5937,7 +5955,7 @@ fn spawn_watchdog(cx: &mut App) {
                 misses = 0;
             }
             cx.background_executor()
-                .timer(Duration::from_millis(60))
+                .timer(Duration::from_millis(16))
                 .await;
         }
     })

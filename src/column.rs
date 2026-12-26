@@ -88,6 +88,17 @@ pub struct ColumnView {
 /// 编辑模式点 ✕ 后，隔多久内再点一次才算确认取消
 const CANCEL_CONFIRM_WINDOW: Duration = Duration::from_secs(6);
 
+/// 「按住键点击」单独设置判定一次的结果。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CustomClick {
+    /// 这一项没单独设置（跟随全局）
+    NotCustom,
+    /// 命中了单独设置的组合键，已执行对应功能项
+    Hit,
+    /// 单独设置了，但按住的键没命中
+    Miss,
+}
+
 /// 编辑模式下某一行的「原地重命名」状态。
 struct InlineRename {
     id: String,
@@ -229,8 +240,8 @@ impl ColumnView {
     /// 一个都不会被打开，所以不需要用长延迟去堵。
     // 原本 25 / 70ms，快速移动鼠标时高亮明显慢半拍（用户反馈「跟不上」）：
     // 防误触主要靠「离开这一行就作废」，延时只留一点点即可。
-    const HOVER_REST_NEAR: Duration = Duration::from_millis(12);
-    const HOVER_REST_FAR: Duration = Duration::from_millis(40);
+    const HOVER_REST_NEAR: Duration = Duration::from_millis(8);
+    const HOVER_REST_FAR: Duration = Duration::from_millis(24);
 
     fn hover(&mut self, idx: usize, cx: &mut Context<Self>) {
         // 编辑模式：子菜单只跟点击展开（点开 / 再点收起 / 点别的同级子菜单换一个），
@@ -460,19 +471,22 @@ impl ColumnView {
         })
     }
 
-    /// 单独配置的「按住键点击」（左键 / 键盘键）：命中哪条就执行对应的功能菜单项；
-    /// 返回 true 表示这一项由单独配置接管（不管有没有命中，都不再走全局设置）。
-    fn fire_custom_click(&mut self, idx: usize, cx: &mut Context<Self>) -> bool {
+    /// 单独配置的「按住键点击」（左键 / 键盘键）：命中哪条就执行对应的功能菜单项。
+    /// 没单独配置返回 `NotCustom`；单独配置但没命中返回 `Miss`（是否继续走全局
+    /// 由「共存模式」决定）。
+    fn fire_custom_click(&mut self, idx: usize, cx: &mut Context<Self>) -> CustomClick {
         let Some(list) = self.custom_click_bindings(idx, cx) else {
-            return false;
+            return CustomClick::NotCustom;
         };
         let target = crate::settings::read(|settings| settings.match_click_binding(&list));
         if let Some(item) = target {
             self.ctx_shortcut_fired = true;
             crate::popup::set_active_menu(self.menu_index, cx);
             crate::popup::run_click_function(item, cx);
+            CustomClick::Hit
+        } else {
+            CustomClick::Miss
         }
-        true
     }
 
     /// 鼠标键（中键 / 侧键 / 右键）**直接点**：只在单独配置里写了这个鼠标键的绑定中找，
@@ -1777,7 +1791,7 @@ fn edit_title_bar(
                     let mut last = (left, top);
                     loop {
                         cx.background_executor()
-                            .timer(Duration::from_millis(15))
+                            .timer(Duration::from_millis(8))
                             .await;
                         if !crate::win32::window_alive(hwnd) {
                             return;
@@ -2273,9 +2287,16 @@ fn row(
                     this.edit_press(idx, event.position, cx);
                     return;
                 }
-                // 这一项单独配置了「按住键点击」：只按它来（未命中就什么都不做）
-                if this.fire_custom_click(idx, cx) {
-                    return;
+                // 这一项单独配置了「按住键点击」：命中就走单独设置的功能项；
+                // 没命中时看「共存模式」—— 开着就继续走全局修饰键点击，关掉就什么都不做
+                match this.fire_custom_click(idx, cx) {
+                    CustomClick::Hit => return,
+                    CustomClick::Miss
+                        if !crate::settings::read(|settings| settings.click_coexist) =>
+                    {
+                        return;
+                    }
+                    _ => {}
                 }
                 let command = crate::settings::read(|settings| {
                     let shortcuts = &settings.ctx_shortcuts;
@@ -2296,9 +2317,15 @@ fn row(
             MouseButton::Middle,
             cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
                 // 单独配置了按住键点击的项：中键直接点 = 按写有中键的那条绑定触发；
-                // 没写中键就什么都不做（不再套用全局那套）
-                if this.fire_custom_mouse_click(idx, 4, cx).is_some() {
-                    return;
+                // 没命中时共存模式开着就继续走全局中键，关掉则什么都不做
+                match this.fire_custom_mouse_click(idx, 4, cx) {
+                    Some(true) => return,
+                    Some(false)
+                        if !crate::settings::read(|settings| settings.click_coexist) =>
+                    {
+                        return;
+                    }
+                    _ => {}
                 }
                 let command = crate::settings::read(|settings| settings.ctx_shortcuts.middle.clone());
                 this.fire_ctx_shortcut(idx, command, cx);

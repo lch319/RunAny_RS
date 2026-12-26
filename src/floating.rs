@@ -111,11 +111,10 @@ struct FloatingView {
     applied: Option<(u32, u32)>,
     /// 上一次设区域裁剪时用的圆角（圆角设置一改也要重设）
     applied_radius: f32,
-    /// 左键按下那一刻「按住键点击」接管的结果：
-    /// `Some(None)` = 单独设置接管但没命中；`Some(Some(项))` = 命中对应功能项；
-    /// `None` = 跟随全局（Ctrl / Shift / Alt / 中键那套手势）。
-    /// 等左键松开（没拖动）时才执行 —— 按下可能只是开始拖按钮。
-    custom_click: Option<Option<settings::ItemSetting>>,
+    /// 左键按下那一刻「按住键点击」命中的功能项（松手且没拖动时执行）。
+    custom_click: Option<settings::ItemSetting>,
+    /// 单独设置接管但没命中、且没开共存模式：这次点击吞掉，不走普通点击 / 全局手势。
+    custom_click_swallow: bool,
 }
 
 /// 悬浮按钮圆角（逻辑像素）：取设置里的值，夹到 0 ~ 边长的一半。
@@ -222,8 +221,18 @@ impl Render for FloatingView {
                     this.dragging_window = false;
                     // 按住 Ctrl / Shift / Alt 点按钮 = 执行右键菜单里指定的那一条
                     this.pressed_mods = Some(event.modifiers);
-                    // 单独设置了「按住键点击」：按下这一刻就按住的键判好，松手（没拖动）才执行
-                    this.custom_click = this.match_custom_click();
+                    // 单独设置了「按住键点击」：按下这一刻就按住的键判好，松手（没拖动）才执行。
+                    // 没命中时看「共存模式」：开着就继续走普通点击 / 全局手势，关掉就吞掉这次点击。
+                    this.custom_click = None;
+                    this.custom_click_swallow = false;
+                    match this.match_custom_click() {
+                        Some(Some(item)) => this.custom_click = Some(item),
+                        Some(None) => {
+                            this.custom_click_swallow =
+                                !settings::read(|settings| settings.click_coexist);
+                        }
+                        None => {}
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -259,16 +268,18 @@ impl Render for FloatingView {
                     this.pressed_at = None;
                     this.dragging_window = false;
                     let custom_click = this.custom_click.take();
+                    let custom_swallow = std::mem::take(&mut this.custom_click_swallow);
                     if dragged {
                         this.save_position(cx);
                         return;
                     }
-                    // 单独设置了「按住键点击」：由它接管（命中就执行对应功能项，
-                    // 没命中就什么都不做），不再走普通点击 / 全局手势
-                    if let Some(target) = custom_click {
-                        if let Some(item) = target {
-                            crate::popup::run_click_function(item, cx);
-                        }
+                    // 单独设置了「按住键点击」并命中：执行对应功能项，不再走普通点击 / 全局手势
+                    if let Some(item) = custom_click {
+                        crate::popup::run_click_function(item, cx);
+                        return;
+                    }
+                    // 单独设置没命中 + 没开共存模式：这次点击什么都不做
+                    if custom_swallow {
                         return;
                     }
                     let id = this.item_id.clone();
@@ -335,8 +346,14 @@ impl Render for FloatingView {
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    if this.fire_custom_mouse_click(4, cx).is_some() {
-                        return;
+                    match this.fire_custom_mouse_click(4, cx) {
+                        Some(true) => return,
+                        Some(false)
+                            if !settings::read(|settings| settings.click_coexist) =>
+                        {
+                            return;
+                        }
+                        _ => {}
                     }
                     let command = this.gesture_command(false);
                     crate::runlog::note(&format!(
@@ -660,6 +677,7 @@ fn spawn(
                 dragging_window: false,
                 applied: None,
                 custom_click: None,
+                custom_click_swallow: false,
             })
         },
     );

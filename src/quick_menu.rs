@@ -258,16 +258,22 @@ pub fn open(entries: Vec<MenuEntry>, cx: &mut App) {
             // 前 220ms 不算：右键那一下的点击计数不能当成「点走了」
             std::thread::sleep(std::time::Duration::from_millis(220));
             let mut clicks = crate::win32::click_tick();
+            let mut tick = 0u32;
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(60));
+                // 点外面要立刻收：16ms 看一次点击计数；把右键小窗抬回最前
+                // 不用这么勤（每 4 拍 ≈ 64ms 一次就够，免得白烧 CPU / 抢 z 序）
+                std::thread::sleep(std::time::Duration::from_millis(16));
                 if !crate::win32::window_alive(hwnd) {
                     crate::popup::set_frozen(false);
                     return;
                 }
-                // 主菜单每次 sync 都会把自己 SetWindowPos 到 TOPMOST 最前，
-                // 会把右键小窗压下去。这里定期把它抬回来（很便宜）。
-                let _ = crate::win32::set_topmost(hwnd, "on");
-                crate::win32::bring_to_front(hwnd);
+                tick = tick.wrapping_add(1);
+                if tick % 4 == 0 {
+                    // 主菜单每次 sync 都会把自己 SetWindowPos 到 TOPMOST 最前，
+                    // 会把右键小窗压下去。这里定期把它抬回来（很便宜）。
+                    let _ = crate::win32::set_topmost(hwnd, "on");
+                    crate::win32::bring_to_front(hwnd);
+                }
                 let now = crate::win32::click_tick();
                 if now != clicks {
                     if !crate::win32::cursor_over_hwnd(hwnd) {

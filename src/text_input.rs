@@ -208,6 +208,8 @@ impl TextInput {
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
         crate::win32::cancel_ime_composition_in(window);
+        // 失焦后这个输入框的选区就不再是「当前选中内容」了，别让旧选区被快捷键拿走
+        crate::selection::remember_local_text("");
         cx.notify();
     }
 
@@ -230,17 +232,24 @@ impl TextInput {
 
     /// 有选中内容吗（右键菜单里「复制 / 剪切」要不要点亮看它）。
     /// 当前选中的那段文字（没选中 = `None`）。
+    ///
+    /// `selected_range` 是 **UTF-8 字节下标**（和 `do_copy` / 光标移动一致），
+    /// 不能当字符下标去切 `chars()` —— 内容里有中文时那样会切错位置，甚至越界。
     pub fn selected_text(&self) -> Option<String> {
         if self.selected_range.is_empty() {
             return None;
         }
-        let start = self.selected_range.start.min(self.content.len());
-        let end = self.selected_range.end.min(self.content.len());
-        if start >= end {
-            return None;
+        let mut start = self.selected_range.start.min(self.content.len());
+        let mut end = self.selected_range.end.min(self.content.len());
+        while start > 0 && !self.content.is_char_boundary(start) {
+            start -= 1;
         }
-        let chars: Vec<char> = self.content.chars().collect();
-        (start < chars.len()).then(|| chars[start..end.min(chars.len())].iter().collect())
+        while end > 0 && !self.content.is_char_boundary(end) {
+            end -= 1;
+        }
+        (start < end)
+            .then(|| self.content.get(start..end).map(str::to_string))
+            .flatten()
     }
 
     pub fn has_selection(&self) -> bool {
