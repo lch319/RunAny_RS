@@ -147,6 +147,9 @@ pub struct Palette {
     pub track: u32,
     /// 菜单里「当前高亮行」的底色
     pub row_selected: u32,
+    /// 子菜单展开着的父项底色：比 row_selected 更淡，用来区分「展开了子菜单的父行」
+    /// 和「当前真正选中的那一行」
+    pub row_parent: u32,
     pub separator: u32,
     pub badge_fill: u32,
     pub scrollbar: u32,
@@ -215,6 +218,12 @@ impl Palette {
                 Some(color) => opaque(color),
                 None => with_alpha(accent, if dark { 0x2e } else { 0x24 }),
             },
+            row_parent: match parse_hex(&colors.selected) {
+                // 自定义了选中色：往背景色里混淡一点，保证和选中行分得开
+                Some(color) => opaque(mix(color, surface, 0.55)),
+                // 默认：一层很浅的强调色（比 row_selected 的透明度低一半）
+                None => with_alpha(accent, if dark { 0x15 } else { 0x11 }),
+            },
             separator: opaque(mix(surface, text, if dark { 0.12 } else { 0.08 })),
             badge_fill: with_alpha(text, if dark { 0x12 } else { 0x0c }),
             scrollbar: with_alpha(text, 0x33),
@@ -266,6 +275,7 @@ token!(ui_text_secondary, ui_secondary);
 token!(ui_text_tertiary, ui_tertiary);
 token!(track, track);
 token!(row_selected, row_selected);
+token!(row_parent, row_parent);
 token!(separator, separator);
 token!(badge_fill, badge_fill);
 token!(scrollbar, scrollbar);
@@ -646,5 +656,24 @@ mod tests {
 impl Palette {
     fn effective_text(&self) -> String {
         to_hex(self.text_primary >> 8)
+    }
+}
+
+#[cfg(test)]
+mod row_parent_tests {
+    use super::*;
+
+    #[test]
+    fn expanded_parent_uses_a_lighter_color_than_the_selected_row() {
+        for (surface, accent) in [("#ffffff", "#2f6feb"), ("#181b21", "#6e9bff")] {
+            let mut colors = ThemeColors::new(surface, accent);
+            let palette = Palette::build(&colors);
+            assert_ne!(palette.row_parent, palette.row_selected);
+            assert_ne!(palette.row_parent, palette.surface);
+            // 自定义了选中色也要混淡到能和选中行区分开
+            colors.selected = "#ffe4e6".into();
+            let palette = Palette::build(&colors);
+            assert_ne!(palette.row_parent, palette.row_selected);
+        }
     }
 }

@@ -163,9 +163,12 @@ struct DragItem {
 /// 拖进来的人可能是想要 `notepad.exe` 而不是 `C://Windows//notepad.exe`。
 /// 所以先停在这儿问一句，选完再落盘。
 struct PendingDrop {
-    paths: Vec<std::path::PathBuf>,
-    /// 落在哪儿：选中项后面 / 容器末尾
-    after: Option<Vec<usize>>,
+    /// 拖进来的本地文件（要问「完整路径 / 裸文件名」的那部分）
+    files: Vec<std::path::PathBuf>,
+    /// 一起拖进来的网址（不需要问，选完后一起插入）
+    urls: Vec<String>,
+    /// 落在哪儿（和菜单编辑模式同一套精确落点；None = 本容器末尾）
+    target: Option<settings::DropTarget>,
 }
 
 /// 展开后的一个列表行。
@@ -220,6 +223,8 @@ pub struct TreeView {
     list_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     /// 拖进来的文件等着选「完整路径 / 只填文件名」
     pending_drop: Option<PendingDrop>,
+    /// 外部拖入（资源管理器文件 / 浏览器网址）拖过列表时的落点高亮
+    external_hover: Option<settings::DropTarget>,
     /// 危险操作的两步确认：第一次点只是上膛，`CONFIRM_WINDOW` 内再点才真做。
     ///
     /// 用法和设置页的「恢复默认」一致：清掉快捷键这种一下就打出去、又没法撤销的
@@ -303,6 +308,7 @@ impl TreeView {
             row_bounds: Rc::new(RefCell::new(HashMap::new())),
             list_bounds: Rc::new(RefCell::new(None)),
             pending_drop: None,
+            external_hover: None,
             armed_danger: None,
             compact: false,
             note: None,
@@ -541,6 +547,20 @@ impl TreeView {
         from: &[usize],
         rows: &[Row],
     ) -> Option<settings::DropTarget> {
+        self.drop_target_with(y, Some(from), rows)
+    }
+
+    /// 外部拖入（文件 / 网址）的落点：和内部拖动同一套规则，只是没有「正在拖的源路径」。
+    fn external_drop_target(&self, y: f32, rows: &[Row]) -> Option<settings::DropTarget> {
+        self.drop_target_with(y, None, rows)
+    }
+
+    fn drop_target_with(
+        &self,
+        y: f32,
+        from: Option<&[usize]>,
+        rows: &[Row],
+    ) -> Option<settings::DropTarget> {
         let kinds: HashMap<String, ItemKind> =
             rows.iter().map(|row| (path_key(&row.path), row.kind)).collect();
         let bounds = self.row_bounds.borrow();
@@ -552,8 +572,10 @@ impl TreeView {
                 continue;
             }
             let path = parse_key(key);
-            if path == from || path.starts_with(from) {
-                continue;
+            if let Some(from) = from {
+                if path == from || path.starts_with(from) {
+                    continue;
+                }
             }
             let ratio = ((y - top) / height).clamp(0.0, 1.0);
             let distance = (ratio - 0.5).abs();
@@ -568,7 +590,9 @@ impl TreeView {
                 .values()
                 .map(|rect| f32::from(rect.origin.y) + f32::from(rect.size.height))
                 .fold(f32::MIN, f32::max);
-            return (y > bottom).then(|| self.tail_target(rows, from)).flatten();
+            return (y > bottom)
+                .then(|| self.tail_target(rows, from))
+                .flatten();
         };
         let is_separator = kinds
             .get(&path_key(&path))
@@ -614,10 +638,15 @@ impl TreeView {
     }
 
     /// 「这一层的最后」是哪儿：铺出来的最后一行（不含正在拖的那一支）。
-    fn tail_target(&self, rows: &[Row], from: &[usize]) -> Option<settings::DropTarget> {
+    fn tail_target(
+        &self,
+        rows: &[Row],
+        from: Option<&[usize]>,
+    ) -> Option<settings::DropTarget> {
         let base = self.base_path();
         let last = rows.iter().rev().find(|row| {
-            row.depth == base.len() && row.path != from && !row.path.starts_with(from)
+            row.depth == base.len()
+                && from.map_or(true, |from| row.path != from && !row.path.starts_with(from))
         })?;
         Some(settings::DropTarget::After(last.path.clone()))
     }
@@ -927,8 +956,15 @@ impl TreeView {
 
     // ---- 从资源管理器拖文件进来 ----
 
-    /// 收到一批路径：先停下来问「运行程序那一栏填完整路径还是只填文件名」。
-    fn accept_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+    /// 收到一批外部路径（文件 / 网址）和落点：
+    /// 文件先停下来问「运行程序那一栏填完整路径还是只填文件名」（设置里可以定死不问），
+    /// 网址直接插入，后台补标题。
+    fn accept_drop(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        target: Option<settings::DropTarget>,
+        cx: &mut Context<Self>,
+    ) {
         if self.scope_is_live() {
             self.note = Some((
                 crate::i18n::t("这一支开着「实时生成」，拖进来的项会在下次呼出时被清掉，已拦下").to_string(),
@@ -937,53 +973,158 @@ impl TreeView {
             cx.notify();
             return;
         }
-        // 只认真的存在的；顺便去重（同一次拖拽里偶尔会重复给同一条）
+        // 文件只认真的存在的；网址（浏览器拖出来的 http(s)）也收进来
         let mut seen = HashSet::new();
         let paths: Vec<std::path::PathBuf> = paths
             .into_iter()
-            .filter(|path| path.exists() && seen.insert(path.clone()))
+            .filter(|path| {
+                (path.exists() || crate::drop_add::url_from_path(path).is_some())
+                    && seen.insert(path.clone())
+            })
             .collect();
         if paths.is_empty() {
             return;
         }
-        // 落点在选中项后面（和「添加菜单项」的规则一致）
-        let after = self
-            .selected_id
-            .as_ref()
-            .and_then(|id| settings::read(|settings| settings.find_path(id)));
-        self.pending_drop = Some(PendingDrop { paths, after });
-        cx.notify();
+        let (files, urls) = crate::drop_add::split_dropped(&paths);
+        if files.is_empty() && urls.is_empty() {
+            return;
+        }
+        if files.is_empty() {
+            self.apply_drop(target, files, urls, true, cx);
+            return;
+        }
+        let mode = settings::read(|settings| settings.drop_file_path);
+        // 每次都问（默认）：先停在这儿，等用户点「完整路径 / 只填文件名」
+        if matches!(mode, crate::selection::AddSelectionPath::Ask) {
+            self.pending_drop = Some(PendingDrop {
+                files,
+                urls,
+                target,
+            });
+            cx.notify();
+            return;
+        }
+        let full_path = !matches!(mode, crate::selection::AddSelectionPath::Bare);
+        self.apply_drop(target, files, urls, full_path, cx);
     }
 
-    /// 选完了：真的建菜单项。
+    /// 选完了（或设置里定死了）：按落点真的建菜单项。
     fn apply_pending_drop(&mut self, full_path: bool, cx: &mut Context<Self>) {
         let Some(pending) = self.pending_drop.take() else {
             return;
         };
+        self.apply_drop(pending.target, pending.files, pending.urls, full_path, cx);
+    }
+
+    fn apply_drop(
+        &mut self,
+        target: Option<settings::DropTarget>,
+        files: Vec<std::path::PathBuf>,
+        urls: Vec<String>,
+        full_path: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if files.is_empty() && urls.is_empty() {
+            return;
+        }
+        use crate::menu_edit::DropKind;
         let container = self.container_of(cx);
-        let mut specs: Vec<(String, String)> = Vec::new();
-        for path in &pending.paths {
-            let label = drop_label(path);
-            // 文件夹没有「裸名字」这回事（PATH 里只有可执行文件），一律完整路径
-            // 一律套双引号：路径/文件名里带空格时不套会被 shell 拆成两个参数
-            let program = if full_path || path.is_dir() {
-                settings::MenuSettings::quote_path(&path.display().to_string())
-            } else {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.display().to_string());
-                settings::MenuSettings::quote_path(&name)
-            };
-            specs.push((label, program));
+        let (target_id, kind) = match &target {
+            Some(settings::DropTarget::Before(path)) => {
+                (self.id_at(path), DropKind::Before)
+            }
+            Some(settings::DropTarget::After(path)) => (self.id_at(path), DropKind::After),
+            Some(settings::DropTarget::Into(path)) => (self.id_at(path), DropKind::Into),
+            None => (None, DropKind::After),
+        };
+        let mut new_ids: Vec<String> = Vec::new();
+        if !files.is_empty() {
+            let specs: Vec<(String, String)> = files
+                .iter()
+                .map(|path| crate::drop_add::file_spec_with(path, full_path))
+                .collect();
+            let ids = settings::update(cx, |settings| {
+                settings.add_action_items_in(
+                    &container,
+                    target_id.as_deref(),
+                    kind,
+                    settings::ActionKind::Run,
+                    &specs,
+                )
+            });
+            new_ids.extend(ids);
         }
-        let ids = settings::update(cx, |settings| {
-            settings.add_program_items(&container, pending.after.as_deref(), &specs)
-        });
-        if let Some(id) = ids.last() {
-            self.selected_id = Some(id.clone());
+        let mut url_jobs: Vec<(String, String, String)> = Vec::new();
+        if !urls.is_empty() {
+            let specs: Vec<(String, String)> = urls
+                .iter()
+                .map(|url| (crate::drop_add::fallback_url_label(url), url.clone()))
+                .collect();
+            let ids = settings::update(cx, |settings| {
+                settings.add_action_items_in(
+                    &container,
+                    target_id.as_deref(),
+                    kind,
+                    settings::ActionKind::Url,
+                    &specs,
+                )
+            });
+            for (id, (label, url)) in ids.iter().zip(specs.iter()) {
+                url_jobs.push((id.clone(), url.clone(), label.clone()));
+            }
+            new_ids.extend(ids);
         }
+        // 落在子菜单里：把那个子菜单展开，好让新项露出来
+        if let Some(settings::DropTarget::Into(path)) = &target {
+            if let Some(id) = self.id_at(path) {
+                self.expanded.insert(id);
+            }
+        }
+        if let Some(last) = new_ids.last() {
+            self.select_only(last);
+            self.expand_ancestors(last);
+            let count = new_ids.len();
+            self.note = Some((
+                if crate::i18n::is_english() {
+                    format!("Added {count} item(s) at the drop position")
+                } else {
+                    format!("已在落点添加 {count} 项")
+                },
+                std::time::Instant::now(),
+            ));
+        }
+        self.external_hover = None;
         cx.notify();
+        for (id, url, placeholder) in url_jobs {
+            crate::popup::spawn_url_title_update(id, url, placeholder, cx);
+        }
+    }
+
+    /// 某个树路径上节点的 id。
+    fn id_at(&self, path: &[usize]) -> Option<String> {
+        settings::read(|settings| settings.node(path).map(|node| node.id.clone()))
+    }
+
+    /// 外部拖入松手时按光标（窗口坐标）算落点：`on_mouse_up` 可能先把 hover 清了。
+    fn external_target_at_cursor(&self, window: &Window, cx: &Context<Self>) -> Option<settings::DropTarget> {
+        let _ = cx;
+        let hwnd = crate::win32::hwnd_of(window)?;
+        let (px, py) = crate::win32::cursor_position();
+        let (ox, oy) = crate::win32::client_origin(hwnd)?;
+        let scale = crate::win32::window_scale(hwnd).unwrap_or(1.0).max(0.1);
+        let lx = (px - ox) as f32 / scale;
+        let ly = (py - oy) as f32 / scale;
+        let point = gpui::point(gpui::px(lx), gpui::px(ly));
+        let inside = self
+            .list_bounds
+            .borrow()
+            .map(|bounds| bounds.contains(&point))
+            .unwrap_or(true);
+        if !inside {
+            return None;
+        }
+        let rows = self.rows();
+        self.external_drop_target(ly, &rows)
     }
 }
 
@@ -1516,9 +1657,9 @@ impl gpui::Render for TreeView {
         // 拖文件进列表时先冒出一条带两个按钮的提示：`运行程序` 那一栏到底填
         // 完整路径还是裸文件名。默认按钮给「完整路径」（最不容易出错）。
         let drop_bar = self.pending_drop.as_ref().map(|pending| {
-            let count = pending.paths.len();
+            let count = pending.files.len();
             let names: Vec<String> = pending
-                .paths
+                .files
                 .iter()
                 .take(3)
                 .map(|path| drop_label(path))
@@ -1714,8 +1855,12 @@ impl gpui::Render for TreeView {
                 }),
             )
             .on_drop::<ExternalPaths>(cx.listener(
-                |this, paths: &ExternalPaths, _window, cx| {
-                    this.accept_paths(paths.paths().to_vec(), cx);
+                |this, paths: &ExternalPaths, window, cx| {
+                    let target = this
+                        .external_hover
+                        .take()
+                        .or_else(|| this.external_target_at_cursor(window, cx));
+                    this.accept_drop(paths.paths().to_vec(), target, cx);
                 },
             ))
             .child(toolbar);
@@ -1736,6 +1881,32 @@ impl gpui::Render for TreeView {
                 if event.pressed_button.is_none() && (this.press.is_some() || this.drag.is_some()) {
                     this.press = None;
                     this.drag = None;
+                    cx.notify();
+                }
+                // 外部拖入（资源管理器文件 / 浏览器网址）：GPUI 会把系统拖放转成
+                // 「左键按着的鼠标移动」发进来。此时没有内部 press/drag，按光标位置
+                // 算落点，画和内部拖动一样的插入提示线。
+                if event.pressed_button == Some(MouseButton::Left)
+                    && this.press.is_none()
+                    && this.drag.is_none()
+                {
+                    let inside = this
+                        .list_bounds
+                        .borrow()
+                        .map(|bounds| bounds.contains(&event.position))
+                        .unwrap_or(false);
+                    let rows = this.rows();
+                    let target = if inside {
+                        this.external_drop_target(f32::from(event.position.y), &rows)
+                    } else {
+                        None
+                    };
+                    if this.external_hover != target {
+                        this.external_hover = target;
+                        cx.notify();
+                    }
+                } else if this.external_hover.is_some() && event.pressed_button.is_none() {
+                    this.external_hover = None;
                     cx.notify();
                 }
                 if let Some(press) = &this.press {
@@ -1797,6 +1968,7 @@ impl gpui::Render for TreeView {
                     } else {
                         this.press = None;
                     }
+                    this.external_hover = None;
                 }),
             )
             .on_mouse_up_out(
@@ -1807,6 +1979,7 @@ impl gpui::Render for TreeView {
                     } else {
                         this.press = None;
                     }
+                    this.external_hover = None;
                 }),
             )
             .child(list_area)
@@ -1972,6 +2145,7 @@ impl TreeView {
             .drag
             .as_ref()
             .and_then(|drag| drag.hover.clone())
+            .or_else(|| self.external_hover.clone())
             .filter(|target| target.anchor() == path.as_slice());
         let drop_into = matches!(drop, Some(settings::DropTarget::Into(_)));
         let drop_before = matches!(drop, Some(settings::DropTarget::Before(_)));

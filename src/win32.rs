@@ -6026,16 +6026,47 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
 
     /// 发一个 GET，返回 (状态码, 正文)。失败给一句能看懂的话。
     pub fn http_get(url: &str, timeout_ms: u32) -> Result<(u16, String), String> {
-        let (secure, rest) = if let Some(rest) = url.strip_prefix("https://") {
+        let (status, bytes) = http_get_bytes(url, timeout_ms, 2 * 1024 * 1024)?;
+        Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// 和 [`http_get`] 一样走 WinHTTP，但返回**原始字节**（抓网站图标用），
+    /// 并限制最大响应体，避免被一个超大文件拖住。
+    pub fn http_get_bytes(
+        url: &str,
+        timeout_ms: u32,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let trimmed = url.trim();
+        let (secure, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
             (true, rest)
-        } else if let Some(rest) = url.strip_prefix("http://") {
+        } else if let Some(rest) = trimmed.strip_prefix("http://") {
+            (false, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("HTTPS://") {
+            (true, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("HTTP://") {
             (false, rest)
         } else {
             return Err("只支持 http/https".to_string());
         };
-        let (host, path) = match rest.split_once('/') {
+        let rest = rest.split('#').next().unwrap_or(rest);
+        let (host_port, path) = match rest.split_once('/') {
             Some((host, path)) => (host, format!("/{path}")),
             None => (rest, "/".to_string()),
+        };
+        if host_port.is_empty() {
+            return Err("URL 里没有主机名".to_string());
+        }
+        // 主机可能带端口（`localhost:8080`）
+        let (host, port) = match host_port.rsplit_once(':') {
+            Some((name, port))
+                if !name.is_empty()
+                    && !port.is_empty()
+                    && port.chars().all(|ch| ch.is_ascii_digit()) =>
+            {
+                (name, port.parse::<u16>().unwrap_or(if secure { 443 } else { 80 }))
+            }
+            _ => (host_port, if secure { 443 } else { 80 }),
         };
         if host.is_empty() {
             return Err("URL 里没有主机名".to_string());
@@ -6044,13 +6075,13 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         fn wide(text: &str) -> Vec<u16> {
             text.encode_utf16().chain(std::iter::once(0)).collect()
         }
-        let agent_wide = wide("RunAny_RS/update-check");
+        let agent_wide = wide("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RunAny_RS");
         let host_wide = wide(host);
         let verb_wide = wide("GET");
         let path_wide = wide(&path);
         let headers_wide = wide(
-            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) RunAny_RS\r\n\
-             Accept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8\r\n\
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 RunAny_RS\r\n\
+             Accept: text/html,application/xhtml+xml,application/json,image/*,*/*;q=0.8\r\n\
              Accept-Language: zh-CN,zh;q=0.9,en;q=0.6\r\n",
         );
 
@@ -6069,15 +6100,10 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
             let timeout = timeout_ms.min(30_000) as i32;
             let _ = WinHttpSetTimeouts(session, timeout, timeout, timeout, timeout);
 
-            let connect = WinHttpConnect(
-                session,
-                host_wide.as_ptr(),
-                if secure { 443 } else { 80 },
-                0,
-            );
+            let connect = WinHttpConnect(session, host_wide.as_ptr(), port, 0);
             if connect.is_null() {
                 let _ = WinHttpCloseHandle(session);
-                return Err("连不上 GitHub（网络不通？）".to_string());
+                return Err("连不上服务器（网络不通？）".to_string());
             }
 
             let request = WinHttpOpenRequest(
@@ -6132,8 +6158,9 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
                         break;
                     }
                     body.extend_from_slice(&buffer[..read as usize]);
-                    if body.len() > 2 * 1024 * 1024 {
-                        break; // 防止意外的超大响应
+                    if body.len() > max_bytes {
+                        body.truncate(max_bytes);
+                        break;
                     }
                 }
             }
@@ -6145,10 +6172,7 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
             if !ok {
                 return Err("请求失败（网络不通或被拦）".to_string());
             }
-            Ok((
-                status as u16,
-                String::from_utf8_lossy(&body).to_string(),
-            ))
+            Ok((status as u16, body))
         }
     }
 
@@ -6549,7 +6573,7 @@ pub use imp::{
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute, reg_write_last_key, resolve_on_path, create_process, spawn_hidden,
     ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
     split_command_raw, enable_window, set_no_activate, set_edit_taskbar,
-    system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get,
+    system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get, http_get_bytes,
     window_scale,
     install_input_hooks, set_key_gate, set_mouse_gate, add_mouse_sink, numlock_on, press_numlock, set_window_icon, toggle_caps_lock_injected,
     modifier_state, click_tick, send_backspaces, send_virtual_key,
@@ -7066,6 +7090,15 @@ pub fn kill_other_instances() -> usize {
 
 #[cfg(not(windows))]
 pub fn http_get(_url: &str, _timeout_ms: u32) -> Result<(u16, String), String> {
+    Err("只有 Windows 支持".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn http_get_bytes(
+    _url: &str,
+    _timeout_ms: u32,
+    _max_bytes: usize,
+) -> Result<(u16, Vec<u8>), String> {
     Err("只有 Windows 支持".to_string())
 }
 

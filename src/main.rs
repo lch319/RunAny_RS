@@ -23,6 +23,7 @@ mod quick_search;
 mod cursor;
 mod drop_add;
 mod everything;
+mod web_icon;
 mod file_icon;
 mod floating;
 mod hint;
@@ -430,12 +431,18 @@ fn main() {
         // 就是好几秒 —— 用户体感就是「呼出要等半天」。这里趁启动的空档做完，
         // 之后每次呼出只是「查表 + 量一下文件在不在」。
         {
-            let (items, auto_icons) =
-                settings::read(|settings| (settings.items.clone(), settings.auto_icons));
+            let (items, auto_icons, auto_web) = settings::read(|settings| {
+                (
+                    settings.items.clone(),
+                    settings.auto_icons,
+                    settings.auto_web_icons,
+                )
+            });
             cx.spawn(async move |cx| {
                 cx.background_executor()
                     .spawn(async move {
                         icon_cache::warm(&items, auto_icons);
+                        web_icon::warm(&items, auto_web);
                     })
                     .await;
                 // 补齐之后让设置页 / 编辑窗口重画一次（菜单每次呼出都会重建，不用管）

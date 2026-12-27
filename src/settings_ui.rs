@@ -3930,6 +3930,58 @@ impl SettingsView {
                             cx.notify();
                         }),
                     ),
+                    toggle_row(
+                        "自动取网址图标",
+                        "图标位空着时，自动获取「打开网址」动作的网站图标（单项可以在编辑窗口里关掉）；关掉后不再自动抓取也不再显示自动获取的图标（自己手动填的图标不受影响）",
+                        settings.auto_web_icons,
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            settings::update(cx, |settings| {
+                                settings.auto_web_icons = !settings.auto_web_icons
+                            });
+                            let (items, auto_icons, auto_web) = settings::read(|settings| {
+                                (settings.items.clone(), settings.auto_icons, settings.auto_web_icons)
+                            });
+                            if auto_web {
+                                crate::icon_cache::request_warm(cx, &items, auto_icons, auto_web);
+                            }
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ),
+                    row_with_control(
+                        "获取全部网址图标",
+                        "立刻为所有「打开网址」动作的菜单项重新抓一遍网站图标；后台进行，抓完自动刷新菜单 / 列表",
+                        ghost_button(
+                            crate::i18n::t("获取全部"),
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                let items = settings::read(|settings| settings.items.clone());
+                                this.toast(crate::i18n::t("正在后台获取网址图标…"), cx);
+                                window.refresh();
+                                cx.spawn(async move |this, cx| {
+                                    let (ok, failed) = cx
+                                        .background_executor()
+                                        .spawn(async move { crate::web_icon::fetch_all(&items) })
+                                        .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        let msg = if ok + failed == 0 {
+                                            crate::i18n::t("没有找到「打开网址」的菜单项").to_string()
+                                        } else if crate::i18n::is_english() {
+                                            format!("Website icons: {ok} fetched, {failed} failed")
+                                        } else {
+                                            format!("网址图标：成功 {ok} 个，失败 {failed} 个")
+                                        };
+                                        this.toast(msg, cx);
+                                        cx.notify();
+                                    });
+                                    let _ = cx.update(|app| {
+                                        crate::settings_ui::repaint_trees(app);
+                                        crate::item_editor::refresh_all(app);
+                                    });
+                                })
+                                .detach();
+                            }),
+                        ),
+                    ),
                     row_with_control(
                         "自动加速键",
                         "菜单项的加速键留空时，按所选规则自动分一个（只在显示时生效，不写进配置；自己填了的不动）。规则：字母=名称里轮的字母；首拼=首字首字母（汉字取拼音）；智能=首拼→名称里的字母→编号；编号=1、2、3…；随机=A–Z 随机",
@@ -6591,6 +6643,37 @@ impl SettingsView {
                                 let mode = crate::selection::AddSelectionPath::from_index(*value);
                                 settings::update(cx, |settings| {
                                     settings.add_selection_path = mode
+                                });
+                                window.refresh();
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+                    row_with_control(
+                        "拖文件进菜单时",
+                        match settings.drop_file_path {
+                            crate::selection::AddSelectionPath::Ask => {
+                                "拖进编辑菜单 / 菜单项列表时弹一句问「完整路径还是裸文件名」"
+                            }
+                            crate::selection::AddSelectionPath::Full => {
+                                "直接写完整路径（换机器 / 换安装目录就失效）"
+                            }
+                            crate::selection::AddSelectionPath::Bare => {
+                                "只写文件名，运行时交给 PATH 去找（notepad.exe 这种）"
+                            }
+                        },
+                        segmented(
+                            "drop-file-path",
+                            &[
+                                (0, crate::selection::AddSelectionPath::Ask.label()),
+                                (1, crate::selection::AddSelectionPath::Full.label()),
+                                (2, crate::selection::AddSelectionPath::Bare.label()),
+                            ],
+                            settings.drop_file_path.index(),
+                            cx.listener(|_this, value: &u32, window, cx| {
+                                let mode = crate::selection::AddSelectionPath::from_index(*value);
+                                settings::update(cx, |settings| {
+                                    settings.drop_file_path = mode
                                 });
                                 window.refresh();
                                 cx.notify();
@@ -11416,13 +11499,18 @@ impl SettingsView {
                                     // 一千多项的图标在后台抠好存进 `Icon/`：等用户第一次
                                     // 呼出菜单时就不用再挨个去查「这个程序在哪」了
                                     {
-                                        let (items, auto_icons) = settings::read(|settings| {
-                                            (settings.items.clone(), settings.auto_icons)
+                                        let (items, auto_icons, auto_web) = settings::read(|settings| {
+                                            (
+                                                settings.items.clone(),
+                                                settings.auto_icons,
+                                                settings.auto_web_icons,
+                                            )
                                         });
                                         cx.spawn(async move |_view, cx| {
                                             cx.background_executor()
                                                 .spawn(async move {
                                                     crate::icon_cache::warm(&items, auto_icons);
+                                                    crate::web_icon::warm(&items, auto_web);
                                                 })
                                                 .await;
                                             let _ = cx.update(repaint_trees);

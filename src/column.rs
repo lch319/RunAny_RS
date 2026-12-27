@@ -83,6 +83,14 @@ pub struct ColumnView {
     rename: Option<InlineRename>,
     /// 编辑模式：鼠标停在编辑标题栏上（标题被截断时显示完整内容的悬停提示）
     title_hovered: bool,
+    /// 编辑模式：拖入文件后等着选「运行程序」填完整路径还是裸文件名
+    pending_drop: Option<PendingExternalDrop>,
+}
+
+/// 拖进编辑菜单、还没决定「运行程序」填什么的一批外部路径 + 当时的落点。
+struct PendingExternalDrop {
+    paths: Vec<std::path::PathBuf>,
+    hint: Option<crate::menu_edit::DropHint>,
 }
 
 /// 编辑模式点 ✕ 后，隔多久内再点一次才算确认取消
@@ -138,6 +146,7 @@ impl ColumnView {
             cancel_armed_at: None,
             rename: None,
             title_hovered: false,
+            pending_drop: None,
             _obs,
         }
     }
@@ -1123,10 +1132,43 @@ impl ColumnView {
             return;
         }
         crate::popup::set_external_drop_hint(self.menu_index, None, cx);
-        if crate::popup::drop_external_items(self.menu_index, &paths, cx) {
+        let hint = crate::popup::drop_target_at_cursor(self.menu_index, cx);
+        let mode = crate::settings::read(|settings| settings.drop_file_path);
+        let (files, _urls) = crate::drop_add::split_dropped(&paths);
+        // 拖进来的是文件、设置又是「每次都问」：先弹个小窗问「完整路径还是裸文件名」
+        if matches!(mode, crate::selection::AddSelectionPath::Ask) && !files.is_empty() {
+            self.pending_drop = Some(PendingExternalDrop { paths, hint });
+            cx.notify();
+            return;
+        }
+        let full_path = !matches!(mode, crate::selection::AddSelectionPath::Bare);
+        if crate::popup::drop_external_items_with(
+            self.menu_index,
+            &paths,
+            hint,
+            full_path,
+            cx,
+        ) {
             self.cancel_armed_at = None;
             cx.notify();
         }
+    }
+
+    /// 选完了「完整路径 / 裸文件名」：按当时记下的落点真正插入。
+    fn apply_pending_drop(&mut self, full_path: bool, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_drop.take() else {
+            return;
+        };
+        if crate::popup::drop_external_items_with(
+            self.menu_index,
+            &pending.paths,
+            pending.hint,
+            full_path,
+            cx,
+        ) {
+            self.cancel_armed_at = None;
+        }
+        cx.notify();
     }
 
     fn edit_drag_move(
@@ -1283,6 +1325,9 @@ impl Render for ColumnView {
             self.rename = None;
             crate::menu_edit::set_renaming(false);
         }
+        if self.pending_drop.is_some() && !self.state.read(cx).edit_mode() {
+            self.pending_drop = None;
+        }
         // 搜索框先建好：它要 `&mut Context`，而下面 `snapshot` 一直借着 `cx`
         // 编辑模式：搜索框不画（上面换成了编辑标题栏）
         let search_elements: Vec<AnyElement> = if level == 0 && !crate::menu_edit::active() {
@@ -1302,6 +1347,9 @@ impl Render for ColumnView {
         let snapshot = state.read(cx);
         let entries = snapshot.entries(level);
         let selected = snapshot.path.get(level).copied();
+        // 这一列选中的行下面还有更深一层的展开列 → 它是「展开子菜单的父项」，
+        // 给一层更淡的底色，和最深列里真正选中的那一行区分开
+        let has_deeper = snapshot.path.len() > level + 1;
         let editing = snapshot.edit_mode();
         // ✕ 二次确认状态：超时（或没在编辑）就清掉
         let cancel_armed = editing
@@ -1411,6 +1459,7 @@ impl Render for ColumnView {
                             row_idx,
                             item,
                             selected == Some(row_idx),
+                            has_deeper && selected == Some(row_idx),
                             editing,
                             multi_selected,
                             drag_source,
@@ -1683,8 +1732,113 @@ impl Render for ColumnView {
         } else if !editing {
             self.title_hovered = false;
         }
+        // 拖入文件后的二选一弹层：完整路径 / 裸文件名（盖在整列上面）
+        if let Some(pending) = self.pending_drop.as_ref() {
+            let files: Vec<std::path::PathBuf> = pending
+                .paths
+                .iter()
+                .filter(|path| path.is_file() || path.is_dir())
+                .cloned()
+                .collect();
+            if files.is_empty() {
+                self.pending_drop = None;
+            } else {
+                card = card.child(drop_choice_overlay(&files, cx));
+            }
+        }
         card
     }
+}
+
+/// 拖文件进编辑菜单后，问「运行程序」那一栏填完整路径还是只填文件名。
+fn drop_choice_overlay(
+    files: &[std::path::PathBuf],
+    cx: &Context<ColumnView>,
+) -> AnyElement {
+    let count = files.len();
+    let names: Vec<String> = files
+        .iter()
+        .take(3)
+        .map(|path| crate::tree_view::drop_label(path))
+        .collect();
+    let mut title = names.join("、");
+    if count > names.len() {
+        title.push_str(" 等");
+    }
+    let headline = if crate::i18n::is_english() {
+        format!("Dropped {count}: {title} — what goes in \"Run program\"?")
+    } else {
+        format!("拖进来 {count} 项：{title}\n「运行程序」那一栏填什么？")
+    };
+    div()
+        .id(ElementId::Name("menu-drop-choice".into()))
+        .occlude()
+        .absolute()
+        .left_0()
+        .top_0()
+        .size_full()
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x000000aa))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(380.0))
+                .p(px(12.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(theme::accent())
+                .bg(theme::surface_elevated())
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .line_height(px(19.0))
+                        .text_color(theme::text_primary())
+                        .child(headline),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .line_height(px(15.0))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(crate::i18n::t(
+                            "完整路径最省事；只填文件名的话跟着 PATH 走，换了机器可能找不到。文件夹一律用完整路径。",
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(crate::settings_ui::ghost_button(
+                            crate::i18n::t("取消"),
+                            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.pending_drop = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(crate::settings_ui::ghost_button(
+                            crate::i18n::t("只填文件名"),
+                            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.apply_pending_drop(false, cx);
+                            }),
+                        ))
+                        .child(crate::settings_ui::primary_button(
+                            crate::i18n::t("完整路径"),
+                            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.apply_pending_drop(true, cx);
+                            }),
+                        )),
+                ),
+        )
+        .into_any_element()
 }
 
 /// 编辑模式顶部标题栏：提示 + 取消（✕ 需二次确认，还原进入前的菜单）/ 确定（✓ 保留并退出）。
@@ -2265,6 +2419,7 @@ fn row(
     idx: usize,
     item: &MenuItem,
     highlighted: bool,
+    expanded_parent: bool,
     editing: bool,
     multi_selected: bool,
     drag_source: bool,
@@ -2293,7 +2448,11 @@ fn row(
         .bg(if drop == Some(DropKind::Into) || multi_selected {
             theme::accent_soft()
         } else if highlighted && !editing {
-            theme::row_selected()
+            if expanded_parent {
+                theme::row_parent()
+            } else {
+                theme::row_selected()
+            }
         } else {
             rgba(0x00000000)
         })

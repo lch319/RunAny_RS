@@ -1190,26 +1190,38 @@ impl ItemSetting {
             .and_then(|step| crate::icon::program_of(&step.value))
     }
 
-    /// 图标位空着时，按第一个动作的程序自动补一个（`None` = 这一项不要自动图标）。
+    /// 图标位空着时自动补一个（`None` = 这一项不要自动图标 / 缓存还没建好）。
     ///
-    /// 返回的是**能直接画的**东西：`Icon/` 里那张 png（磁盘缓存，一次查表）。
+    /// 两种来源：
+    /// 1. 第一个「运行程序」动作里的程序 → 程序图标（`Icon/`，由 `icon_cache` 缓存）；
+    /// 2. 第一个「打开网址」动作的网站 → 网站图标（`Icon/web/`，由 `web_icon` 缓存，
+    ///    受总开关 `auto_web_icons` 控制；单项 `auto_icon` 也能单独关掉）。
     ///
-    /// 以前这里每条都把程序路径解析一遍（`PATH` → 本地索引 → Everything），
-    /// 一千多项、每呼出一次就要问上千次「这个程序在哪」。现在解析只发生在
-    /// 建缓存的时候（启动 / 导入后的后台线程），菜单里只剩查表。
-    ///
+    /// 返回的都是**能直接画的**路径（磁盘缓存，一次查表），组装菜单时不会现算 / 现抓。
     /// 缓存还没建好（刚启动那几秒）就暂时不给图标 —— 宁可少画几个图标，
     /// 也不要让「呼出菜单」等它现算。
     pub fn auto_badge(&self, global_auto: bool) -> Option<String> {
-        if !self.badge.trim().is_empty() || !self.auto_icon.unwrap_or(global_auto) {
+        if !self.badge.trim().is_empty() {
             return None;
         }
-        let value = self
-            .actions
-            .iter()
-            .find(|step| step.kind == ActionKind::Run)
-            .map(|step| step.value.as_str())?;
-        crate::icon_cache::badge_for(value)
+        if let Some(step) = self.actions.iter().find(|step| step.kind == ActionKind::Run) {
+            if self.auto_icon.unwrap_or(global_auto) {
+                if let Some(badge) = crate::icon_cache::badge_for(&step.value) {
+                    return Some(badge);
+                }
+            }
+        }
+        if let Some(url) = crate::web_icon::url_action_of(self) {
+            let allow = self
+                .auto_icon
+                .unwrap_or_else(|| read(|settings| settings.auto_web_icons));
+            if allow {
+                if let Some(badge) = crate::web_icon::badge_for_url(url) {
+                    return Some(badge);
+                }
+            }
+        }
+        None
     }
 
     /// 界面上那句说明：「跟随上级」/「文字 / 图片」/「不参与」。
@@ -1857,6 +1869,10 @@ pub struct MenuSettings {
     /// 「把选中的文件加到菜单里」时路径写成什么样（每次问 / 总是完整 / 总是裸名）
     #[serde(default)]
     pub add_selection_path: crate::selection::AddSelectionPath,
+    /// 把文件拖进菜单（编辑模式 / 设置-菜单项页）时，「运行程序」那一栏写什么
+    /// （每次都问 / 总是完整路径 / 总是裸文件名）
+    #[serde(default)]
+    pub drop_file_path: crate::selection::AddSelectionPath,
     /// 弹出菜单的全局快捷键（`Ctrl+Alt+M`；改完立刻重新注册）
     pub popup_hotkey: String,
     /// 同一份菜单，但**不抓**选中内容的那个快捷键（空 = 不注册）。
@@ -1881,6 +1897,9 @@ pub struct MenuSettings {
     /// 图标位空着时，自动按「第一个动作里的程序」取图标
     #[serde(default = "default_true")]
     pub auto_icons: bool,
+    /// 图标位空着时，自动获取「打开网址」动作的网站图标（favicon）
+    #[serde(default = "default_true")]
+    pub auto_web_icons: bool,
     /// 在系统托盘里放一个图标（关掉就彻底没有托盘）
     #[serde(default = "default_true")]
     pub tray_enabled: bool,
@@ -3101,6 +3120,7 @@ impl MenuSettings {
             append_selection: true,
             multi_file_rule: MultiFileRule::AllSame,
             add_selection_path: crate::selection::AddSelectionPath::default(),
+            drop_file_path: crate::selection::AddSelectionPath::default(),
             popup_hotkey: DEFAULT_POPUP_HOTKEY.to_string(),
             popup_hotkey_noselect: String::new(),
             popup_hotkey_sided: true,
@@ -3108,6 +3128,7 @@ impl MenuSettings {
             magic: crate::magic::MagicSettings::default(),
             opacity: default_opacity(),
             auto_icons: true,
+            auto_web_icons: true,
             tray_enabled: true,
             tray_left_click: TrayLeftClick::default(),
             tray_icon: String::new(),
@@ -4274,9 +4295,22 @@ impl MenuSettings {
         action_kind: ActionKind,
         specs: &[(String, String)],
     ) -> Vec<String> {
+        self.add_action_items_in(&[], target_id, kind, action_kind, specs)
+    }
+
+    /// 同 [`Self::add_action_items_at`]，但 `target_id = None` 时追加到 `container`
+    /// 这一层的末尾（设置-菜单项页里正在编某个子菜单时，它有自己的容器）。
+    pub fn add_action_items_in(
+        &mut self,
+        container: &[usize],
+        target_id: Option<&str>,
+        kind: crate::menu_edit::DropKind,
+        action_kind: ActionKind,
+        specs: &[(String, String)],
+    ) -> Vec<String> {
         use crate::menu_edit::DropKind;
         let resolved = target_id.and_then(|id| self.find_path(id));
-        let (container, mut at) = match resolved {
+        let (list_path, mut at) = match resolved {
             Some(path) => match kind {
                 DropKind::Into => {
                     let count = self
@@ -4301,12 +4335,20 @@ impl MenuSettings {
                 }
             },
             None => {
-                let at = self
-                    .items
-                    .iter()
-                    .position(|item| item.id == TRAY_ID)
-                    .unwrap_or(self.items.len());
-                (Vec::new(), at)
+                if container.is_empty() {
+                    let at = self
+                        .items
+                        .iter()
+                        .position(|item| item.id == TRAY_ID)
+                        .unwrap_or(self.items.len());
+                    (Vec::new(), at)
+                } else {
+                    let len = self
+                        .sibling_list_mut(container)
+                        .map(|list| list.len())
+                        .unwrap_or(0);
+                    (container.to_vec(), len)
+                }
             }
         };
         let mut ids = Vec::new();
@@ -4314,7 +4356,7 @@ impl MenuSettings {
             let id = self.next_item_id();
             let mut node = ItemSetting::item(id.clone(), label.clone());
             node.actions = vec![ActionStep::new(action_kind, value.clone())];
-            if let Some(list) = self.sibling_list_mut(&container) {
+            if let Some(list) = self.sibling_list_mut(&list_path) {
                 let pos = at.min(list.len());
                 list.insert(pos, node);
                 at = pos + 1;
@@ -7352,7 +7394,12 @@ pub fn update<R>(cx: &mut App, f: impl FnOnce(&mut MenuSettings) -> R) -> R {
     // 新项在编辑窗口里选了「自动图标 → 用程序图标」时，以前没有任何时机去抠
     // 那张 png（只有启动 / 导入时 warm 一轮），所以新加的项永远没有图标。
     if items_changed {
-        crate::icon_cache::request_warm(cx, &snapshot.items, snapshot.auto_icons);
+        crate::icon_cache::request_warm(
+            cx,
+            &snapshot.items,
+            snapshot.auto_icons,
+            snapshot.auto_web_icons,
+        );
     }
     // 快捷键可能刚被改过：对齐一下系统注册表（幂等，没变就一个系统调用都不发）
     crate::hotkey::sync(cx);
@@ -9616,5 +9663,62 @@ mod osd_settings_tests {
         // 序列化不丢
         let text = serde_json::to_string(&new).unwrap();
         assert!(text.contains("\"screen_scale\":1.5"));
+    }
+}
+
+#[cfg(test)]
+mod r8_drop_and_web_tests {
+    use super::*;
+
+    #[test]
+    fn drop_file_path_defaults_to_asking() {
+        let settings = MenuSettings::default();
+        assert!(matches!(
+            settings.drop_file_path,
+            crate::selection::AddSelectionPath::Ask
+        ));
+        assert!(settings.auto_web_icons);
+    }
+
+    #[test]
+    fn add_action_items_in_appends_to_the_given_container_and_honours_targets() {
+        let mut settings = MenuSettings::default();
+        settings.items.clear();
+        let mut sub = ItemSetting::item("sub", "子菜单");
+        sub.kind = ItemKind::Submenu;
+        let mut a = ItemSetting::item("a", "A");
+        a.actions = vec![ActionStep::new(ActionKind::Run, "a.exe")];
+        let mut b = ItemSetting::item("b", "B");
+        b.actions = vec![ActionStep::new(ActionKind::Run, "b.exe")];
+        sub.children.push(a);
+        sub.children.push(b);
+        settings.items.push(sub);
+
+        let container = settings.find_path("sub").unwrap();
+        // 没有落点：追加到容器末尾（不是根层末尾）
+        let ids = settings.add_action_items_in(
+            &container,
+            None,
+            crate::menu_edit::DropKind::After,
+            ActionKind::Url,
+            &[("网址".to_string(), "https://example.com".to_string())],
+        );
+        assert_eq!(ids.len(), 1);
+        assert_eq!(settings.find_path(&ids[0]).unwrap(), vec![0, 2]);
+
+        // Before「b」：插到 b 前面，b 和后面的网址顺延
+        let before = settings.add_action_items_in(
+            &container,
+            Some("b"),
+            crate::menu_edit::DropKind::Before,
+            ActionKind::Run,
+            &[("程序".to_string(), "notepad.exe".to_string())],
+        );
+        assert_eq!(settings.find_path(&before[0]).unwrap(), vec![0, 1]);
+        assert_eq!(settings.find_path("b").unwrap(), vec![0, 2]);
+        assert_eq!(settings.find_path(&ids[0]).unwrap(), vec![0, 3]);
+        let sub = settings.node(&[0]).unwrap();
+        let labels: Vec<&str> = sub.children.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, vec!["A", "程序", "B", "网址"]);
     }
 }

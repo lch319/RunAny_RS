@@ -895,6 +895,24 @@ pub(crate) fn drop_external_items(
     paths: &[std::path::PathBuf],
     cx: &mut App,
 ) -> bool {
+    let hint = drop_target_at_cursor(menu_index, cx);
+    // 调试钩子 / 直接调用没有弹窗可问：按设置来，默认完整路径
+    let full_path = !matches!(
+        settings::read(|settings| settings.drop_file_path),
+        crate::selection::AddSelectionPath::Bare
+    );
+    drop_external_items_with(menu_index, paths, hint, full_path, cx)
+}
+
+/// 同 [`drop_external_items`]，但落点固定为 `hint`（弹窗选完才真正插入时用），
+/// `full_path` 决定「运行程序」那一栏写完整路径还是裸文件名。
+pub(crate) fn drop_external_items_with(
+    menu_index: usize,
+    paths: &[std::path::PathBuf],
+    hint: Option<crate::menu_edit::DropHint>,
+    full_path: bool,
+    cx: &mut App,
+) -> bool {
     let editing = cx
         .try_global::<MenuHost>()
         .and_then(|host| host.menus.get(menu_index))
@@ -903,7 +921,6 @@ pub(crate) fn drop_external_items(
     if !editing || !crate::menu_edit::active() {
         return false;
     }
-    let hint = drop_target_at_cursor(menu_index, cx);
     let (target_id, kind) = match &hint {
         Some(hint) if !hint.target_id.is_empty() => {
             (Some(hint.target_id.clone()), hint.kind)
@@ -918,7 +935,7 @@ pub(crate) fn drop_external_items(
     if !files.is_empty() {
         let specs: Vec<(String, String)> = files
             .iter()
-            .map(|path| crate::drop_add::file_spec(path))
+            .map(|path| crate::drop_add::file_spec_with(path, full_path))
             .collect();
         let ids = settings::update(cx, |settings| {
             settings.add_action_items_at(
@@ -965,7 +982,7 @@ pub(crate) fn drop_external_items(
 }
 
 /// 后台取一次网页标题，回来把兜底文案换成真正的标题（只换一次，用户改过名就不动）。
-fn spawn_url_title_update(
+pub(crate) fn spawn_url_title_update(
     item_id: String,
     url: String,
     placeholder: String,
@@ -1000,6 +1017,8 @@ fn spawn_url_title_update(
                 refresh_edit_after_change(app);
             } else {
                 settings::persist_edit_preview(app);
+                crate::settings_ui::repaint_trees(app);
+                crate::item_editor::refresh_all(app);
             }
         });
     })

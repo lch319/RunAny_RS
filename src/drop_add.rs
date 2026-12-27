@@ -24,9 +24,23 @@ pub fn url_from_path(path: &Path) -> Option<String> {
 /// 文案取文件名去后缀（文件夹取文件夹名），程序一律填完整路径并套双引号
 /// （路径里有空格时不会被 shell 拆开；文件夹也直接交给系统打开）。
 pub fn file_spec(path: &Path) -> (String, String) {
+    file_spec_with(path, true)
+}
+
+/// 同 [`file_spec`]，但可以选「运行程序」那一栏填完整路径还是只填裸文件名。
+///
+/// 文件夹没有「裸名字」这回事（PATH 里只有可执行文件），无论怎么选都给完整路径。
+pub fn file_spec_with(path: &Path, full_path: bool) -> (String, String) {
     let label = crate::tree_view::drop_label(path);
-    let program =
-        crate::settings::MenuSettings::quote_path(&path.display().to_string());
+    let program = if full_path || path.is_dir() {
+        crate::settings::MenuSettings::quote_path(&path.display().to_string())
+    } else {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+        crate::settings::MenuSettings::quote_path(&name)
+    };
     (label, program)
 }
 
@@ -285,5 +299,17 @@ mod tests {
         assert_eq!(program, "\"D:\\my tools\\测试 程序.exe\"");
         assert_eq!(url_from_path(Path::new("https://a.b/c")), Some("https://a.b/c".to_string()));
         assert_eq!(url_from_path(Path::new(r"D:\a.exe")), None);
+    }
+
+    #[test]
+    fn file_spec_can_write_only_the_bare_file_name() {
+        let path = Path::new(r"D:\my tools\测试 程序.exe");
+        let (label, program) = file_spec_with(path, false);
+        assert_eq!(label, "测试 程序");
+        assert_eq!(program, "\"测试 程序.exe\"");
+        // 文件夹没有裸名字一说：一律完整路径
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (_, program) = file_spec_with(dir, false);
+        assert_eq!(program, format!("\"{}\"", dir.display()));
     }
 }

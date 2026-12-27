@@ -213,6 +213,15 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("已复制群号", "Group number copied");
         m.insert("交流群", "Community");
         m.insert("使用问题 / 建议 / 新版本进展", "Questions / feedback / release news");
+        m.insert("自动取网址图标", "Auto-fetch website icons");
+        m.insert("图标位空着时，自动获取「打开网址」动作的网站图标（单项可以在编辑窗口里关掉）；关掉后不再自动抓取也不再显示自动获取的图标（自己手动填的图标不受影响）", "When the icon slot is empty, fetch the website icon (favicon) of an Open URL action automatically (can be disabled per item in the editor). Turning this off stops fetching and hides auto-fetched icons; icons you set manually are unaffected.");
+        m.insert("获取全部网址图标", "Fetch all website icons");
+        m.insert("立刻为所有「打开网址」动作的菜单项重新抓一遍网站图标；后台进行，抓完自动刷新菜单 / 列表", "Re-fetch website icons for every item whose action is Open URL. Runs in the background and refreshes menus and lists when done.");
+        m.insert("获取全部", "Fetch all");
+        m.insert("正在后台获取网址图标…", "Fetching website icons in the background…");
+        m.insert("没有找到「打开网址」的菜单项", "No items with an Open URL action were found");
+        m.insert("拖文件进菜单时", "When files are dropped into a menu");
+        m.insert("拖进编辑菜单 / 菜单项列表时弹一句问「完整路径还是裸文件名」", "Ask \"full path or file name only?\" when dropping into the edit menu or item list");
         m.insert("最大卡片宽度", "Max card width");
         m.insert("可自由填写（最小 180，不封顶）；提示内容超过这个宽度就自动折行", "Type any value (minimum 180, no upper cap); lines wider than this wrap automatically");
         m.insert("只是「看一眼」用的，不影响点击；关掉就完全不弹", "Read-only, never affects clicks; turn off to hide entirely");

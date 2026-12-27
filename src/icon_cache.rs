@@ -257,13 +257,18 @@ static WARM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// 当前有没有一条正在「等 350ms 后再跑」的任务：有就只更新它的取件处，不重复起。
 static WARM_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 取件处：只留最后一次请求（拖排序时连续几十次改动也只扫一遍）。
-static WARM_JOB: std::sync::Mutex<Option<(Vec<crate::settings::ItemSetting>, bool)>> =
+static WARM_JOB: std::sync::Mutex<Option<(Vec<crate::settings::ItemSetting>, bool, bool)>> =
     std::sync::Mutex::new(None);
 
-pub fn request_warm(cx: &mut gpui::App, items: &[crate::settings::ItemSetting], auto_icons: bool) {
+pub fn request_warm(
+    cx: &mut gpui::App,
+    items: &[crate::settings::ItemSetting],
+    auto_icons: bool,
+    auto_web: bool,
+) {
     WARM_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut slot) = WARM_JOB.lock() {
-        *slot = Some((items.to_vec(), auto_icons));
+        *slot = Some((items.to_vec(), auto_icons, auto_web));
     }
     if WARM_WAITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
@@ -273,7 +278,7 @@ pub fn request_warm(cx: &mut gpui::App, items: &[crate::settings::ItemSetting], 
             .timer(std::time::Duration::from_millis(350))
             .await;
         let job = WARM_JOB.lock().ok().and_then(|mut slot| slot.take());
-        let Some((items, auto_icons)) = job else {
+        let Some((items, auto_icons, auto_web)) = job else {
             WARM_WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
             return;
         };
@@ -281,6 +286,7 @@ pub fn request_warm(cx: &mut gpui::App, items: &[crate::settings::ItemSetting], 
         cx.background_executor()
             .spawn(async move {
                 warm(&job, auto_icons);
+                crate::web_icon::warm(&job, auto_web);
             })
             .await;
         let _ = cx.update(|app| {
