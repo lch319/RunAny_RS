@@ -3138,6 +3138,8 @@ impl MenuSettings {
 /// 默认配置自检：11 条一键直达规则都在、每条指向的直达项也都存在。
 #[cfg(test)]
 mod bundled_default_tests {
+    use super::*;
+
     #[test]
     fn default_magic_rules_have_targets() {
         let menu = crate::settings::bundled_default();
@@ -3160,6 +3162,51 @@ mod bundled_default_tests {
     fn floating_topmost_default_is_20_seconds() {
         let menu = crate::settings::bundled_default();
         assert_eq!(menu.floating_topmost_ms, 20_000);
+    }
+
+    #[test]
+    fn bundled_default_open_folder_magic_action_uses_ahk_run() {
+        let menu = crate::settings::bundled_default();
+        let path = menu.find_path("magic-t9").expect("默认一键打开文件夹项存在");
+        let item = menu.node(&path).unwrap();
+        let step = item.actions.first().expect("有动作");
+        assert_eq!(step.kind, ActionKind::Run);
+        assert_eq!(step.value, "\"{selection}\"");
+        assert_eq!(
+            step.params.get(crate::settings::run_opts::MODE).map(String::as_str),
+            Some("ahk"),
+            "一键打开文件夹的运行程序要用 AHK Run"
+        );
+    }
+
+    #[test]
+    fn drop_insert_positions_respect_before_after_and_into() {
+        use crate::menu_edit::DropKind;
+        let mut settings = MenuSettings::default_from_code();
+        settings.items = vec![
+            ItemSetting::item("a".to_string(), "A"),
+            ItemSetting::item("b".to_string(), "B"),
+        ];
+        settings.next_id = 100;
+        let specs = |label: &str| vec![(label.to_string(), format!("\"{label}.exe\""))];
+        let ids = settings.add_action_items_at(Some("a"), DropKind::Before, ActionKind::Run, &specs("X"));
+        assert_eq!(settings.items[0].label, "X");
+        assert_eq!(settings.items[1].label, "A");
+        assert_eq!(settings.items[2].label, "B");
+        let ids2 = settings.add_action_items_at(Some("a"), DropKind::After, ActionKind::Run, &specs("Y"));
+        let labels: Vec<&str> = settings.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, vec!["X", "A", "Y", "B"]);
+        let ids3 = settings.add_action_items_at(Some("b"), DropKind::Into, ActionKind::Url, &specs("https://e.com"));
+        let b = settings
+            .items
+            .iter()
+            .find(|item| item.id == "b")
+            .expect("B 还在");
+        assert_eq!(b.kind, ItemKind::Submenu, "塞进普通项后自动变子菜单");
+        assert_eq!(b.children.len(), 1);
+        assert_eq!(b.children[0].label, "https://e.com");
+        assert_eq!(b.children[0].actions[0].kind, ActionKind::Url);
+        assert!(!ids.is_empty() && !ids2.is_empty() && !ids3.is_empty());
     }
 }
 
@@ -4209,6 +4256,69 @@ impl MenuSettings {
             self.insert_sibling_in(container, cursor.as_deref(), node);
             // 找到刚插进去的位置，当成下一条的锚点
             cursor = self.find_path(&id);
+            ids.push(id);
+        }
+        self.normalize_tree();
+        ids
+    }
+
+    /// 把一批菜单项插到编辑模式里拖放算出的**精确落点**。
+    ///
+    /// `target_id = None` 表示加在根层末尾（托盘那一支之前）。
+    /// `kind` 是 `DropKind`：Before / After 插在目标前 / 后，Into 塞进目标子项末尾。
+    /// `action_kind` = Run（文件）或 Url（网址）。
+    pub fn add_action_items_at(
+        &mut self,
+        target_id: Option<&str>,
+        kind: crate::menu_edit::DropKind,
+        action_kind: ActionKind,
+        specs: &[(String, String)],
+    ) -> Vec<String> {
+        use crate::menu_edit::DropKind;
+        let resolved = target_id.and_then(|id| self.find_path(id));
+        let (container, mut at) = match resolved {
+            Some(path) => match kind {
+                DropKind::Into => {
+                    let count = self
+                        .sibling_list_mut(&path)
+                        .map(|list| list.len())
+                        .unwrap_or(0);
+                    (path, count)
+                }
+                DropKind::Before => {
+                    let last = path.last().copied().unwrap_or(0);
+                    let parent = path[..path.len().saturating_sub(1)].to_vec();
+                    (parent, last)
+                }
+                DropKind::After => {
+                    let last = path.last().copied().unwrap_or(0) + 1;
+                    let parent = path[..path.len().saturating_sub(1)].to_vec();
+                    let len = self
+                        .sibling_list_mut(&parent)
+                        .map(|list| list.len())
+                        .unwrap_or(0);
+                    (parent, last.min(len))
+                }
+            },
+            None => {
+                let at = self
+                    .items
+                    .iter()
+                    .position(|item| item.id == TRAY_ID)
+                    .unwrap_or(self.items.len());
+                (Vec::new(), at)
+            }
+        };
+        let mut ids = Vec::new();
+        for (label, value) in specs {
+            let id = self.next_item_id();
+            let mut node = ItemSetting::item(id.clone(), label.clone());
+            node.actions = vec![ActionStep::new(action_kind, value.clone())];
+            if let Some(list) = self.sibling_list_mut(&container) {
+                let pos = at.min(list.len());
+                list.insert(pos, node);
+                at = pos + 1;
+            }
             ids.push(id);
         }
         self.normalize_tree();

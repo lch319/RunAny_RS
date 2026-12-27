@@ -2713,7 +2713,10 @@
             {
               "kind": "Run",
               "value": "\"{selection}\"",
-              "delay_ms": 0
+              "delay_ms": 0,
+              "params": {
+                "mode": "ahk"
+              }
             }
           ],
           "children": []

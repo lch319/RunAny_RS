@@ -81,6 +81,8 @@ thread_local! {
     static RENAME_REQUEST: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Ctrl+X 剪切待移动：记下当时的剪贴板文本，粘贴时文本还对得上才删原项
     static EDIT_CUT: RefCell<Option<(String, Vec<String>)>> = const { RefCell::new(None) };
+    /// 从资源管理器 / 浏览器往编辑菜单里拖东西时的落点提示（和内部拖动的 DRAG.hint 分开存）
+    static EXTERNAL_HINT: RefCell<Option<DropHint>> = const { RefCell::new(None) };
 }
 
 // ---- 编辑模式：原地重命名 / 剪切粘贴 ----
@@ -354,6 +356,45 @@ pub fn hint_for(menu_index: usize, level: usize) -> Option<DropHint> {
     })
 }
 
+/// 外部拖入（文件管理器 / 浏览器）时的落点提示；返回有没有变化。
+pub fn set_external_hint(hint: Option<DropHint>) -> bool {
+    EXTERNAL_HINT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let same = match (&*guard, &hint) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.menu_index == b.menu_index
+                    && a.level == b.level
+                    && a.target_id == b.target_id
+                    && a.kind == b.kind
+            }
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        *guard = hint;
+        true
+    })
+}
+
+pub fn external_hint() -> Option<DropHint> {
+    EXTERNAL_HINT.with(|slot| slot.borrow().clone())
+}
+
+pub fn external_hint_for(menu_index: usize, level: usize) -> Option<DropHint> {
+    EXTERNAL_HINT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|hint| hint.menu_index == menu_index && hint.level == level)
+            .cloned()
+    })
+}
+
+pub fn clear_external_hint() -> bool {
+    set_external_hint(None)
+}
+
 /// 松开鼠标时取走整份拖拽状态。
 pub fn take() -> Option<DragSource> {
     bump_dwell();
@@ -366,6 +407,9 @@ pub fn cancel() {
     bump_dwell();
     clear_dwell_opened();
     DRAG.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+    EXTERNAL_HINT.with(|slot| {
         *slot.borrow_mut() = None;
     });
 }

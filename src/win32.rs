@@ -6048,8 +6048,11 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         let host_wide = wide(host);
         let verb_wide = wide("GET");
         let path_wide = wide(&path);
-        let headers_wide =
-            wide("User-Agent: RunAny_RS\r\nAccept: application/vnd.github+json\r\n");
+        let headers_wide = wide(
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) RunAny_RS\r\n\
+             Accept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8\r\n\
+             Accept-Language: zh-CN,zh;q=0.9,en;q=0.6\r\n",
+        );
 
         unsafe {
             // 4 = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY：走系统代理设置

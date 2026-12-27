@@ -443,8 +443,25 @@ pub(crate) fn edit_drop_hint(
     menu_index: usize,
     cx: &App,
 ) -> Option<crate::menu_edit::DropHint> {
-    use crate::menu_edit::DropKind;
     let source_id = crate::menu_edit::source_id(menu_index)?;
+    drop_target_at_cursor_inner(menu_index, cx, Some(&source_id))
+}
+
+/// 按全局光标位置 + 各列窗口几何算当前拖放落点（不要求正在内部拖动）。
+/// 外部拖入（文件管理器 / 浏览器）也用它判断最后松手的位置。
+pub(crate) fn drop_target_at_cursor(
+    menu_index: usize,
+    cx: &App,
+) -> Option<crate::menu_edit::DropHint> {
+    drop_target_at_cursor_inner(menu_index, cx, None)
+}
+
+fn drop_target_at_cursor_inner(
+    menu_index: usize,
+    cx: &App,
+    source_id: Option<&str>,
+) -> Option<crate::menu_edit::DropHint> {
+    use crate::menu_edit::DropKind;
     let (cx_phys, cy_phys) = crate::win32::cursor_position();
     let columns = edit_columns(menu_index, cx);
     let state = cx
@@ -473,14 +490,36 @@ pub(crate) fn edit_drop_hint(
         }
         let entries = snapshot.entries(level);
         if entries.is_empty() {
+            // 空的子菜单列：整列都是这个子菜单的子项区域 → 目标是它的父项（Into）
+            if level > 0 {
+                let parent_id = snapshot
+                    .path
+                    .get(level - 1)
+                    .and_then(|&idx| snapshot.entries(level - 1).get(idx))
+                    .and_then(|entry| entry.edit_id())
+                    .map(str::to_string);
+                if let Some(parent_id) = parent_id {
+                    if edit_real_item(&parent_id)
+                        && source_id.map_or(true, |src| edit_target_ok(src, &parent_id))
+                    {
+                        return Some(crate::menu_edit::DropHint {
+                            menu_index,
+                            level,
+                            target_id: parent_id,
+                            kind: DropKind::Into,
+                        });
+                    }
+                }
+            }
             continue;
         }
         let viewport = layout::row_viewport(level, h_log);
-        let row_top = layout::row_top(level);
-        if viewport <= 0.0 || ly < row_top - 4.0 || ly > row_top + viewport + 4.0 {
+        if viewport <= 0.0 {
             continue;
         }
+        let row_top = layout::row_top(level);
         let scroll = snapshot.scroll_of(level);
+        // 在列表上方（标题栏 / 顶边）落下的按第一项之前算；下方由 picked=None 兜底到末尾
         let y_rel = (ly - row_top + scroll).max(0.0);
         let widths = crate::menu_edit::cached_widths(menu_index, level, snapshot.revision)
             .unwrap_or_else(|| {
@@ -551,8 +590,10 @@ pub(crate) fn edit_drop_hint(
             None => edit_nearest_hint(slice, slice.len()),
         };
         let (target_id, kind) = target?;
-        if !edit_target_ok(&source_id, &target_id) {
-            return None;
+        if let Some(source_id) = source_id {
+            if !edit_target_ok(source_id, &target_id) {
+                return None;
+            }
         }
         return Some(crate::menu_edit::DropHint {
             menu_index,
@@ -787,6 +828,182 @@ pub fn refresh_edit_after_change(cx: &mut App) {
         });
     }
     after_edit_layout_change(cx);
+}
+
+thread_local! {
+    /// 外部拖入的落点监视循环跑着没有（只跑一条）
+    static EXT_HINT_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 更新外部拖入的落点提示；有变化就通知所有列窗口重画。
+pub(crate) fn set_external_drop_hint(
+    menu_index: usize,
+    hint: Option<crate::menu_edit::DropHint>,
+    cx: &mut App,
+) -> bool {
+    let changed = crate::menu_edit::set_external_hint(hint);
+    if changed {
+        let state = cx
+            .try_global::<MenuHost>()
+            .and_then(|host| host.menus.get(menu_index))
+            .map(|menu| menu.state.clone());
+        if let Some(state) = state {
+            state.update(cx, |_, cx| cx.notify());
+        }
+    }
+    changed
+}
+
+/// 外部拖动过程中光标可能直接离开菜单窗口（系统就不发鼠标事件了）：
+/// 100ms 看一次，光标离开菜单列或左键松开就把落点提示收掉。
+pub(crate) fn watch_external_drop_hint(menu_index: usize, cx: &mut App) {
+    if EXT_HINT_WATCH.with(|flag| flag.replace(true)) {
+        return;
+    }
+    cx.spawn(async move |cx| loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        let state = cx.update(|app| {
+            if crate::menu_edit::external_hint().is_none() {
+                return None;
+            }
+            let over = edit_columns(menu_index, app)
+                .into_iter()
+                .any(|(_, hwnd)| win32::cursor_over_hwnd(hwnd));
+            Some((over, win32::left_button_down()))
+        });
+        let Some((over, button_down)) = state else {
+            EXT_HINT_WATCH.with(|flag| flag.set(false));
+            break;
+        };
+        if !over || !button_down {
+            cx.update(|app| {
+                set_external_drop_hint(menu_index, None, app);
+            });
+            EXT_HINT_WATCH.with(|flag| flag.set(false));
+            break;
+        }
+    })
+    .detach();
+}
+
+/// 从资源管理器 / 浏览器拖进编辑菜单：按最后松手位置的落点插入菜单项。
+/// 返回有没有加进东西。
+pub(crate) fn drop_external_items(
+    menu_index: usize,
+    paths: &[std::path::PathBuf],
+    cx: &mut App,
+) -> bool {
+    let editing = cx
+        .try_global::<MenuHost>()
+        .and_then(|host| host.menus.get(menu_index))
+        .map(|menu| menu.state.read(cx).edit_mode())
+        .unwrap_or(false);
+    if !editing || !crate::menu_edit::active() {
+        return false;
+    }
+    let hint = drop_target_at_cursor(menu_index, cx);
+    let (target_id, kind) = match &hint {
+        Some(hint) if !hint.target_id.is_empty() => {
+            (Some(hint.target_id.clone()), hint.kind)
+        }
+        _ => (None, crate::menu_edit::DropKind::After),
+    };
+    let (files, urls) = crate::drop_add::split_dropped(paths);
+    if files.is_empty() && urls.is_empty() {
+        return false;
+    }
+    let mut new_ids: Vec<String> = Vec::new();
+    if !files.is_empty() {
+        let specs: Vec<(String, String)> = files
+            .iter()
+            .map(|path| crate::drop_add::file_spec(path))
+            .collect();
+        let ids = settings::update(cx, |settings| {
+            settings.add_action_items_at(
+                target_id.as_deref(),
+                kind,
+                ActionKind::Run,
+                &specs,
+            )
+        });
+        new_ids.extend(ids);
+    }
+    let mut url_jobs: Vec<(String, String, String)> = Vec::new();
+    if !urls.is_empty() {
+        let specs: Vec<(String, String)> = urls
+            .iter()
+            .map(|url| (crate::drop_add::fallback_url_label(url), url.clone()))
+            .collect();
+        let ids = settings::update(cx, |settings| {
+            settings.add_action_items_at(
+                target_id.as_deref(),
+                kind,
+                ActionKind::Url,
+                &specs,
+            )
+        });
+        for (id, (label, url)) in ids.iter().zip(specs.iter()) {
+            url_jobs.push((id.clone(), url.clone(), label.clone()));
+        }
+        new_ids.extend(ids);
+    }
+    if new_ids.is_empty() {
+        return false;
+    }
+    if let Some(last) = new_ids.iter().rev().find(|id| {
+        settings::read(|settings| settings.find_path(id).is_some())
+    }) {
+        crate::menu_edit::select_only(last);
+    }
+    refresh_edit_after_change(cx);
+    for (id, url, placeholder) in url_jobs {
+        spawn_url_title_update(id, url, placeholder, cx);
+    }
+    true
+}
+
+/// 后台取一次网页标题，回来把兜底文案换成真正的标题（只换一次，用户改过名就不动）。
+fn spawn_url_title_update(
+    item_id: String,
+    url: String,
+    placeholder: String,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let fetched = cx
+            .background_executor()
+            .spawn(async move { crate::drop_add::fetch_title(&url) })
+            .await;
+        let Some(title) = fetched else {
+            return;
+        };
+        let _ = cx.update(|app| {
+            let changed = settings::update(app, |settings| {
+                let Some(path) = settings.find_path(&item_id) else {
+                    return false;
+                };
+                let Some(node) = settings.node_mut(&path) else {
+                    return false;
+                };
+                if node.label != placeholder {
+                    return false;
+                }
+                node.label = title;
+                true
+            });
+            if !changed {
+                return;
+            }
+            if crate::menu_edit::active() {
+                refresh_edit_after_change(app);
+            } else {
+                settings::persist_edit_preview(app);
+            }
+        });
+    })
+    .detach();
 }
 
 /// 「保持显示」当前是开还是关。

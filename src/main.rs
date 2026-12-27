@@ -21,6 +21,7 @@ mod confirm;
 mod quick_menu;
 mod quick_search;
 mod cursor;
+mod drop_add;
 mod everything;
 mod file_icon;
 mod floating;
@@ -1184,6 +1185,26 @@ fn main() {
                     .await;
                 let _ = cx.update(|app| {
                     popup::set_edit_mode(app, true);
+                });
+            })
+            .detach();
+        }
+        // 调试：`GPUI_MENU_DEBUG_DROP=路径1|路径2|https://…` 编辑模式打开后，
+        // 按当前光标位置模拟一次外部拖入（核对落点 / 插入 / 取网址标题）
+        if let Ok(spec) = std::env::var("GPUI_MENU_DEBUG_DROP") {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2400))
+                    .await;
+                let _ = cx.update(|app| {
+                    let paths: Vec<std::path::PathBuf> = spec
+                        .split('|')
+                        .map(str::trim)
+                        .filter(|part| !part.is_empty())
+                        .map(std::path::PathBuf::from)
+                        .collect();
+                    let idx = popup::debug_active_index(app);
+                    popup::drop_external_items(idx, &paths, app);
                 });
             })
             .detach();

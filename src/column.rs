@@ -12,9 +12,9 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     Focusable,
-    div, px, rgba, svg, AnyElement, ClickEvent, Context, ElementId, Entity, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollDelta, ScrollWheelEvent,
-    Subscription, Task, Window,
+    div, px, rgba, svg, AnyElement, ClickEvent, Context, ElementId, Entity, ExternalPaths,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollDelta,
+    ScrollWheelEvent, Subscription, Task, Window,
 };
 
 use crate::layout;
@@ -1080,6 +1080,55 @@ impl ColumnView {
         crate::popup::edit_drop_hint(self.menu_index, cx)
     }
 
+    /// 外部拖入（资源管理器文件 / 浏览器网址）移动时算落点并显示提示线。
+    /// GPUI 会把系统的文件拖动转成「左键按着的鼠标移动」发进来。
+    fn external_drag_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.read(cx).edit_mode() {
+            if crate::menu_edit::external_hint().is_some() {
+                crate::popup::set_external_drop_hint(self.menu_index, None, cx);
+            }
+            return;
+        }
+        let external = event.pressed_button == Some(MouseButton::Left)
+            && self.edit_press.is_none()
+            && !crate::menu_edit::dragging();
+        if external {
+            match crate::popup::drop_target_at_cursor(self.menu_index, cx) {
+                Some(hint) => {
+                    crate::popup::set_external_drop_hint(self.menu_index, Some(hint), cx);
+                    crate::popup::watch_external_drop_hint(self.menu_index, cx);
+                }
+                None => {
+                    crate::popup::set_external_drop_hint(self.menu_index, None, cx);
+                }
+            }
+        } else if crate::menu_edit::external_hint().is_some() {
+            crate::popup::set_external_drop_hint(self.menu_index, None, cx);
+        }
+    }
+
+    /// 收到外部拖入的文件 / 网址：按松手那一刻的落点加菜单项。
+    fn drop_external(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.read(cx).edit_mode() {
+            return;
+        }
+        crate::popup::set_external_drop_hint(self.menu_index, None, cx);
+        if crate::popup::drop_external_items(self.menu_index, &paths, cx) {
+            self.cancel_armed_at = None;
+            cx.notify();
+        }
+    }
+
     fn edit_drag_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -1268,7 +1317,8 @@ impl Render for ColumnView {
         } else {
             Vec::new()
         };
-        let edit_hint = crate::menu_edit::hint_for(self.menu_index, level);
+        let edit_hint = crate::menu_edit::hint_for(self.menu_index, level)
+            .or_else(|| crate::menu_edit::external_hint_for(self.menu_index, level));
 
         // 能显示多少行、能滚多远
         let viewport = layout::row_viewport(level, card_height);
@@ -1468,6 +1518,12 @@ impl Render for ColumnView {
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
                 this.wheel(event, window, cx);
             }))
+            // 编辑模式：从资源管理器 / 浏览器拖文件或网址进来，按最后松手位置插入
+            .on_drop::<ExternalPaths>(cx.listener(
+                |this, paths: &ExternalPaths, window, cx| {
+                    this.drop_external(paths.paths().to_vec(), window, cx);
+                },
+            ))
             // 右键小窗开着（冻结状态）时，点主菜单**任何位置**都只收那个小窗：
             // 空白处、搜索框、顶栏都算。挂在卡片根上（size_full）才盖得住空白，
             // 以前挂在搜索框上，所以点空白处那个小窗一直赖着。
@@ -1485,6 +1541,8 @@ impl Render for ColumnView {
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 // 指针一进这张卡片，就把它设成当前菜单（事件来自具体窗口，归属确定）
                 crate::popup::set_active_menu(this.menu_index, cx);
+                // 外部拖入（文件 / 网址）：跟着光标更新落点提示
+                this.external_drag_move(event, window, cx);
                 // 指针在卡片上动（行与行之间的留白也算）
                 this.drag_move(event, cx);
                 // 编辑模式拖菜单项（按全局光标算跨列落点）
@@ -1868,9 +1926,9 @@ fn edit_title_bar(
         .into_any_element()
 }
 
-/// 菜单边缘那条浮层快捷栏（置顶 / 明暗 / 设置 / 收藏）。
-///
-/// 全部 `.occlude()`：不挡住的话，点按钮会同时命中底下那一行，直接执行菜单项。
+// 菜单边缘那条浮层快捷栏（置顶 / 明暗 / 设置 / 收藏）。
+//
+// 全部 `.occlude()`：不挡住的话，点按钮会同时命中底下那一行，直接执行菜单项。
 thread_local! {
     /// 快捷栏上鼠标停在哪个按钮（用来弹名字）
     static TAB_HOVER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
