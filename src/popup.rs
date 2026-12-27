@@ -4797,7 +4797,17 @@ fn sync_with(cx: &mut App, steal_focus: bool) {
         // 把每一列 raise 一遍，父子列的相对层级每轮重排一次 —— 子菜单压住父列
         // 的那一块就一直在闪。
         let t_raise = std::time::Instant::now();
-        if churn || resized_any {
+        // 编辑模式：菜单不置顶（故意让别的窗口能盖住它）。这时如果只是菜单内容/列宽
+        // 变了（比如正在「编辑菜单项」窗口里改名称，每打一个字列宽都可能变），把各列
+        // 用 `raise_window_soft` 抬到普通窗口最上面，就会把用户正在打字的编辑窗口
+        // 盖住、甚至像「菜单被激活」一样抢走视线（空格 / 退格改字时必现）。
+        // 只有菜单自己当前就在前台（用户正在菜单里操作）时，才需要重排各列层级。
+        let edit_menu_active = crate::menu_edit::active();
+        let menu_is_foreground = !edit_menu_active
+            || slots
+                .iter()
+                .any(|slot| slot.on_screen && slot.hwnd == Some(win32::foreground_window()));
+        if (churn || resized_any) && menu_is_foreground {
         for slot in slots.iter().filter(|slot| slot.on_screen) {
             if let Some(hwnd) = slot.hwnd {
                 let t_one = std::time::Instant::now();
