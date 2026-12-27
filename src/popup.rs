@@ -5524,7 +5524,30 @@ fn apply_key(state: &mut MenuState, key: &str, card_height: f32) -> KeyOutcome {
     }
 }
 
+/// 这次按键是不是发生在菜单自己的列窗口上。
+///
+/// `intercept_keystrokes` 是 **App 级**的：只要菜单还开着（编辑模式下打开「编辑菜单项」
+/// 窗口时菜单也还留着），**任何窗口**的按键都会先走到 `on_key`。不挑窗口的话，在编辑
+/// 窗口的输入框里按退格会命中编辑模式的「删除选中菜单项」，按 Ctrl+V 会命中编辑模式的
+/// 「粘贴菜单项」（剪贴板里没有菜单项就弹那句提示），F2 / H / Esc 也会串过去。
+fn is_menu_column_window(window: &gpui::Window, cx: &App) -> bool {
+    let Some(hwnd) = win32::hwnd_of(window) else {
+        return false;
+    };
+    cx.try_global::<MenuHost>()
+        .map(|host| {
+            host.menus
+                .iter()
+                .any(|menu| menu.slots.iter().any(|slot| slot.hwnd == Some(hwnd)))
+        })
+        .unwrap_or(false)
+}
+
 fn on_key(event: &KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
+    // 别的窗口（编辑菜单项、设置、右键小窗…）里的按键不归菜单处理，原样交给那个窗口
+    if !is_menu_column_window(window, cx) {
+        return;
+    }
     let keystroke = &event.keystroke;
     // 菜单里**按了任意键**：先把悬停提示收掉，等鼠标再动才恢复
     // （用户的要求：菜单存在期间按键 → 关提示；鼠标移动 → 恢复）。
