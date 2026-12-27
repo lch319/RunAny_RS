@@ -5128,7 +5128,7 @@ fn place(
             // 尺寸排版，画到框外面的那段被裁掉就是「菜单显示不全」。
             slot.handle
                 .update(cx, |_, window, _| {
-                    window.resize(size(px(width), px(height)));
+                    window.resize_no_activate(size(px(width), px(height)));
                 })
                 .ok();
             // 不抢焦点地显示出来（此时 alpha 还是 0）
@@ -5152,7 +5152,7 @@ fn place(
         if resized || was_hidden {
             slot.handle
                 .update(cx, |_, window, _| {
-                    window.resize(size(px(width), px(height)))
+                    window.resize_no_activate(size(px(width), px(height)))
                 })
                 .ok();
             slot.height = height;
@@ -5303,7 +5303,7 @@ fn settle_frame(
                 if resize {
                     // 可见窗口只能让 GPUI 自己去改：同步 `SetWindowPos` 会让它的
                     // viewport 停在旧值，内容按旧高度排版（见 `place` 里的说明）。
-                    window.resize(size(px(width), px(height)));
+                    window.resize_no_activate(size(px(width), px(height)));
                 }
                 window.refresh();
             });
