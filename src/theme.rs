@@ -147,8 +147,8 @@ pub struct Palette {
     pub track: u32,
     /// 菜单里「当前高亮行」的底色
     pub row_selected: u32,
-    /// 子菜单展开着的父项底色：比 row_selected 更淡，用来区分「展开了子菜单的父行」
-    /// 和「当前真正选中的那一行」
+    /// 编辑模式里子菜单展开着的父项浅底：比 row_selected 更淡，也明显浅于选中项的
+    /// accent_soft（选中项另有强调描边），用来一眼看出是哪个父项展开了子菜单
     pub row_parent: u32,
     pub separator: u32,
     pub badge_fill: u32,
@@ -665,6 +665,7 @@ mod row_parent_tests {
 
     #[test]
     fn expanded_parent_uses_a_lighter_color_than_the_selected_row() {
+        // 编辑模式：父项浅底(row_parent) 必须 != 选中行底色(row_selected) / accent_soft
         for (surface, accent) in [("#ffffff", "#2f6feb"), ("#181b21", "#6e9bff")] {
             let mut colors = ThemeColors::new(surface, accent);
             let palette = Palette::build(&colors);

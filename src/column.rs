@@ -895,6 +895,12 @@ impl ColumnView {
     /// - 普通点击：叶子只选中，父项展开 / 收起子列；分隔标题双击直接编辑文字；
     /// - Ctrl+点击：加选 / 取消选中（批量拖动、批量删除用）；
     /// - Shift+点击：把同一列里从锚点到这一行的条目整段选中。
+    /// 让同一张菜单的所有列都重画（编辑模式里选中集合 / 展开路径是跨列共享的）。
+    fn notify_columns(&self, cx: &mut Context<Self>) {
+        self.state.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
     fn edit_click_entry(
         &mut self,
         idx: usize,
@@ -950,12 +956,12 @@ impl ColumnView {
         }
         if modifiers.shift && crate::menu_edit::selection_anchor().is_some() {
             self.edit_select_range(idx, &id, cx);
-            cx.notify();
+            self.notify_columns(cx);
             return;
         }
         if modifiers.control || modifiers.platform {
             crate::menu_edit::toggle_selected(&id);
-            cx.notify();
+            self.notify_columns(cx);
             return;
         }
         // 双击菜单项 / 子菜单：直接打开「编辑菜单项」窗口
@@ -967,8 +973,8 @@ impl ColumnView {
             )
         {
             crate::menu_edit::select_only(&id);
+            self.notify_columns(cx);
             crate::item_editor::open(&id, cx);
-            cx.notify();
             return;
         }
         // 已经单独选中这一项、再点一下：普通菜单项 → 原地重命名
@@ -985,6 +991,9 @@ impl ColumnView {
         }
         // 普通点击：选中只剩这一项，然后照旧处理子菜单展开 / 收起
         crate::menu_edit::select_only(&id);
+        // 选中集合是跨列共享的：父列里之前点过的行也要立刻重画，
+        // 不然会残留旧的选中描边（父列窗口不会因为子列点了一下就自己刷新）
+        self.notify_columns(cx);
         let state = self.state.clone();
         let has = state.read(cx).has_children(level, idx);
         if !has {
@@ -1347,8 +1356,9 @@ impl Render for ColumnView {
         let snapshot = state.read(cx);
         let entries = snapshot.entries(level);
         let selected = snapshot.path.get(level).copied();
-        // 这一列选中的行下面还有更深一层的展开列 → 它是「展开子菜单的父项」，
-        // 给一层更淡的底色，和最深列里真正选中的那一行区分开
+        // 这一列选中的行下面还有更深一层的展开列 → 它是「展开子菜单的父项」。
+        // 编辑模式里要给它一层浅底高亮（和选中项的强调底色 + 描边区分开），
+        // 不然展开子菜单后看不出是哪个父项展开的；普通菜单维持原来的行为。
         let has_deeper = snapshot.path.len() > level + 1;
         let editing = snapshot.edit_mode();
         // ✕ 二次确认状态：超时（或没在编辑）就清掉
@@ -2442,17 +2452,21 @@ fn row(
         .px(px(8.0))
         .rounded(px(6.0))
         .cursor_pointer()
-        // 编辑模式只认真正的选中项（multi_selected 的强调描边）；
-        // 普通菜单里才把「当前展开路径 / 悬停高亮」画成底色 ——
-        // 以前编辑模式里没选中的祖先行 / 子菜单首行也一直泛蓝，就是这里来的
-        .bg(if drop == Some(DropKind::Into) || multi_selected {
+        // 编辑模式：选中项 = accent_soft + 强调描边；子菜单展开着的父项 = 更淡的浅底
+        // （expanded_parent，和选中项区分开；以前编辑模式里父项完全没底色）。
+        // 普通菜单维持原样：当前展开路径 / 悬停高亮统一用 row_selected。
+        .bg(if drop == Some(DropKind::Into) {
             theme::accent_soft()
-        } else if highlighted && !editing {
+        } else if editing {
             if expanded_parent {
                 theme::row_parent()
+            } else if multi_selected {
+                theme::accent_soft()
             } else {
-                theme::row_selected()
+                rgba(0x00000000)
             }
+        } else if highlighted {
+            theme::row_selected()
         } else {
             rgba(0x00000000)
         })
