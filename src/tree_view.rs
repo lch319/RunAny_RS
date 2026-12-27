@@ -167,6 +167,8 @@ struct PendingDrop {
     files: Vec<std::path::PathBuf>,
     /// 一起拖进来的网址（不需要问，选完后一起插入）
     urls: Vec<String>,
+    /// 网址的候选标题（浏览器拖拽附带），没有就 None
+    title_hint: Option<String>,
     /// 落在哪儿（和菜单编辑模式同一套精确落点；None = 本容器末尾）
     target: Option<settings::DropTarget>,
 }
@@ -973,6 +975,8 @@ impl TreeView {
             cx.notify();
             return;
         }
+        // 浏览器拖网址可能附带标题提示（锚文本 / 地址栏拖拽的标签页标题）
+        let title_hint = crate::drop_add::title_hint_of(&paths);
         // 文件只认真的存在的；网址（浏览器拖出来的 http(s)）也收进来
         let mut seen = HashSet::new();
         let paths: Vec<std::path::PathBuf> = paths
@@ -990,7 +994,7 @@ impl TreeView {
             return;
         }
         if files.is_empty() {
-            self.apply_drop(target, files, urls, true, cx);
+            self.apply_drop(target, files, urls, true, title_hint, cx);
             return;
         }
         let mode = settings::read(|settings| settings.drop_file_path);
@@ -999,13 +1003,14 @@ impl TreeView {
             self.pending_drop = Some(PendingDrop {
                 files,
                 urls,
+                title_hint,
                 target,
             });
             cx.notify();
             return;
         }
         let full_path = !matches!(mode, crate::selection::AddSelectionPath::Bare);
-        self.apply_drop(target, files, urls, full_path, cx);
+        self.apply_drop(target, files, urls, full_path, title_hint, cx);
     }
 
     /// 选完了（或设置里定死了）：按落点真的建菜单项。
@@ -1013,15 +1018,24 @@ impl TreeView {
         let Some(pending) = self.pending_drop.take() else {
             return;
         };
-        self.apply_drop(pending.target, pending.files, pending.urls, full_path, cx);
+        self.apply_drop(
+            pending.target,
+            pending.files,
+            pending.urls,
+            full_path,
+            pending.title_hint,
+            cx,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_drop(
         &mut self,
         target: Option<settings::DropTarget>,
         files: Vec<std::path::PathBuf>,
         urls: Vec<String>,
         full_path: bool,
+        title_hint: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if files.is_empty() && urls.is_empty() {
@@ -1058,7 +1072,12 @@ impl TreeView {
         if !urls.is_empty() {
             let specs: Vec<(String, String)> = urls
                 .iter()
-                .map(|url| (crate::drop_add::fallback_url_label(url), url.clone()))
+                .map(|url| {
+                    let label = title_hint
+                        .clone()
+                        .unwrap_or_else(|| crate::drop_add::fallback_url_label(url));
+                    (label, url.clone())
+                })
                 .collect();
             let ids = settings::update(cx, |settings| {
                 settings.add_action_items_in(

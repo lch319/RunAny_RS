@@ -91,7 +91,68 @@ pub fn fetch_title(url: &str) -> Option<String> {
         return None;
     }
     let html = decode_html(&bytes, &content_type);
-    extract_title(&html)
+    let title = extract_title(&html)?;
+    // 没登录时很多站（比如 NexusPHP 论坛）会 302 到登录页，<title> 就变成
+    // 「XX :: 登录 - Powered by ...」；这不是用户要的页面标题，宁可判成没取到，
+    // 让上层保留浏览器拖拽带来的标题提示或网址兜底文案。
+    if looks_like_login_title(&title)
+        && !url_is_login_page(url)
+        && html_has_password_field(&html)
+    {
+        return None;
+    }
+    Some(title)
+}
+
+fn url_is_login_page(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    [
+        "login", "signin", "sign-in", "sign_in", "signon", "/auth", "passport",
+    ]
+    .iter()
+    .any(|key| lower.contains(key))
+}
+
+fn html_has_password_field(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    [
+        "type=\"password\"",
+        "type='password'",
+        "type=password",
+        "name=\"password\"",
+        "name='password'",
+        "name=password",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// 标题是不是典型的「登录页 / 请登录」标题。
+fn looks_like_login_title(title: &str) -> bool {
+    let text = title
+        .to_lowercase()
+        .replace('：', ":")
+        .replace('｜', "|")
+        .replace('－', "-");
+    ["登录", "登入", "登陆", "login", "log in", "sign in", "signin", "sign on"]
+        .iter()
+        .any(|word| {
+            text == *word
+                || text.starts_with(&format!("{word} "))
+                || text.starts_with(&format!("{word}:"))
+                || text.starts_with(&format!("{word}-"))
+                || text.starts_with(&format!("{word}|"))
+                || text.ends_with(&format!(" {word}"))
+                || text.ends_with(&format!("- {word}"))
+                || text.ends_with(&format!("-{word}"))
+                || text.ends_with(&format!("| {word}"))
+                || text.contains(&format!(":: {word}"))
+                || text.contains(&format!(" - {word} -"))
+                || text.contains(&format!(" - {word} |"))
+                || text.contains(&format!(" - {word} ("))
+                || text.contains(&format!("| {word} -"))
+                || text.contains(&format!("· {word}"))
+        })
 }
 
 /// 把响应字节解成文本：BOM / 合法 UTF-8 直接用，否则按声明的字符集（GBK、GB18030、
@@ -450,11 +511,33 @@ pub fn decode_entities(input: &str) -> String {
     out
 }
 
+/// 浏览器拖网址时附带的「候选标题」伪路径前缀（和 gpui_windows 的常量一致）。
+/// 网页链接取锚文本；地址栏拖 URL 时取当前标签页标题。
+const TITLE_HINT_PREFIX: &str = "\u{1}runany-title-hint\u{1}";
+
+/// 这条路径是不是标题提示（不是真的文件）。
+pub fn is_title_hint_path(path: &Path) -> bool {
+    path.to_string_lossy().starts_with(TITLE_HINT_PREFIX)
+}
+
+/// 从拖拽载荷里取标题提示（没有就是 `None`）。
+pub fn title_hint_of(paths: &[PathBuf]) -> Option<String> {
+    paths.iter().find_map(|path| {
+        path.to_string_lossy()
+            .strip_prefix(TITLE_HINT_PREFIX)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    })
+}
+
 /// 一次拖进来的东西拆成「存在的本地文件」和「网址」两类。
 pub fn split_dropped(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
     let mut files = Vec::new();
     let mut urls = Vec::new();
     for path in paths {
+        if is_title_hint_path(path) {
+            continue;
+        }
         if let Some(url) = url_from_path(path) {
             if !urls.iter().any(|seen| seen == &url) {
                 urls.push(url);
@@ -605,5 +688,34 @@ mod tests {
         );
         #[cfg(windows)]
         assert_eq!(decode_html(&gbk, "text/html; charset=gbk"), "测试");
+    }
+
+    #[test]
+    fn title_hint_paths_are_not_treated_as_files_and_can_be_read_back() {
+        let hint = PathBuf::from(format!("{TITLE_HINT_PREFIX}正确标题"));
+        assert!(is_title_hint_path(&hint));
+        assert_eq!(title_hint_of(&[hint.clone()]).as_deref(), Some("正确标题"));
+        let url = PathBuf::from("https://example.com/a");
+        let (files, urls) = split_dropped(&[url.clone(), hint]);
+        assert!(files.is_empty());
+        assert_eq!(urls, vec!["https://example.com/a".to_string()]);
+    }
+
+    #[test]
+    fn login_redirect_titles_are_detected_but_normal_titles_are_not() {
+        // 未登录时 hhanclub 会跳到登录页，标题变成这个
+        assert!(looks_like_login_title("HHCLUB :: 登录 - Powered by NexusPHP"));
+        assert!(looks_like_login_title("登录 - GitHub"));
+        assert!(looks_like_login_title("Sign in · GitLab"));
+        // 正常文章标题里带「登录」两个字的不算
+        assert!(!looks_like_login_title("如何登录微信 - 知乎"));
+        assert!(!looks_like_login_title("微信网页版登录教程"));
+        let login_html = r#"<form><input type="password" name="password"></form>"#;
+        assert!(html_has_password_field(login_html));
+        assert!(!html_has_password_field("<article>正文</article>"));
+        assert!(url_is_login_page("https://example.com/login.php?returnto=1"));
+        assert!(!url_is_login_page(
+            "https://hhanclub.net/torrents.php?search=%E6%96%97%E7%BD%97%E5%A4%A7%E9%99%86"
+        ));
     }
 }

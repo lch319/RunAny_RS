@@ -927,6 +927,7 @@ pub(crate) fn drop_external_items_with(
         }
         _ => (None, crate::menu_edit::DropKind::After),
     };
+    let title_hint = crate::drop_add::title_hint_of(paths);
     let (files, urls) = crate::drop_add::split_dropped(paths);
     if files.is_empty() && urls.is_empty() {
         return false;
@@ -949,9 +950,16 @@ pub(crate) fn drop_external_items_with(
     }
     let mut url_jobs: Vec<(String, String, String)> = Vec::new();
     if !urls.is_empty() {
+        // 浏览器拖网址时带了候选标题（链接锚文本 / 地址栏拖拽的当前标签页标题）就先顶上，
+        // 抓不到 / 抓到登录页时不至于只剩网址或写个「登录」假标题
         let specs: Vec<(String, String)> = urls
             .iter()
-            .map(|url| (crate::drop_add::fallback_url_label(url), url.clone()))
+            .map(|url| {
+                let label = title_hint
+                    .clone()
+                    .unwrap_or_else(|| crate::drop_add::fallback_url_label(url));
+                (label, url.clone())
+            })
             .collect();
         let ids = settings::update(cx, |settings| {
             settings.add_action_items_at(
@@ -1004,7 +1012,7 @@ pub(crate) fn spawn_url_title_update(
                 let Some(node) = settings.node_mut(&path) else {
                     return false;
                 };
-                if node.label != placeholder {
+                if node.label != placeholder || title == placeholder {
                     return false;
                 }
                 node.label = title;
