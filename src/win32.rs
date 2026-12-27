@@ -294,6 +294,12 @@ mod imp {
             send: i32,
             receive: i32,
         ) -> i32;
+        fn WinHttpSetOption(
+            handle: *mut std::ffi::c_void,
+            option: u32,
+            buffer: *const std::ffi::c_void,
+            buffer_len: u32,
+        ) -> i32;
         fn WinHttpCloseHandle(handle: *mut std::ffi::c_void) -> i32;
     }
 
@@ -6026,7 +6032,7 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
 
     /// 发一个 GET，返回 (状态码, 正文)。失败给一句能看懂的话。
     pub fn http_get(url: &str, timeout_ms: u32) -> Result<(u16, String), String> {
-        let (status, bytes) = http_get_bytes(url, timeout_ms, 2 * 1024 * 1024)?;
+        let (status, bytes, _) = http_get_full(url, timeout_ms, 2 * 1024 * 1024)?;
         Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
     }
 
@@ -6037,6 +6043,24 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         timeout_ms: u32,
         max_bytes: usize,
     ) -> Result<(u16, Vec<u8>), String> {
+        let (status, bytes, _) = http_get_full(url, timeout_ms, max_bytes)?;
+        Ok((status, bytes))
+    }
+
+    /// 同 [`http_get_bytes`]，额外带回 `Content-Type` 响应头（抓网页标题时用来判断字符集）。
+    pub fn http_get_with_type(
+        url: &str,
+        timeout_ms: u32,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>, String), String> {
+        http_get_full(url, timeout_ms, max_bytes)
+    }
+
+    fn http_get_full(
+        url: &str,
+        timeout_ms: u32,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>, String), String> {
         let trimmed = url.trim();
         let (secure, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
             (true, rest)
@@ -6099,6 +6123,15 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
             }
             let timeout = timeout_ms.min(30_000) as i32;
             let _ = WinHttpSetTimeouts(session, timeout, timeout, timeout, timeout);
+            // 自动解压 gzip / deflate：不少网站（比如 B 站）不管 Accept-Encoding 都会回压缩体，
+            // 不解压拿到的是二进制，标题自然抓不到。Option 118；老系统不支持时忽略。
+            let decompress: u32 = 1 | 2; // WINHTTP_DECOMPRESSION_FLAG_GZIP | DEFLATE
+            let _ = WinHttpSetOption(
+                session,
+                118, // WINHTTP_OPTION_DECOMPRESSION
+                &decompress as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
 
             let connect = WinHttpConnect(session, host_wide.as_ptr(), port, 0);
             if connect.is_null() {
@@ -6120,6 +6153,13 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
                 let _ = WinHttpCloseHandle(session);
                 return Err("建不起请求".to_string());
             }
+            // 有的系统版本只认请求句柄上的这个选项，两边都设一下
+            let _ = WinHttpSetOption(
+                request,
+                118,
+                &decompress as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
 
             let sent = WinHttpSendRequest(
                 request,
@@ -6142,6 +6182,26 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
                 &mut len,
                 std::ptr::null_mut(),
             );
+
+            // Content-Type（判断字符集：GBK 页面靠它 + <meta charset> 才能解对标题）
+            let mut content_type = String::new();
+            let mut ct_buf = [0u16; 256];
+            let mut ct_len = (ct_buf.len() * 2) as u32;
+            let ct_ok = WinHttpQueryHeaders(
+                request,
+                1, // WINHTTP_QUERY_CONTENT_TYPE
+                std::ptr::null(),
+                ct_buf.as_mut_ptr() as *mut _,
+                &mut ct_len,
+                std::ptr::null_mut(),
+            );
+            if ct_ok != 0 {
+                let end = ct_buf
+                    .iter()
+                    .position(|&ch| ch == 0)
+                    .unwrap_or(ct_buf.len());
+                content_type = String::from_utf16_lossy(&ct_buf[..end]);
+            }
 
             let mut body: Vec<u8> = Vec::new();
             if ok {
@@ -6172,7 +6232,41 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
             if !ok {
                 return Err("请求失败（网络不通或被拦）".to_string());
             }
-            Ok((status as u16, body))
+            Ok((status as u16, body, content_type))
+        }
+    }
+
+    /// 按指定代码页把一段字节解成字符串（GBK=936 / GB18030=54936 / Big5=950 …）。
+    pub fn decode_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
+        use windows_sys::Win32::Globalization::MultiByteToWideChar;
+        if bytes.is_empty() {
+            return Some(String::new());
+        }
+        unsafe {
+            let len = MultiByteToWideChar(
+                codepage,
+                0,
+                bytes.as_ptr(),
+                bytes.len() as i32,
+                std::ptr::null_mut(),
+                0,
+            );
+            if len <= 0 {
+                return None;
+            }
+            let mut wide = vec![0u16; len as usize];
+            let written = MultiByteToWideChar(
+                codepage,
+                0,
+                bytes.as_ptr(),
+                bytes.len() as i32,
+                wide.as_mut_ptr(),
+                len,
+            );
+            if written <= 0 {
+                return None;
+            }
+            Some(String::from_utf16_lossy(&wide[..written as usize]))
         }
     }
 
@@ -6573,8 +6667,8 @@ pub use imp::{
     mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute, reg_write_last_key, resolve_on_path, create_process, spawn_hidden,
     ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
     split_command_raw, enable_window, set_no_activate, set_edit_taskbar,
-    system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get, http_get_bytes,
-    window_scale,
+    system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get, http_get_bytes, http_get_with_type,
+    decode_codepage, window_scale,
     install_input_hooks, set_key_gate, set_mouse_gate, add_mouse_sink, numlock_on, press_numlock, set_window_icon, toggle_caps_lock_injected,
     modifier_state, click_tick, send_backspaces, send_virtual_key,
     ime_composing, caret_rect,
@@ -7100,6 +7194,20 @@ pub fn http_get_bytes(
     _max_bytes: usize,
 ) -> Result<(u16, Vec<u8>), String> {
     Err("只有 Windows 支持".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn http_get_with_type(
+    _url: &str,
+    _timeout_ms: u32,
+    _max_bytes: usize,
+) -> Result<(u16, Vec<u8>, String), String> {
+    Err("只有 Windows 支持".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn decode_codepage(_bytes: &[u8], _codepage: u32) -> Option<String> {
+    None
 }
 
 #[cfg(not(windows))]

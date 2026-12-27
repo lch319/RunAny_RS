@@ -79,65 +79,294 @@ pub fn fallback_url_label(url: &str) -> String {
 }
 
 /// 抓网页标题（后台线程里调；失败返回 `None`，调用方保留兜底文案）。
+///
+/// 先按字节拿回来，再按 HTTP 头的 `Content-Type` / 页面 `<meta charset>` 解码：
+/// GBK / GB2312 页面直接按 UTF-8 转会把中文标题全变成乱码；而像 B 站那样回 gzip
+/// 压缩体的站点不解压根本找不到 `<title>`。这两步都在 `http_get_with_type` +
+/// [`decode_html`] 里处理。
 pub fn fetch_title(url: &str) -> Option<String> {
-    let (status, body) = crate::win32::http_get(url, 5000).ok()?;
+    let (status, bytes, content_type) =
+        crate::win32::http_get_with_type(url, 6000, 2 * 1024 * 1024).ok()?;
     if !(200..400).contains(&status) {
         return None;
     }
-    extract_title(&body)
+    let html = decode_html(&bytes, &content_type);
+    extract_title(&html)
 }
 
-/// 从 HTML 里取标题：优先 `<title>`，没有再找 `og:title` / `twitter:title`。
+/// 把响应字节解成文本：BOM / 合法 UTF-8 直接用，否则按声明的字符集（GBK、GB18030、
+/// Big5、Shift_JIS、EUC-KR、Latin1…）转，再兜底 GB18030。
+pub fn decode_html(bytes: &[u8], content_type: &str) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(&bytes[3..]).into_owned();
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    if let Some(label) = sniff_charset(bytes, content_type) {
+        let lower = label.to_ascii_lowercase();
+        if lower == "utf-8" || lower == "utf8" {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        let cp = codepage_for_charset(&lower);
+        if cp != 0 {
+            if let Some(text) = crate::win32::decode_codepage(bytes, cp) {
+                return text;
+            }
+        }
+    }
+    // 没声明 / 解不动：中文网页里 GB18030 最常见，再退 GBK，最后才 lossy
+    if let Some(text) = crate::win32::decode_codepage(bytes, 54936) {
+        return text;
+    }
+    if let Some(text) = crate::win32::decode_codepage(bytes, 936) {
+        return text;
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// 找页面声明的字符集：先看 HTTP `Content-Type`，再看前 8KB 的 `<meta charset>` /
+/// `http-equiv` 里的 `charset=...`。
+pub fn sniff_charset(bytes: &[u8], content_type: &str) -> Option<String> {
+    fn find(text: &str) -> Option<String> {
+        let lower = text.to_ascii_lowercase();
+        let mut search = 0usize;
+        while let Some(pos) = lower[search..].find("charset") {
+            let at = search + pos + "charset".len();
+            let rest = lower[at..].trim_start();
+            let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+            let rest = rest
+                .strip_prefix('"')
+                .or_else(|| rest.strip_prefix('\''))
+                .unwrap_or(rest);
+            let end = rest
+                .find(|ch: char| {
+                    !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.')
+                })
+                .unwrap_or(rest.len());
+            let label = &rest[..end];
+            if !label.is_empty() {
+                return Some(label.to_string());
+            }
+            search = at;
+            if search >= lower.len() {
+                break;
+            }
+        }
+        None
+    }
+    if let Some(found) = find(content_type) {
+        return Some(found);
+    }
+    let head = &bytes[..bytes.len().min(8192)];
+    let text = String::from_utf8_lossy(head);
+    find(&text)
+}
+
+fn codepage_for_charset(label: &str) -> u32 {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "gb2312" | "gbk" | "x-gbk" | "gb_2312-80" | "gb_2312" | "chinese" | "csgb2312"
+        | "cp936" | "ms936" | "windows-936" => 936,
+        "gb18030" | "gb-18030" => 54936,
+        "big5" | "big5-hkscs" | "x-x-big5" | "csbig5" => 950,
+        "shift_jis" | "shift-jis" | "sjis" | "x-sjis" | "windows-31j" | "csshiftjis"
+        | "ms_kanji" => 932,
+        "euc-kr" | "ks_c_5601-1987" | "windows-949" | "cp949" => 949,
+        "windows-1252" | "iso-8859-1" | "latin1" | "iso8859-1" => 1252,
+        _ => 0,
+    }
+}
+
+/// 从 HTML 里取标题。
+///
+/// 优先用社交卡片声明的 `og:title` / `twitter:title`：它们通常就是文章 / 视频本身的
+/// 标题，不带「_哔哩哔哩_bilibili」「 - YouTube」「 (豆瓣)」这类站点后缀或重复站名；
+/// 没有再退回 `<title>`、`<meta name="title">` 等。
+/// 反爬验证页（豆瓣电影、百度百科、微博访客系统这类 JS 挑战页）会返回一个
+/// 只有站点名的假标题，宁可判成「没取到」也不写个错标题上去。
 pub fn extract_title(html: &str) -> Option<String> {
     // 只把 ASCII 小写，字节长度不变，找到的下标可以直接切原始 html
     let lower = html.to_ascii_lowercase();
-    if let Some(pos) = lower.find("<title") {
-        if let Some(gt_rel) = lower[pos..].find('>') {
-            let start = pos + gt_rel + 1;
-            if let Some(end_rel) = lower[start..].find("</title") {
-                let title = clean_title(&html[start..start + end_rel]);
-                if !title.is_empty() {
-                    return Some(title);
+    if looks_like_challenge(html, &lower) {
+        return None;
+    }
+    let title_tag = {
+        let mut found: Option<String> = None;
+        let mut search = 0usize;
+        while let Some(rel) = lower[search..].find("<title") {
+            let pos = search + rel;
+            let boundary = matches!(
+                lower.as_bytes().get(pos + 6).copied(),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')
+            );
+            if boundary {
+                if let Some(gt_rel) = lower[pos..].find('>') {
+                    let start = pos + gt_rel + 1;
+                    if let Some(end_rel) = lower[start..].find("</title") {
+                        let title = clean_title(&html[start..start + end_rel]);
+                        if !title.is_empty() {
+                            found = Some(title);
+                            break;
+                        }
+                    }
+                }
+            }
+            search = pos + 6;
+            if search >= lower.len() {
+                break;
+            }
+        }
+        found
+    };
+    let meta_title = ["og:title", "twitter:title", "title"]
+        .iter()
+        .find_map(|key| {
+            meta_value(html, &lower, key)
+                .map(|value| clean_title(&value))
+                .filter(|value| !value.is_empty())
+        });
+    let site = meta_value(html, &lower, "og:site_name")
+        .map(|value| clean_title(&value))
+        .filter(|value| !value.is_empty());
+    let mut best = meta_title.or_else(|| title_tag.clone());
+    // og:title 有的站只是重复站点名（比 <title> 还空），这时用 <title>
+    if let (Some(og), Some(site)) = (best.clone(), site.as_deref()) {
+        if og == site {
+            if let Some(tag) = title_tag.as_deref() {
+                if tag != site {
+                    best = Some(tag.to_string());
                 }
             }
         }
     }
-    for key in ["og:title", "twitter:title"] {
-        if let Some(content) = meta_content(html, &lower, key) {
-            let title = clean_title(&content);
-            if !title.is_empty() {
-                return Some(title);
+    // 兜底：<meta itemprop="headline"> 之类（上面 meta_value 的第三个参数就是 itemprop）
+    if best.is_none() {
+        best = meta_value(html, &lower, "headline")
+            .map(|value| clean_title(&value))
+            .filter(|value| !value.is_empty());
+    }
+    best
+}
+
+/// 明显是反爬 / 人机校验页：返回 `true`，别把它的站点名当标题。
+fn looks_like_challenge(html: &str, lower: &str) -> bool {
+    if html.len() > 20000 {
+        return false;
+    }
+    const MARKERS: [&str; 10] = [
+        "__challenge_config__",
+        "paris.challenge",
+        "安全校验中",
+        "百度安全验证",
+        "sina visitor system",
+        "just a moment...",
+        "cf-challenge",
+        "cdn-cgi/challenge-platform",
+        "zh-zse-ck",
+        "<form name=\"sec\"",
+    ];
+    MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// 读一个 `<meta property/name/itemprop="name" content="...">` 的 content。
+fn meta_value(html: &str, lower: &str, name: &str) -> Option<String> {
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find("<meta") {
+        let start = from + rel;
+        let boundary = matches!(
+            lower.as_bytes().get(start + 5).copied(),
+            Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>')
+        );
+        if !boundary {
+            from = start + 5;
+            continue;
+        }
+        let end = lower[start..]
+            .find('>')
+            .map(|offset| start + offset)
+            .unwrap_or(html.len());
+        let tag = &html[start..end];
+        let tag_lower = &lower[start..end];
+        let key = attr_in_tag(tag, tag_lower, "property")
+            .or_else(|| attr_in_tag(tag, tag_lower, "name"))
+            .or_else(|| attr_in_tag(tag, tag_lower, "itemprop"));
+        if let Some(key) = key {
+            if key.eq_ignore_ascii_case(name) {
+                if let Some(content) = attr_in_tag(tag, tag_lower, "content") {
+                    return Some(content);
+                }
             }
+        }
+        from = if end < html.len() { end + 1 } else { break };
+        if from >= lower.len() {
+            break;
         }
     }
     None
 }
 
-fn meta_content(html: &str, lower: &str, key: &str) -> Option<String> {
-    let pos = lower.find(key)?;
-    let search_from = pos.saturating_sub(400);
-    let start = lower[search_from..pos]
-        .rfind("<meta")
-        .map(|rel| search_from + rel)?;
-    let end = lower[pos..]
-        .find('>')
-        .map(|rel| pos + rel + 1)
-        .unwrap_or_else(|| (pos + 400).min(html.len()));
-    let tag = &html[start..end.min(html.len())];
-    let tag_lower = tag.to_ascii_lowercase();
-    let cpos = tag_lower.find("content=")?;
-    let rest = &tag[cpos + "content=".len()..];
-    let quote = rest.chars().next()?;
-    if quote == '"' || quote == '\'' {
-        let inner = &rest[1..];
-        let endq = inner.find(quote)?;
-        Some(inner[..endq].to_string())
-    } else {
-        let endq = rest
-            .find(|ch: char| ch.is_whitespace() || ch == '>')
-            .unwrap_or(rest.len());
-        Some(rest[..endq].to_string())
+/// 从一段标签里取属性值（大小写不敏感，带不带引号都认）。
+fn attr_in_tag(tag: &str, tag_lower: &str, name: &str) -> Option<String> {
+    let bytes = tag_lower.as_bytes();
+    let mut from = 0usize;
+    while let Some(pos) = tag_lower[from..].find(name) {
+        let at = from + pos;
+        from = at + name.len();
+        let prev_ok = at == 0
+            || matches!(
+                bytes[at - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'<' | b'/'
+            );
+        if !prev_ok {
+            continue;
+        }
+        let mut i = at + name.len();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let quote = bytes[i];
+        if quote == b'"' || quote == b'\'' {
+            let start = i + 1;
+            let end = tag[start..].find(quote as char).map(|x| start + x)?;
+            return Some(tag[start..end].trim().to_string());
+        }
+        let end = tag[i..]
+            .find(|ch: char| ch.is_whitespace() || ch == '>' || ch == '/')
+            .map(|x| i + x)
+            .unwrap_or(tag.len());
+        if end <= i {
+            return None;
+        }
+        return Some(tag[i..end].trim().to_string());
     }
+    None
 }
 
 /// 把常见的 HTML 实体还原成字符，压缩空白，过长截断。
@@ -311,5 +540,70 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let (_, program) = file_spec_with(dir, false);
         assert_eq!(program, format!("\"{}\"", dir.display()));
+    }
+
+    #[test]
+    fn og_title_is_preferred_over_the_title_tag() {
+        let html = r#"<html><head><title>小王子 (豆瓣)</title>
+            <meta content="小王子" property="og:title"></head></html>"#;
+        assert_eq!(extract_title(html).as_deref(), Some("小王子"));
+        // 视频站后缀也靠 og:title 去掉
+        let yt = r#"<head><meta property="og:title" content="Rick Astley - Never Gonna Give You Up (Official Video)">
+            <title>Rick Astley - Never Gonna Give You Up (Official Video) - YouTube</title></head>"#;
+        assert_eq!(
+            extract_title(yt).as_deref(),
+            Some("Rick Astley - Never Gonna Give You Up (Official Video)")
+        );
+    }
+
+    #[test]
+    fn generic_og_site_name_falls_back_to_the_real_title() {
+        let html = r#"<head><title>具体页面 - 某站</title>
+            <meta property="og:title" content="某站">
+            <meta property="og:site_name" content="某站"></head>"#;
+        assert_eq!(extract_title(html).as_deref(), Some("具体页面 - 某站"));
+    }
+
+    #[test]
+    fn anti_bot_challenge_pages_do_not_produce_a_site_name_title() {
+        // 豆瓣电影那类 JS 挑战页（短页面 + 只有站点名 <title>）
+        let douban = r#"<html><head><title>豆瓣</title></head><body>
+            <form name="sec" id="sec" method="POST" action="/c"></form>
+            <p class="loading">载入中 ...</p></body></html>"#;
+        assert_eq!(extract_title(douban), None);
+        // 百度百科挑战页
+        let baike = r#"<html><head><title>百度百科</title>
+            <script>window.__CHALLENGE_CONFIG__ = {};</script>
+            <script>var cfg = window.__CHALLENGE_CONFIG__;</script></head><body>安全校验中…</body></html>"#;
+        assert_eq!(extract_title(baike), None);
+        // 正常长文章里出现一下相关字样不算
+        let normal = format!(
+            "<head><title>正常文章</title></head><body>{}</body>",
+            "正文".repeat(3000)
+        );
+        assert_eq!(extract_title(&normal).as_deref(), Some("正常文章"));
+    }
+
+    #[test]
+    fn meta_with_content_before_property_is_still_read() {
+        let html = r#"<head><meta content="标题内容" property="og:title"><title>别的</title></head>"#;
+        assert_eq!(extract_title(html).as_deref(), Some("标题内容"));
+    }
+
+    #[test]
+    fn gbk_pages_decode_to_the_right_chinese_title() {
+        // 「测试」的 GBK 字节
+        let gbk = [0xB2, 0xE2, 0xCA, 0xD4];
+        assert_eq!(sniff_charset(&gbk, "text/html; charset=gbk").as_deref(), Some("gbk"));
+        assert_eq!(
+            sniff_charset(
+                b"<html><head><meta charset=\"gb2312\"></head></html>",
+                "text/html"
+            )
+            .as_deref(),
+            Some("gb2312")
+        );
+        #[cfg(windows)]
+        assert_eq!(decode_html(&gbk, "text/html; charset=gbk"), "测试");
     }
 }
