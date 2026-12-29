@@ -403,11 +403,12 @@ impl Page {
     }
 }
 
-/// 扩展中心顶部页签：已安装 / 在线扩展。
+/// 扩展中心顶部页签：已安装 / 在线扩展 / 开发者（模板、AI 提示词、运行记录、速查）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExtTab {
     Installed,
     Online,
+    Developer,
 }
 
 /// 扩展中心页：在线索引的加载状态。
@@ -11824,7 +11825,7 @@ impl SettingsView {
             .p(px(3.))
             .rounded(px(9.))
             .bg(theme::track());
-        let tabs: [(ExtTab, String); 2] = [
+        let tabs: [(ExtTab, String); 3] = [
             (
                 ExtTab::Installed,
                 format!("{} ({})", crate::i18n::t("已安装"), installed.len()),
@@ -11838,12 +11839,14 @@ impl SettingsView {
                     _ => crate::i18n::t("在线扩展").to_string(),
                 },
             ),
+            (ExtTab::Developer, crate::i18n::t("开发者").to_string()),
         ];
         for (target, label) in tabs {
             let selected = tab == target;
             let tab_key = match target {
                 ExtTab::Installed => "installed",
                 ExtTab::Online => "online",
+                ExtTab::Developer => "developer",
             };
             tab_group = tab_group.child(
                 div()
@@ -12902,11 +12905,12 @@ impl SettingsView {
                     }
                 }
             }
+            ExtTab::Developer => {}
         }
 
-        // 开发者 / AI 提示词 / 最近运行 / manifest 速查：只在「已安装」页签下列出，
-        // 在线列表页签保持干净。
-        if tab == ExtTab::Installed {
+        // 开发者 / AI 提示词 / 最近运行 / manifest 速查：放在独立的「开发者」页签里，
+        // 「已安装」和「在线扩展」两个列表页签保持干净。
+        if tab == ExtTab::Developer {
         // ---- 开发者 ----
         let mut dev_children: Vec<AnyElement> = vec![toggle_row(
             "开发者模式",
@@ -13001,7 +13005,7 @@ impl SettingsView {
                 .text_size(px(10.))
                 .text_color(theme::ui_text_tertiary())
                 .child(crate::i18n::t(
-                    "模板会建在 extensions/<目录>/ 下；保存 manifest.json 后在「已安装的扩展」里点刷新式重进即生效（列表每次渲染都重新读盘）",
+                    "模板会建在 extensions/<目录>/ 下；保存 manifest.json 后切到「已安装」页签即生效（列表每次渲染都重新读盘）",
                 ))
                 .child(crate::i18n::t(
                     "脚本协议：stdin（同时写到临时文件，路径在环境变量 RUNANY_EXT_CONTEXT，并作为最后一个参数追加）收上下文 JSON；stdout 输出一行 JSON：{\"ok\": true, \"message\": \"提示\", \"clipboard\": \"写入剪贴板的内容\"}",

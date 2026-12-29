@@ -1245,7 +1245,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("新建脚本模板", "New script template");
         m.insert("开发者", "Developer");
         m.insert("扩展目录结构：manifest.json + 可选 README.md / icon.png / 脚本", "Extension layout: manifest.json + optional README.md / icon.png / scripts");
-        m.insert("模板会建在 extensions/<目录>/ 下；保存 manifest.json 后在「已安装的扩展」里点刷新式重进即生效（列表每次渲染都重新读盘）", "Templates are created under extensions/<folder>/. Save manifest.json and the list re-reads it on the next render (hot reload).");
+        m.insert("模板会建在 extensions/<目录>/ 下；保存 manifest.json 后切到「已安装」页签即生效（列表每次渲染都重新读盘）", "Templates are created under extensions/<folder>/. Save manifest.json and the list re-reads it on the next render (hot reload).");
         m.insert("脚本协议：stdin（同时写到临时文件，路径在环境变量 RUNANY_EXT_CONTEXT，并作为最后一个参数追加）收上下文 JSON；stdout 输出一行 JSON：{\"ok\": true, \"message\": \"提示\", \"clipboard\": \"写入剪贴板的内容\"}", "Script protocol: stdin (also written to a temp file whose path is in RUNANY_EXT_CONTEXT and appended as the last argument) receives the context JSON; stdout prints one JSON line: {\"ok\": true, \"message\": \"tip\", \"clipboard\": \"text to copy\"}");
         m.insert("最近运行", "Recent runs");
         m.insert("脚本扩展的执行记录（成功 / 失败、耗时、输出摘要）", "Script extension runs (ok / failed, duration, output summary)");
