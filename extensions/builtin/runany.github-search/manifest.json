@@ -1,0 +1,47 @@
+{
+  "id": "runany.github-search",
+  "name": "GitHub 搜索",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "RunAny_RS",
+  "description": "在 GitHub 上搜索仓库（默认）或代码",
+  "tags": [
+    "搜索",
+    "开发"
+  ],
+  "params": [
+    {
+      "key": "query",
+      "label": "搜索内容",
+      "type": "text",
+      "default": "{selection}",
+      "placeholder": "仓库名 / 关键词"
+    },
+    {
+      "key": "scope",
+      "label": "搜什么",
+      "type": "select",
+      "default": "repositories",
+      "options": [
+        {
+          "value": "repositories",
+          "label": "仓库"
+        },
+        {
+          "value": "code",
+          "label": "代码"
+        },
+        {
+          "value": "issues",
+          "label": "Issue"
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "kind": "Url",
+      "value": "https://github.com/search?q={params_enc.query}&type={params.scope}"
+    }
+  ]
+}

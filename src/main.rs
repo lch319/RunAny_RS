@@ -362,6 +362,11 @@ fn main() {
 
         // 设置要在菜单之前装好：窗口池预热时就要按菜单项算层数
         settings::install(cx);
+        // 内置扩展（常用搜索 / 翻译 / 工具）随程序落地到 extensions/：只补缺，不覆盖用户改过的
+        let builtin_installed = extensions::ensure_builtins();
+        if builtin_installed > 0 {
+            boot_mark("内置扩展已安装");
+        }
         boot_mark("设置解析完");
 
         // 命令行：主实例负责接待后续的 `--menu` / `--run` 等

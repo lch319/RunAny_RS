@@ -11229,7 +11229,11 @@ impl SettingsView {
                 }
             }
         }
-        crate::settings_ui::repaint_trees(cx);
+        // 不能在这里调 repaint_trees(cx)：那会再 update 一次当前 SettingsView
+        // （自己还在 update 里）→ gpui 直接 panic（用户点启用/模板按钮闪退）。
+        // 直接通知自己持有的两棵树重画就行。
+        self.items_tree.update(cx, |_, cx| cx.notify());
+        self.tray_tree.update(cx, |_, cx| cx.notify());
         crate::item_editor::refresh_all(cx);
         cx.notify();
     }
@@ -11245,7 +11249,8 @@ impl SettingsView {
                     format!("已创建模板：{}", dir.display())
                 });
                 self.ext_new_name.update(cx, |input, cx| input.set_text("", cx));
-                crate::settings_ui::repaint_trees(cx);
+                self.items_tree.update(cx, |_, cx| cx.notify());
+                self.tray_tree.update(cx, |_, cx| cx.notify());
                 crate::item_editor::refresh_all(cx);
             }
             Err(err) => {
@@ -11333,6 +11338,34 @@ impl SettingsView {
                             cx,
                         );
                     }
+                    window.refresh();
+                    cx.notify();
+                }),
+            ))
+            .child(ghost_button(
+                "安装内置扩展",
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    let installed = crate::extensions::ensure_builtins();
+                    this.ext_msg = Some(if installed > 0 {
+                        if crate::i18n::is_english() {
+                            format!(
+                                "Installed {installed} built-in extension(s) ({} in total; existing ones skipped)",
+                                crate::extensions::builtin_count()
+                            )
+                        } else {
+                            format!(
+                                "已安装 {installed} 个内置扩展（共 {} 个；已存在的跳过）",
+                                crate::extensions::builtin_count()
+                            )
+                        }
+                    } else if crate::i18n::is_english() {
+                        "All built-in extensions are already in place (existing files are never overwritten)".to_string()
+                    } else {
+                        "内置扩展都已就绪（已存在的不会覆盖）".to_string()
+                    });
+                    this.items_tree.update(cx, |_, cx| cx.notify());
+                    this.tray_tree.update(cx, |_, cx| cx.notify());
+                    crate::item_editor::refresh_all(cx);
                     window.refresh();
                     cx.notify();
                 }),
@@ -11860,6 +11893,47 @@ impl SettingsView {
             "开发者",
             "扩展目录结构：manifest.json + 可选 README.md / icon.png / 脚本",
             dev_children,
+        ));
+
+        // ---- 让 AI 帮你写扩展 ----
+        rows.push(section(
+            "让 AI 帮你写扩展",
+            "复制提示词发给 AI（ChatGPT / DeepSeek / Kimi / Claude…），把末尾的【我的需求】改成你想要的，AI 会按规范输出 manifest.json 和脚本",
+            vec![
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(9.))
+                    .pb(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(10.5))
+                            .text_color(theme::ui_text_secondary())
+                            .child(crate::i18n::t(
+                                "提示词里已经写好 manifest 格式、参数类型、动作步骤、脚本 JSON 协议、权限和两个完整示例；拿到回复后把文件放进 extensions/<目录>/（或打成 zip 导入），点启用，再到菜单项编辑器里选「扩展动作」",
+                            )),
+                    )
+                    .child(ghost_button(
+                        "复制 AI 提示词",
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            let prompt = crate::extensions::ai_prompt();
+                            crate::win32::write_clipboard_text(prompt);
+                            this.ext_msg = Some(format!(
+                                "{}（{} {}）{}",
+                                crate::i18n::t("已复制 AI 提示词"),
+                                prompt.chars().count(),
+                                crate::i18n::t("字"),
+                                crate::i18n::t("，粘贴给 AI 并在末尾补上你的需求"),
+                            ));
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            ],
         ));
 
         // ---- 运行日志 ----

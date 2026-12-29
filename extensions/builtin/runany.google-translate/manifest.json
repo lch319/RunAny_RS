@@ -1,0 +1,51 @@
+{
+  "id": "runany.google-translate",
+  "name": "Google 翻译",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "RunAny_RS",
+  "description": "把选中内容丢给 Google 翻译（可选目标语言）",
+  "tags": [
+    "翻译",
+    "工具"
+  ],
+  "params": [
+    {
+      "key": "text",
+      "label": "要翻译的文字",
+      "type": "text",
+      "default": "{selection}",
+      "placeholder": "留空会用选中的文字"
+    },
+    {
+      "key": "lang",
+      "label": "译成",
+      "type": "select",
+      "default": "zh-CN",
+      "options": [
+        {
+          "value": "zh-CN",
+          "label": "中文"
+        },
+        {
+          "value": "en",
+          "label": "英文"
+        },
+        {
+          "value": "ja",
+          "label": "日文"
+        },
+        {
+          "value": "ko",
+          "label": "韩文"
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "kind": "Url",
+      "value": "https://translate.google.com/?sl=auto&tl={params.lang}&text={params_enc.text}&op=translate"
+    }
+  ]
+}

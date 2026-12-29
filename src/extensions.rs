@@ -34,6 +34,9 @@ pub const API_VERSION: u32 = 1;
 pub const DEFAULT_INDEX_URL: &str =
     "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/index.json";
 
+// 内置扩展清单：由 build.rs 扫描 `extensions/builtin/` 生成
+include!(concat!(env!("OUT_DIR"), "/builtin_extensions.rs"));
+
 /// 压缩包最大大小（字节）。
 const MAX_ZIP_BYTES: usize = 16 * 1024 * 1024;
 /// 脚本 stdout / stderr 最多读进内存的大小（字节）。
@@ -763,11 +766,13 @@ fn scan_root(root: &Path, state: &StateFile) -> Vec<Extension> {
             icon_path,
         });
     }
-    // 已启用的排前面，然后按名字
+    // 固定按名字排序（不要按启用状态排：点一下启用/停用就让整行跳走，
+    // 用户连点两下会点到别的扩展上）
     out.sort_by(|a, b| {
-        b.enabled
-            .cmp(&a.enabled)
-            .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
+        a.name()
+            .to_lowercase()
+            .cmp(&b.name().to_lowercase())
+            .then_with(|| a.dir_name.cmp(&b.dir_name))
     });
     out
 }
@@ -1202,6 +1207,100 @@ fn install_prepared(
         let _ = write_state_to(path, &state);
     }
     Ok(id)
+}
+
+/// 把内置扩展（随 exe 打包的常用扩展）落到扩展目录里：
+/// 只补缺——目录或 manifest.json 不在了才重写文件，已存在的不动（用户改过的保留）；
+/// 第一次装上的内置扩展默认启用（无权限要求的），用户自己停用过的不会被重新打开。
+/// 返回这次新落盘了几个。
+pub fn ensure_builtins() -> usize {
+    let Ok(root) = ensure_root() else {
+        return 0;
+    };
+    let state_path = state_path();
+    ensure_builtins_at(&root, state_path.as_deref())
+}
+
+fn ensure_builtins_at(root: &Path, state_path: Option<&Path>) -> usize {
+    let mut state = read_state_from(state_path);
+    let mut installed = 0usize;
+    let mut changed = false;
+    for builtin in BUILTIN_EXTENSIONS {
+        let Some((_, manifest_text)) = builtin
+            .files
+            .iter()
+            .find(|(name, _)| *name == "manifest.json")
+        else {
+            continue;
+        };
+        let Ok(mut manifest) = serde_json::from_str::<Manifest>(manifest_text) else {
+            continue;
+        };
+        normalize_manifest(&mut manifest);
+        if validate_manifest(&manifest).is_err() {
+            continue;
+        }
+        let dir = root.join(&manifest.id);
+        if !dir.join("manifest.json").is_file() {
+            let _ = std::fs::remove_dir_all(&dir);
+            if write_builtin_files(&dir, builtin).is_err() {
+                continue;
+            }
+            installed += 1;
+            changed = true;
+        }
+        match state.extensions.get_mut(&manifest.id) {
+            Some(entry) => {
+                if entry.source.is_empty() {
+                    entry.source = "builtin".into();
+                    changed = true;
+                }
+            }
+            None => {
+                let enabled = manifest.permissions.is_empty();
+                state.extensions.insert(
+                    manifest.id.clone(),
+                    StoredExt {
+                        enabled,
+                        consented: Vec::new(),
+                        source: "builtin".into(),
+                    },
+                );
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        if let Some(path) = state_path {
+            let _ = write_state_to(path, &state);
+        }
+    }
+    installed
+}
+
+fn write_builtin_files(dir: &Path, builtin: &BuiltinExtension) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|err| format!("创建扩展目录失败：{err}"))?;
+    for (name, content) in builtin.files {
+        if name.starts_with('/') || name.split('/').any(|part| part == "..") {
+            continue;
+        }
+        let target = dir.join(name);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败：{err}"))?;
+        }
+        std::fs::write(&target, content).map_err(|err| format!("写入 {name} 失败：{err}"))?;
+    }
+    Ok(())
+}
+
+/// 「让 AI 帮你写扩展」那段提示词（docs/extensions-ai-prompt.md，原样嵌进 exe 方便复制）。
+pub fn ai_prompt() -> &'static str {
+    include_str!("../docs/extensions-ai-prompt.md")
+}
+
+/// 内置扩展数量（设置页提示用）。
+pub fn builtin_count() -> usize {
+    BUILTIN_EXTENSIONS.len()
 }
 
 /// 从 zip 字节安装或更新（在线安装也走这里）。
@@ -2680,6 +2779,71 @@ mod tests {
         assert!(started.elapsed().as_secs() < 10, "超时后应及时返回");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtins_are_valid_and_ensure_only_fills_missing() {
+        assert!(!BUILTIN_EXTENSIONS.is_empty());
+        for builtin in BUILTIN_EXTENSIONS {
+            let (_, manifest_text) = builtin
+                .files
+                .iter()
+                .find(|(name, _)| *name == "manifest.json")
+                .expect("内置扩展必须有 manifest.json");
+            let mut manifest: Manifest = serde_json::from_str(manifest_text)
+                .unwrap_or_else(|err| panic!("{} 的 manifest 解析失败：{err}", builtin.id));
+            normalize_manifest(&mut manifest);
+            validate_manifest(&manifest)
+                .unwrap_or_else(|err| panic!("{} 的 manifest 不合法：{err}", builtin.id));
+            assert_eq!(manifest.id, builtin.id, "目录名必须和 manifest.id 一致");
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "runany-ext-builtin-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("extensions");
+        let state_path = dir.join("state.json");
+
+        // 第一次：全部落盘 + 状态里默认启用
+        let total = BUILTIN_EXTENSIONS.len();
+        assert_eq!(ensure_builtins_at(&root, Some(&state_path)), total);
+        let state = read_state_from(Some(&state_path));
+        assert_eq!(state.extensions.len(), total);
+        for builtin in BUILTIN_EXTENSIONS {
+            let entry = state.extensions.get(builtin.id).unwrap();
+            assert!(entry.enabled);
+            assert_eq!(entry.source, "builtin");
+        }
+        let list = scan_root(&root, &state);
+        assert_eq!(list.len(), total);
+        assert!(list.iter().all(|ext| ext.is_valid()), "{:?}", list.iter().map(|e| &e.error).collect::<Vec<_>>());
+
+        // 第二次：什么都不干
+        assert_eq!(ensure_builtins_at(&root, Some(&state_path)), 0);
+
+        // 用户停用一个 → 删掉它的目录 → 再 ensure：目录补回来，但仍保持停用
+        let mut state = read_state_from(Some(&state_path));
+        state.extensions.get_mut("runany.bing-search").unwrap().enabled = false;
+        write_state_to(&state_path, &state).unwrap();
+        std::fs::remove_dir_all(root.join("runany.bing-search")).unwrap();
+        assert_eq!(ensure_builtins_at(&root, Some(&state_path)), 1);
+        let state = read_state_from(Some(&state_path));
+        assert!(!state.extensions.get("runany.bing-search").unwrap().enabled);
+        assert!(root.join("runany.bing-search").join("manifest.json").is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ai_prompt_mentions_manifest_and_script_protocol() {
+        let prompt = ai_prompt();
+        assert!(prompt.contains("manifest.json"));
+        assert!(prompt.contains("params"));
+        assert!(prompt.contains("RUNANY_EXT_CONTEXT") || prompt.contains("stdin"));
+        assert!(prompt.len() > 1000);
     }
 
     #[test]

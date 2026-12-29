@@ -1,0 +1,27 @@
+{
+  "id": "runany.zhihu-search",
+  "name": "知乎搜索",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "RunAny_RS",
+  "description": "把选中内容（或关键词）丢给知乎搜索",
+  "tags": [
+    "搜索",
+    "问答"
+  ],
+  "params": [
+    {
+      "key": "query",
+      "label": "搜索内容",
+      "type": "text",
+      "default": "{selection}",
+      "placeholder": "留空会用弹出菜单前选中的文字"
+    }
+  ],
+  "actions": [
+    {
+      "kind": "Url",
+      "value": "https://www.zhihu.com/search?type=content&q={params_enc.query}"
+    }
+  ]
+}

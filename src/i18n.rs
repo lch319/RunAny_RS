@@ -1142,6 +1142,15 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
             "Follow global: uses Behavior → Hold modifier + click menu item (Ctrl / Shift / Alt / middle mouse).",
         );
         m.insert("触发快捷键 / 局部快捷键", "Trigger hotkeys / local hotkeys");
+        m.insert("安装内置扩展", "Install built-in extensions");
+        m.insert("内置扩展都已就绪（已存在的不会覆盖）", "All built-in extensions are in place (existing files are never overwritten)");
+        m.insert("让 AI 帮你写扩展", "Let AI write an extension");
+        m.insert("复制 AI 提示词", "Copy AI prompt");
+        m.insert("已复制 AI 提示词", "AI prompt copied");
+        m.insert("字", "chars");
+        m.insert("，粘贴给 AI 并在末尾补上你的需求", "; paste it to your AI and add your request at the end");
+        m.insert("提示词里已经写好 manifest 格式、参数类型、动作步骤、脚本 JSON 协议、权限和两个完整示例；拿到回复后把文件放进 extensions/<目录>/（或打成 zip 导入），点启用，再到菜单项编辑器里选「扩展动作」", "The prompt already covers the manifest format, parameter types, action steps, the script JSON protocol, permissions and two complete examples. After the AI replies, put the files under extensions/<folder>/ (or zip them and import), enable the extension, then pick Extension in the item editor.");
+        m.insert("复制提示词发给 AI（ChatGPT / DeepSeek / Kimi / Claude…），把末尾的【我的需求】改成你想要的，AI 会按规范输出 manifest.json 和脚本", "Copy the prompt to your AI (ChatGPT / DeepSeek / Kimi / Claude…), replace the request at the end, and it will output a spec-compliant manifest.json and scripts");
         m.insert("扩展动作", "Extension");
         m.insert("扩展中心", "Extensions");
         m.insert("从「设置 → 扩展中心」已启用的扩展里挑一个，再填它的参数", "Pick an enabled extension from Settings → Extensions, then fill in its parameters");

@@ -24,6 +24,23 @@ extensions/
 | 权限确认 | 不需要 | `permissions` 里声明的权限，首次启用时弹窗确认 |
 | 风险 | 低（只是把现有动作拼起来） | 以你的身份在本机运行，只启用可信来源的扩展 |
 
+## 0. 内置扩展（随 exe 附带）
+
+程序内置了 10 个常用扩展（全部是无代码 JSON 动作，首次启动时自动落地到 `extensions/<id>/` 并默认启用；已经存在的目录不会被覆盖，用户停用过的也保持停用）：
+
+| 扩展 | 做什么 |
+|---|---|
+| 必应搜索 / 百度搜索 / Google 搜索 | 把选中内容或关键词交给对应搜索引擎 |
+| GitHub 搜索 | 搜仓库 / 代码 / Issue（可选范围） |
+| 哔哩哔哩搜索 / 知乎搜索 | 在站内搜索选中内容 |
+| Google 翻译 / DeepL 翻译 | 把选中文字带去翻译页（Google 可选目标语言） |
+| 问 AI（ChatGPT） | 打开 ChatGPT 并预填选中内容 / 问题 |
+| 生成二维码 | 用 api.qrserver.com 把文本生成二维码图片 |
+
+- 源码在仓库的 `extensions/builtin/`，构建时由 `build.rs` 嵌进 exe（发布 zip 仍然只有 exe + dll 两个文件）；
+- 删掉了 / 卸载了想找回来：设置 → 扩展中心 → **安装内置扩展**（只补缺，不覆盖已存在的）；
+- 内置扩展和普通扩展没有区别：可以改 `manifest.json`、复制一份改成自己的、或者直接卸载。
+
 ## 1. 无代码 JSON 动作
 
 ```json
@@ -199,3 +216,9 @@ Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或�
   "script": null
 }
 ```
+
+## 6. 让 AI 帮你写扩展
+
+设置 → 扩展中心 → **让 AI 帮你写扩展** →「复制 AI 提示词」，把整段发给常用的 AI（ChatGPT / Claude / DeepSeek / Kimi 等），再把末尾的【我的需求】改成你想要的功能；AI 会按本规范输出 `manifest.json`（和脚本文件）。
+
+提示词原文见 [extensions-ai-prompt.md](extensions-ai-prompt.md)（同一份内容也嵌在 exe 里，离线可用）。它已经写好了 manifest 字段、参数类型、模板占位符、动作步骤、脚本 JSON 协议、权限、两个完整示例和输出要求，你只需要描述需求。

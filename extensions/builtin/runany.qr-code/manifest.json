@@ -1,0 +1,27 @@
+{
+  "id": "runany.qr-code",
+  "name": "生成二维码",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "RunAny_RS",
+  "description": "用在线接口把选中内容 / 文本生成二维码图片（浏览器里直接显示，可右键保存）",
+  "tags": [
+    "工具",
+    "网络"
+  ],
+  "params": [
+    {
+      "key": "text",
+      "label": "二维码内容",
+      "type": "text",
+      "default": "{selection}",
+      "placeholder": "文字或网址"
+    }
+  ],
+  "actions": [
+    {
+      "kind": "Url",
+      "value": "https://api.qrserver.com/v1/create-qr-code/?size=320x320&data={params_enc.text}"
+    }
+  ]
+}
