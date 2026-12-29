@@ -1935,32 +1935,15 @@ mod imp {
 
     /// 整个窗口的不透明度（0.0~1.0）。
     ///
-    /// 做法是给它加 `WS_EX_LAYERED` + `SetLayeredWindowAttributes`：
-    /// GPUI 照常往自己的 swapchain 里画，DWM 合成的时候按这个 alpha 一起淡出，
-    /// 所以文字、图标、阴影是一起变淡的（不像改背景色那样只有底色变）。
-    ///
-    /// 1.0 时把 `WS_EX_LAYERED` 摘掉 —— 分层窗口在某些显卡驱动上会绕开优化路径，
-    /// 没必要的开销就别留着。
+    /// GPUI 窗口（菜单 / OSD / 提示条）由 DirectComposition 的 visual opacity 实现，
+    /// 不再给 DirectComposition 窗口加 `WS_EX_LAYERED`：分层窗口会让进程空转
+    /// （设置窗口、切 tab 卡顿），还会和 GPU 合成冲突。外部程序窗口仍退回
+    /// `SetLayeredWindowAttributes`（在 GPUI 平台层里做兜底）。
     pub fn set_window_opacity(hwnd: isize, opacity: f32) {
         if hwnd == 0 {
             return;
         }
-        let opacity = opacity.clamp(0.0, 1.0);
-        unsafe {
-            let hwnd = hwnd as HWND;
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            if opacity >= 0.999 {
-                if style & WS_EX_LAYERED != 0 {
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style & !WS_EX_LAYERED) as isize);
-                }
-                return;
-            }
-            if style & WS_EX_LAYERED == 0 {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style | WS_EX_LAYERED) as isize);
-            }
-            let alpha = (opacity * 255.0).round().clamp(1.0, 255.0) as u8;
-            SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-        }
+        gpui_platform::set_window_opacity(hwnd, opacity);
     }
 
     // -----------------------------------------------------------------------
