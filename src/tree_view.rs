@@ -1421,6 +1421,8 @@ impl gpui::Render for TreeView {
                     .text_color(theme::ui_text_tertiary())
                     .cursor_pointer()
                     .hover(|style| style.bg(theme::surface_hover()))
+                    .tooltip_show_delay(std::time::Duration::from_millis(350))
+                    .tooltip(crate::settings_ui::hover_tip(crate::i18n::t("清空搜索")))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.search.update(cx, |input, cx| {
                             input.set_text("", cx);
@@ -2316,6 +2318,12 @@ impl TreeView {
                 })
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface_hover()))
+                .tooltip_show_delay(std::time::Duration::from_millis(350))
+                .tooltip(crate::settings_ui::hover_tip(if expanded {
+                    crate::i18n::t("收起子菜单")
+                } else {
+                    crate::i18n::t("展开子菜单")
+                }))
                 .on_click(cx.listener({
                     let id = row.id.clone();
                     move |this, _: &ClickEvent, _window, cx| {
@@ -2585,6 +2593,12 @@ impl TreeView {
                 .id(SharedString::from(format!("toggle-{key}")))
                 .flex_none()
                 .cursor_pointer()
+                .tooltip_show_delay(std::time::Duration::from_millis(350))
+                .tooltip(crate::settings_ui::hover_tip(if row.enabled {
+                    crate::i18n::t("停用这一项（在菜单里隐藏）")
+                } else {
+                    crate::i18n::t("启用这一项")
+                }))
                 .on_click(cx.listener({
                     let path = path.clone();
                     move |_this, _: &ClickEvent, window, cx| {
@@ -2617,6 +2631,8 @@ impl TreeView {
                         .bg(theme::surface_hover())
                         .text_color(theme::text_primary())
                 })
+                .tooltip_show_delay(std::time::Duration::from_millis(350))
+                .tooltip(crate::settings_ui::hover_tip(crate::i18n::t("编辑菜单项")))
                 .on_click(cx.listener({
                     let id = row.id.clone();
                     move |this, _: &ClickEvent, _window, cx| {
@@ -2715,6 +2731,8 @@ fn remove_button(path: Vec<usize>, cx: &mut Context<TreeView>) -> AnyElement {
         .text_color(theme::ui_text_tertiary())
         .cursor_pointer()
         .hover(|style| style.bg(theme::surface_hover()).text_color(theme::danger()))
+        .tooltip_show_delay(std::time::Duration::from_millis(350))
+        .tooltip(crate::settings_ui::hover_tip(crate::i18n::t("删除菜单项")))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             // 删除走独立确认窗口（它要带走整棵子树，不能一点就掉）

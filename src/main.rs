@@ -118,6 +118,13 @@ const OSD_VOLUME_MUTE_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" w
 /// 亮度 OSD 的太阳图标。
 const OSD_BRIGHTNESS_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.6" fill="currentColor" stroke="none"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>"##;
 
+/// 扩展中心用的小图标：试运行（播放三角）、添加到菜单（列表 + 加号）、文件夹、地球、刷新。
+const PLAY_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 2.8l8.2 5.2-8.2 5.2z"/></svg>"##;
+const LIST_PLUS_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4h8.4"/><path d="M2.2 8h6.4"/><path d="M2.2 12h5.4"/><path d="M11.8 9.2v5"/><path d="M9.3 11.7h5"/></svg>"##;
+const FOLDER_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.1c0-.6.5-1.1 1.1-1.1h3.2l1.5 1.6h6.5c.6 0 1.1.5 1.1 1.1v6.2c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg>"##;
+const GLOBE_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12"/><path d="M8 2c2.1 2.2 2.1 9.8 0 12M8 2c-2.1 2.2-2.1 9.8 0 12"/></svg>"##;
+const REFRESH_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.3 8a5.3 5.3 0 1 1-1.55-3.75"/><path d="M13.4 2.4v3.5H9.9"/></svg>"##;
+
 struct Assets;
 
 impl AssetSource for Assets {
@@ -138,6 +145,11 @@ impl AssetSource for Assets {
             "icons/osd-volume.svg" => Some(Cow::Borrowed(OSD_VOLUME_ICON.as_bytes())),
             "icons/osd-volume-mute.svg" => Some(Cow::Borrowed(OSD_VOLUME_MUTE_ICON.as_bytes())),
             "icons/osd-brightness.svg" => Some(Cow::Borrowed(OSD_BRIGHTNESS_ICON.as_bytes())),
+            "icons/play.svg" => Some(Cow::Borrowed(PLAY_ICON.as_bytes())),
+            "icons/list-plus.svg" => Some(Cow::Borrowed(LIST_PLUS_ICON.as_bytes())),
+            "icons/folder.svg" => Some(Cow::Borrowed(FOLDER_ICON.as_bytes())),
+            "icons/globe.svg" => Some(Cow::Borrowed(GLOBE_ICON.as_bytes())),
+            "icons/refresh.svg" => Some(Cow::Borrowed(REFRESH_ICON.as_bytes())),
             // 菜单项的图标可以是用户自己的 svg 文件：内置资源里没有就按路径读盘。
             // 这样 `svg().path(r"C:\icons\a.svg")` 也能画出来。
             other => std::fs::read(other).ok().map(Cow::Owned),
