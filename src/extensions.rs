@@ -828,7 +828,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
         let current = env!("CARGO_PKG_VERSION");
         if version_newer(manifest.min_version.trim(), current) {
             return Err(format!(
-                "此扩展需要 RunAny_RS {} 或更新版本（当前 {}），请先升级软件",
+                "此扩展需要 RunAny_RS {} 或更新版本（当前 {}），请先升级软件；若不需要限制版本，删掉 manifest.json 里的 min_version 再重新加载",
                 manifest.min_version.trim(),
                 current
             ));
@@ -4015,6 +4015,10 @@ print(json.dumps({"ok": True, "message": "你好，" + str(name)}, ensure_ascii=
         assert!(prompt.contains("params"));
         assert!(prompt.contains("RUNANY_EXT_CONTEXT") || prompt.contains("stdin"));
         assert!(prompt.len() > 1000);
+        // 提示词不能再教 AI 往每个扩展里写一个高于当前版本的 min_version
+        // （之前示例里写 "min_version": "0.3.9"，而程序版本是 0.3.8 → AI 写出来的扩展全被拒载）
+        assert!(!prompt.contains("\"min_version\": \"0.3.9\""));
+        assert!(prompt.contains("不要写 `min_version`"));
     }
 
     #[test]

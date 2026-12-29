@@ -12476,7 +12476,7 @@ impl SettingsView {
                     .child(code_line("\"params\": [{ \"key\": \"q\", \"label\": \"关键词\", \"type\": \"text|number|select|bool\", \"default\": \"{selection}\" }]"))
                     .child(code_line("\"actions\": [{ \"kind\": \"Url|Run|Keys|Text|Builtin\", \"value\": \"https://e.com/?q={params.q}\" }]"))
                     .child(code_line("\"script\": { \"runtime\": \"js\", \"code\": \"return runany.input.text.toUpperCase()\", \"timeout_ms\": 8000 }"))
-                    .child(code_line("\"after\": \"auto|copy-result|paste-result|show-result|preview-result\" · \"requires\": [\"text\",\"url\",\"email\",\"file\",\"!url\",\"option-键=值\"] · \"regex\": \"(\\d+)\" · \"min_version\": \"0.3.9\""))
+                    .child(code_line("\"after\": \"auto|copy-result|paste-result|show-result|preview-result\" · \"requires\": [\"text\",\"url\",\"email\",\"file\",\"!url\",\"option-键=值\"] · \"regex\": \"(\\d+)\" · \"min_version\": \"可省略，一般不用写\""))
                     .child(code_line("\"options\": [{ \"key\": \"api_key\", \"type\": \"secret\" }, { \"key\": \"exe\", \"type\": \"path\", \"detect\": { \"executable\": \"tool.exe\" } }]"))
                     .child(code_line("\"permissions\": [\"network\", \"files\", \"clipboard\", \"run\", \"shell\"]"))
                     .child(

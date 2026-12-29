@@ -263,7 +263,7 @@ Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或�
 - `icon`：`text:译`（≤2 字）/ 内联 `<svg …>`（≤16 KB）/ 扩展目录内图片相对路径 / `iconify:<set>:<name>`（自动拉取并缓存到 `Icon/ext/`，失败回退首字）。扩展中心列表和菜单编辑器的扩展胶囊都会显示图标。
 - `name` / `description` / `params[].label` / `options[].label` / select 的 `label` 支持多语言映射 `{ "zh-CN": "中文", "en": "English" }`，随界面语言自动选。
 - `author` 支持 `"名字"` 或 `{ "name": "...", "url": "..." }`。
-- `min_version`：低于该版本时拒绝加载并提示升级（如 `"0.3.9"`）。
+- `min_version`：最低软件版本，**一般不写**（省略 = 不限制）；写了高于当前版本的值会让扩展被拒绝加载并提示升级。
 
 ## 12. 安装与开发辅助
 
