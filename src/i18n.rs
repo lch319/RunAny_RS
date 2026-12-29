@@ -1142,8 +1142,6 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
             "Follow global: uses Behavior → Hold modifier + click menu item (Ctrl / Shift / Alt / middle mouse).",
         );
         m.insert("触发快捷键 / 局部快捷键", "Trigger hotkeys / local hotkeys");
-        m.insert("安装内置扩展", "Install built-in extensions");
-        m.insert("内置扩展都已就绪（已存在的不会覆盖）", "All built-in extensions are in place (existing files are never overwritten)");
         m.insert("让 AI 帮你写扩展", "Let AI write an extension");
         m.insert("复制 AI 提示词", "Copy AI prompt");
         m.insert("已复制 AI 提示词", "AI prompt copied");

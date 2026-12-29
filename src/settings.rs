@@ -1775,6 +1775,9 @@ pub struct MenuSettings {
     /// 悬浮桌面按钮的圆角（逻辑像素，0 = 直角，最大按边长一半夹）
     #[serde(default = "default_floating_radius")]
     pub floating_radius: f32,
+    /// 悬浮桌面按钮的不透明度（0.2~1.0；1 = 完全不透明）
+    #[serde(default = "default_floating_opacity")]
+    pub floating_opacity: f32,
     /// 悬浮按钮「算点击」的最大位移（像素）：不超过它 = 执行，超过 = 只拖动
     #[serde(default = "default_floating_slop")]
     pub floating_click_slop: f32,
@@ -2813,6 +2816,10 @@ fn default_floating_radius() -> f32 {
     12.0
 }
 
+fn default_floating_opacity() -> f32 {
+    1.0
+}
+
 fn default_floating_slop() -> f32 {
     2.0
 }
@@ -3099,6 +3106,7 @@ impl MenuSettings {
             floating_restore: true,
             floating_close_on_quit: false,
             floating_radius: default_floating_radius(),
+            floating_opacity: default_floating_opacity(),
             floating_click_slop: default_floating_slop(),
             ctx_shortcuts: CtxShortcuts::default(),
             floating_ctx: CtxShortcuts::default(),
@@ -3317,6 +3325,10 @@ impl MenuSettings {
     }
     pub fn limits_opacity() -> (f32, f32) {
         (0.35, 1.0)
+    }
+    /// 悬浮按钮不透明度的范围（百分比下限 / 上限）。
+    pub fn limits_floating_opacity() -> (f32, f32) {
+        (0.2, 1.0)
     }
 
     /// 托盘那一支（只读）。它平时就躺在 `items` 里，写盘时才拆出去。
@@ -4569,6 +4581,13 @@ impl MenuSettings {
         self.opacity = self.opacity.clamp(
             Self::limits_opacity().0,
             Self::limits_opacity().1,
+        );
+        if !self.floating_opacity.is_finite() {
+            self.floating_opacity = default_floating_opacity();
+        }
+        self.floating_opacity = self.floating_opacity.clamp(
+            Self::limits_floating_opacity().0,
+            Self::limits_floating_opacity().1,
         );
         // 列宽 / 行高范围后来调大了，老值可能落在新范围之外，夹一下
         self.panel_width = self
@@ -9731,5 +9750,28 @@ mod r8_drop_and_web_tests {
         let sub = settings.node(&[0]).unwrap();
         let labels: Vec<&str> = sub.children.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, vec!["A", "程序", "B", "网址"]);
+    }
+
+    #[test]
+    fn floating_opacity_defaults_clamps_and_roundtrips() {
+        // 默认完全不透明
+        assert_eq!(MenuSettings::default().floating_opacity, 1.0);
+        // 老配置里没有这个字段 → 默认 1.0
+        let mut old: MenuSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.floating_opacity, 1.0);
+        // 手改配置写成离谱的值 → migrate 夹回 0.2~1.0
+        let mut low: MenuSettings = serde_json::from_str(r#"{"floating_opacity":0.01}"#).unwrap();
+        low.migrate();
+        assert_eq!(low.floating_opacity, MenuSettings::limits_floating_opacity().0);
+        let mut high: MenuSettings = serde_json::from_str(r#"{"floating_opacity":3.0}"#).unwrap();
+        high.migrate();
+        assert_eq!(high.floating_opacity, 1.0);
+        let mut nan: MenuSettings = serde_json::from_str("{}").unwrap();
+        nan.floating_opacity = f32::NAN;
+        nan.migrate();
+        assert_eq!(nan.floating_opacity, 1.0);
+        // 序列化能带出去（不会因为是默认值被吞掉）
+        let text = serde_json::to_string(&MenuSettings::default()).unwrap();
+        assert!(text.contains("floating_opacity"));
     }
 }

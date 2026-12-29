@@ -6839,6 +6839,20 @@ impl SettingsView {
                         |settings, value| settings.floating_radius = value,
                         cx,
                     ),
+                    self.slider(
+                        "float-opacity",
+                        "不透明度",
+                        settings.floating_opacity * 100.0,
+                        20.0,
+                        100.0,
+                        1.0,
+                        "%",
+                        |settings, value| {
+                            settings.floating_opacity = (value / 100.0)
+                                .clamp(MenuSettings::limits_floating_opacity().0, 1.0)
+                        },
+                        cx,
+                    ),
                     toggle_row(
                         "跟随软件启动",
                         "关掉：软件重启后不摆出上次没关的悬浮按钮（记录还在，手动悬浮仍是原位）",
@@ -11338,34 +11352,6 @@ impl SettingsView {
                             cx,
                         );
                     }
-                    window.refresh();
-                    cx.notify();
-                }),
-            ))
-            .child(ghost_button(
-                "安装内置扩展",
-                cx.listener(|this, _: &ClickEvent, window, cx| {
-                    let installed = crate::extensions::ensure_builtins();
-                    this.ext_msg = Some(if installed > 0 {
-                        if crate::i18n::is_english() {
-                            format!(
-                                "Installed {installed} built-in extension(s) ({} in total; existing ones skipped)",
-                                crate::extensions::builtin_count()
-                            )
-                        } else {
-                            format!(
-                                "已安装 {installed} 个内置扩展（共 {} 个；已存在的跳过）",
-                                crate::extensions::builtin_count()
-                            )
-                        }
-                    } else if crate::i18n::is_english() {
-                        "All built-in extensions are already in place (existing files are never overwritten)".to_string()
-                    } else {
-                        "内置扩展都已就绪（已存在的不会覆盖）".to_string()
-                    });
-                    this.items_tree.update(cx, |_, cx| cx.notify());
-                    this.tray_tree.update(cx, |_, cx| cx.notify());
-                    crate::item_editor::refresh_all(cx);
                     window.refresh();
                     cx.notify();
                 }),

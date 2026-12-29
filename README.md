@@ -152,10 +152,9 @@ RunAny_RS.exe --settings 常规         # 直接落到某一页（中英文都�
 - **权限确认**：脚本扩展声明的权限（网络 / 文件 / 剪贴板 / 启动程序 / 系统命令）首次启用时弹窗列出并确认。
 - **在线扩展**：从索引（默认本仓库 `extensions/index.json`）搜索、一键安装 / 更新，校验 sha256；也支持导入 zip、从文件夹安装、卸载。
 - **开发者模式**：一键生成动作 / 脚本模板，保存后热重载；「最近运行」记录每次脚本执行结果与耗时。
-- **内置扩展**：随 exe 附带 10 个常用扩展（必应 / 百度 / Google / GitHub / B站 / 知乎搜索、Google / DeepL 翻译、问 AI、生成二维码），首次启动自动落地并启用，可在扩展中心停用或卸载，也可一键「安装内置扩展」找回。
 - **让 AI 帮你写**：扩展中心内置「复制 AI 提示词」，发给任意 AI 并补上自己的需求，就能按规范生成 `manifest.json` / 脚本。
 
-详细规范见 [docs/extensions.md](docs/extensions.md) 与 [AI 提示词](docs/extensions-ai-prompt.md)，官方示例在 [extensions/examples](extensions/examples)，内置扩展源码在 [extensions/builtin](extensions/builtin)。
+详细规范见 [docs/extensions.md](docs/extensions.md) 与 [AI 提示词](docs/extensions-ai-prompt.md)，官方示例在 [extensions/examples](extensions/examples)。
 
 ## 和原版 RunAny 的区别
 

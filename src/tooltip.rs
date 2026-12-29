@@ -240,7 +240,13 @@ fn ensure_window(cx: &mut App, scale: f32) -> bool {
         win32::show_window(hwnd);
         let _ = handle.update(cx, |_, window, _| window.refresh());
         win32::hide_window(hwnd);
-        win32::set_window_opacity(hwnd, 1.0);
+        // 预热完恢复 1.0（调试钩子：`GPUI_MENU_DEBUG_TIP_STUCK=1` 故意留在 0，用来验证 show() 的兜底）
+        let restore = if std::env::var_os("GPUI_MENU_DEBUG_TIP_STUCK").is_some() {
+            0.0
+        } else {
+            1.0
+        };
+        win32::set_window_opacity(hwnd, restore);
     }
     HOST.with(|host| {
         let mut host = host.borrow_mut();
@@ -832,6 +838,11 @@ fn show(cx: &mut App, id: &str) {
         // 鼠标穿透：提示卡就贴在鼠标右上，不穿透的话鼠标一进卡片，
         // 底下那一行就收到 hover(false) → 卡片立刻消失（「只有第一项能显示」）
         win32::set_click_through(hwnd, true);
+        // 每次显示都重新钉回 1.0：提示窗口是常驻隐藏的，只靠建窗时那一次恢复不够 ——
+        // visual 不透明度一旦停在 0（或残留了分层窗口的 alpha），窗口还会被系统画出来，
+        // 但 GPUI 画的内容全部透明，只剩 Win11 加的一圈 DWM 边框
+        // （用户反馈「调了不透明度后悬停提示只显示一个边框」）。
+        win32::set_window_opacity(hwnd, 1.0);
         win32::show_window(hwnd);
         win32::move_window(hwnd, x - frame, y);
         // 提示要压在菜单（TOPMOST）上面

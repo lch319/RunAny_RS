@@ -111,6 +111,8 @@ struct FloatingView {
     applied: Option<(u32, u32)>,
     /// 上一次设区域裁剪时用的圆角（圆角设置一改也要重设）
     applied_radius: f32,
+    /// 上一次套到窗口上的不透明度（设置一改就重设；-1 = 还没套过）
+    applied_opacity: f32,
     /// 左键按下那一刻「按住键点击」命中的功能项（松手且没拖动时执行）。
     custom_click: Option<settings::ItemSetting>,
     /// 单独设置接管但没命中、且没开共存模式：这次点击吞掉，不走普通点击 / 全局手势。
@@ -164,6 +166,13 @@ impl Render for FloatingView {
                 self.applied = Some(key);
                 self.applied_radius = radius;
             }
+        }
+        // 不透明度（设置 → 外观 → 悬浮按钮 → 不透明度）：改了实时套到窗口上
+        let opacity = settings::read(|settings| settings.floating_opacity)
+            .clamp(0.2, 1.0);
+        if self.hwnd != 0 && (self.applied_opacity - opacity).abs() > 0.004 {
+            crate::win32::set_window_opacity(self.hwnd, opacity);
+            self.applied_opacity = opacity;
         }
         let label_size = (size * 0.17).clamp(9.0, 15.0);
         let icon_size = (size * 0.32).clamp(14.0, 44.0);
@@ -672,6 +681,7 @@ fn spawn(
                 size,
                 scale: 0.0,
                 applied_radius: -1.0,
+                applied_opacity: -1.0,
                 pressed_at: None,
                 pressed_mods: None,
                 dragging_window: false,
@@ -734,6 +744,11 @@ fn spawn(
             crate::win32::move_window_to(hwnd, (phys(x), phys(y), w, h));
         }
         let _ = crate::win32::set_topmost(hwnd, "on");
+        // 建好就按设置把不透明度套上（先不显示一帧全不透明的）
+        crate::win32::set_window_opacity(
+            hwnd,
+            settings::read(|settings| settings.floating_opacity).clamp(0.2, 1.0),
+        );
         handle
             .update(cx, |view, _window, cx| {
                 view.hwnd = hwnd;
