@@ -337,16 +337,19 @@ pub enum ActionKind {
     Builtin,
     /// 跑一段 AutoHotkey 脚本（v1 / v2 由参数 `lang` 决定）
     Script,
+    /// 扩展动作：`value` 是扩展 ID，`params` 是扩展的用户参数（见 `crate::extensions`）
+    Extension,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 6] = [
+    pub const ALL: [ActionKind; 7] = [
         ActionKind::Run,
         ActionKind::Url,
         ActionKind::Keys,
         ActionKind::Text,
         ActionKind::Builtin,
         ActionKind::Script,
+        ActionKind::Extension,
     ];
 
     pub fn label(self) -> &'static str {
@@ -358,6 +361,7 @@ impl ActionKind {
             ActionKind::Text => "发送文本",
             ActionKind::Builtin => "内置动作",
             ActionKind::Script => "运行脚本",
+            ActionKind::Extension => "扩展动作",
         })
     }
 
@@ -372,6 +376,7 @@ impl ActionKind {
             ActionKind::Text => "直接当键盘输入打出去，支持中文和占位符（{selection} / {clipboard} / {ahkvar:A_Now}）；要按回车 / Tab / 退格就写 {Enter} / {Tab} / {Backspace}，打大括号本身写 {{ 和 }}",
             ActionKind::Builtin => "从动作库里挑一个；带参数的可以在这里改",
             ActionKind::Script => "AutoHotkey v1 / v2 代码，直接在这里写（也可以先粘过来）",
+            ActionKind::Extension => "从「设置 → 扩展中心」已启用的扩展里挑一个，再填它的参数",
         })
     }
 
@@ -547,6 +552,7 @@ impl ActionStep {
     pub fn is_ready(&self) -> bool {
         match self.kind {
             ActionKind::Builtin => crate::actions::is_known(&self.value),
+            ActionKind::Extension => crate::extensions::enabled(self.value.trim()).is_some(),
             _ => !self.value.trim().is_empty(),
         }
     }
@@ -576,6 +582,11 @@ impl ActionStep {
         let value = self.value.trim();
         if value.is_empty() {
             self.kind.label().to_string()
+        } else if self.kind == ActionKind::Extension {
+            let name = crate::extensions::get(value)
+                .map(|ext| ext.name().to_string())
+                .unwrap_or_else(|| value.to_string());
+            format!("{} · {}", self.kind.label(), name)
         } else {
             format!("{} · {}", self.kind.label(), value)
         }

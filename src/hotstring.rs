@@ -374,6 +374,12 @@ fn describe(item: &settings::ItemSetting) -> (String, String) {
             let lines = value.lines().filter(|line| !line.trim().is_empty()).count();
             (format!("运行脚本（{lines} 行）"), String::new())
         }
+        ActionKind::Extension => {
+            let name = crate::extensions::get(value)
+                .map(|ext| ext.name().to_string())
+                .unwrap_or_else(|| value.to_string());
+            (format!("扩展：{name}"), String::new())
+        }
     }
 }
 

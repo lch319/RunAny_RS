@@ -26,6 +26,14 @@ pub enum Ask {
     DeleteScripts(Vec<(String, String)>),
     /// 发现新版本：问要不要去下载
     DownloadUpdate { version: String, url: String },
+    /// 卸载一个扩展（连同 `extensions/<目录>` 一起删）
+    DeleteExtension { id: String, name: String },
+    /// 启用一个申请了权限的扩展：确认后才记下同意并启用
+    EnableExtension {
+        id: String,
+        name: String,
+        permissions: Vec<String>,
+    },
 }
 
 impl Ask {
@@ -34,6 +42,8 @@ impl Ask {
         match self {
             Ask::DeleteItems(_) | Ask::DeleteScripts(_) => crate::i18n::t("删除"),
             Ask::DownloadUpdate { .. } => crate::i18n::t("下载"),
+            Ask::DeleteExtension { .. } => crate::i18n::t("卸载"),
+            Ask::EnableExtension { .. } => crate::i18n::t("启用"),
         }
     }
 
@@ -50,6 +60,34 @@ impl Ask {
             }
             Ask::DownloadUpdate { version, .. } => {
                 format!("发现新版本 {}，现在下载吗？", version)
+            }
+            Ask::DeleteExtension { name, .. } => {
+                if crate::i18n::is_english() {
+                    format!(
+                        "Remove extension \"{name}\"? Its folder under extensions/ will be deleted from disk."
+                    )
+                } else {
+                    format!("确认卸载扩展「{name}」吗？它在 extensions/ 下的文件夹会从磁盘上删掉。")
+                }
+            }
+            Ask::EnableExtension {
+                name, permissions, ..
+            } => {
+                let labels: Vec<String> = permissions
+                    .iter()
+                    .map(|perm| crate::extensions::permission_label(perm))
+                    .collect();
+                if crate::i18n::is_english() {
+                    format!(
+                        "Extension \"{name}\" requests: {}.\nScripts run on this computer with your account; enable it only if you trust the source.\nEnable it?",
+                        labels.join(", ")
+                    )
+                } else {
+                    format!(
+                        "扩展「{name}」申请以下权限：{}。\n脚本会以你的身份在本机运行，请确认来源可信。\n确认启用吗？",
+                        labels.join("、")
+                    )
+                }
             }
         }
     }
@@ -93,7 +131,16 @@ pub fn ask(what: Ask, cx: &mut App) {
     FROZEN.with(|slot| slot.set(caller));
     crate::win32::enable_window(caller, false);
 
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    // 权限说明可能有几行：按行数把弹窗撑高一点（默认 168 只够三行小字）
+    let line_count = message.lines().count();
+    let height = if line_count > 5 {
+        248.
+    } else if line_count > 3 {
+        216.
+    } else {
+        HEIGHT
+    };
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(height)), cx);
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -102,7 +149,7 @@ pub fn ask(what: Ask, cx: &mut App) {
             kind: gpui::WindowKind::Normal,
             is_resizable: false,
             is_movable: true,
-            window_min_size: Some(size(px(WIDTH), px(HEIGHT))),
+            window_min_size: Some(size(px(WIDTH), px(height))),
             focus: true,
             show: true,
             window_background: gpui::WindowBackgroundAppearance::Opaque,
@@ -250,6 +297,18 @@ fn run(ask: Ask, cx: &mut App) {
                 if let Err(err) = std::fs::remove_file(&path) {
                     eprintln!("[popup-menu] 删除脚本失败 {}：{err}", path);
                 }
+            }
+            cx.refresh_windows();
+        }
+        Ask::DeleteExtension { id, .. } => {
+            if let Err(err) = crate::extensions::uninstall(&id) {
+                eprintln!("[popup-menu] 卸载扩展失败 {id}：{err}");
+            }
+            cx.refresh_windows();
+        }
+        Ask::EnableExtension { id, .. } => {
+            if let Err(err) = crate::extensions::set_enabled_confirming(&id, true) {
+                eprintln!("[popup-menu] 启用扩展失败 {id}：{err}");
             }
             cx.refresh_windows();
         }

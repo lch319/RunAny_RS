@@ -4445,8 +4445,10 @@ name = "runany_rs"
 version = "0.3.8"
 dependencies = [
  "async-channel",
+ "crc32fast",
  "embed-resource",
  "fancy-regex",
+ "flate2",
  "gpui-ce",
  "gpui_ce_platform",
  "image",

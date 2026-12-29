@@ -143,6 +143,18 @@ RunAny_RS.exe --settings 常规         # 直接落到某一页（中英文都�
 
 已经有实例在运行时不会重启，命令会转交给正在运行的实例。
 
+## 扩展中心
+
+菜单项的动作可以来自**扩展**：在 **设置 → 扩展中心** 里安装、启用，然后在菜单项编辑器里把动作类型选成「扩展动作」即可，参数表单会按扩展声明自动生成。
+
+- **无代码 JSON 动作**：一个 `manifest.json` 组合现有动作（运行程序 / 打开网址 / 发送按键 / 发送文本 / 内置动作），`params` 暴露参数，模板里用 `{params.键}` 引用。
+- **脚本扩展**：任意解释器（Python / AutoHotkey / PowerShell / Node …），上下文 JSON 走 stdin（同时写到临时文件，路径在 `RUNANY_EXT_CONTEXT` 且作为最后一个参数传入），stdout 输出一行 JSON：`{"ok": true, "message": "提示", "clipboard": "..."}`；自带超时与进程树清理。
+- **权限确认**：脚本扩展声明的权限（网络 / 文件 / 剪贴板 / 启动程序 / 系统命令）首次启用时弹窗列出并确认。
+- **在线扩展**：从索引（默认本仓库 `extensions/index.json`）搜索、一键安装 / 更新，校验 sha256；也支持导入 zip、从文件夹安装、卸载。
+- **开发者模式**：一键生成动作 / 脚本模板，保存后热重载；「最近运行」记录每次脚本执行结果与耗时。
+
+详细规范见 [docs/extensions.md](docs/extensions.md)，官方示例在 [extensions/examples](extensions/examples)。
+
 ## 和原版 RunAny 的区别
 
 | | 原版 RunAny | **RunAny_RS** |

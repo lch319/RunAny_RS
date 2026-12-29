@@ -953,6 +953,40 @@ impl ItemEditor {
                 }
             }
 
+            // 扩展动作的文本 / 数字参数：按 manifest.params 动态建输入框
+            if action.kind == ActionKind::Extension {
+                if let Some(ext) = crate::extensions::enabled(action.value.trim()) {
+                    for param in &ext.manifest.params {
+                        let kind = param.normalized_kind();
+                        if kind != "text" && kind != "number" {
+                            continue;
+                        }
+                        let initial = action
+                            .params
+                            .get(&param.key)
+                            .cloned()
+                            .unwrap_or_else(|| param.effective_default());
+                        let placeholder = if param.placeholder.trim().is_empty() {
+                            param.display_label()
+                        } else {
+                            param.placeholder.clone()
+                        };
+                        let input = cx.new(|cx| TextInput::new(initial, placeholder, 11.5, cx));
+                        let seen: Rc<Cell<Option<String>>> = Rc::new(Cell::new(None));
+                        let key_name = param.key.clone();
+                        let entity = input.clone();
+                        extra_subs.push(cx.observe(&entity, move |view, input, cx| {
+                            let text = input.read(cx).text();
+                            if seen.replace(Some(text.clone())).as_deref() == Some(text.as_str()) {
+                                return;
+                            }
+                            view.set_action_param(index, &key_name, text, cx);
+                        }));
+                        self.param_inputs.insert((index, param.key.clone()), input);
+                    }
+                }
+            }
+
             // 脚本动作：一段代码用一个多行框写
             if action.kind == ActionKind::Script {
                 let area = cx.new(|cx| {
@@ -1179,6 +1213,14 @@ impl ItemEditor {
                     {
                         step.value = BuiltinAction::default().key().to_string();
                     }
+                    // 换成扩展动作时，原来的值（内置动作 id 之类）几乎不可能是扩展 id：
+                    // 认不出来就清空，让用户从列表里挑
+                    if kind == ActionKind::Extension
+                        && crate::extensions::enabled(step.value.trim()).is_none()
+                    {
+                        step.value.clear();
+                        step.params.clear();
+                    }
                 }
             },
             cx,
@@ -1186,6 +1228,286 @@ impl ItemEditor {
         self.rows_key = (String::new(), usize::MAX);
         self.sync_rows(cx);
         cx.notify();
+    }
+
+    /// 选中一个扩展：写入扩展 ID，参数重置为 manifest 里的默认值。
+    fn set_extension_id(&mut self, index: usize, id: &str, cx: &mut Context<Self>) {
+        let Some(ext) = crate::extensions::enabled(id) else {
+            return;
+        };
+        self.flush_action_values(cx);
+        let mut params = std::collections::BTreeMap::new();
+        for param in &ext.manifest.params {
+            params.insert(param.key.clone(), param.effective_default());
+        }
+        let id = ext.id().to_string();
+        self.apply_field(
+            move |item| {
+                if let Some(step) = item.actions.get_mut(index) {
+                    step.kind = ActionKind::Extension;
+                    step.value = id;
+                    step.params = params;
+                }
+            },
+            cx,
+        );
+        self.rows_key = (String::new(), usize::MAX);
+        self.sync_rows(cx);
+        cx.notify();
+    }
+
+    /// 扩展动作的配置块：选扩展 + 按 manifest 动态生成参数表单。
+    fn extension_block(
+        &self,
+        index: usize,
+        action: &ActionStep,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current_id = action.value.trim().to_string();
+        let all = crate::extensions::list();
+        let enabled: Vec<crate::extensions::Extension> = all
+            .iter()
+            .filter(|ext| ext.is_valid() && ext.enabled)
+            .cloned()
+            .collect();
+
+        let mut column = div().flex().flex_col().gap(px(5.)).flex_1().min_w_0();
+
+        // 选扩展：已启用的扩展排成一行胶囊
+        let mut chips = div().flex().flex_wrap().items_center().gap(px(3.));
+        for ext in &enabled {
+            let selected = ext.id() == current_id;
+            let id = ext.id().to_string();
+            let title = format!("{}  v{}", ext.name(), ext.manifest.version);
+            chips = chips.child(
+                div()
+                    .id(SharedString::from(format!("ext-pick-{index}-{id}")))
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .text_size(px(10.5))
+                    .cursor_pointer()
+                    .when(selected, |style| {
+                        style.bg(theme::accent_soft()).text_color(theme::accent())
+                    })
+                    .when(!selected, |style| {
+                        style
+                            .bg(theme::track())
+                            .text_color(theme::ui_text_secondary())
+                            .hover(|style| style.bg(theme::surface_hover()))
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_extension_id(index, &id, cx);
+                        window.refresh();
+                    }))
+                    .child(title),
+            );
+        }
+        if enabled.is_empty() {
+            column = column.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(crate::i18n::t("还没有启用的扩展：打开「设置 → 扩展中心」安装并启用扩展")),
+            );
+            return column.into_any_element();
+        }
+        column = column.child(chips);
+
+        if current_id.is_empty() {
+            column = column.child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(crate::i18n::t("点上面的扩展选中它；参数会自动出现在下面")),
+            );
+            return column.into_any_element();
+        }
+
+        let Some(ext) = crate::extensions::get(&current_id) else {
+            column = column.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme::danger())
+                    .child(format!(
+                        "{}：{current_id}",
+                        crate::i18n::t("找不到这个扩展（可能已被卸载）")
+                    )),
+            );
+            return column.into_any_element();
+        };
+        if let Some(error) = &ext.error {
+            column = column.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme::danger())
+                    .child(format!("{}：{error}", crate::i18n::t("扩展加载失败"))),
+            );
+            return column.into_any_element();
+        }
+        if !ext.enabled {
+            column = column.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme::accent())
+                    .child(format!(
+                        "{}「{}」{}",
+                        crate::i18n::t("扩展"),
+                        ext.name(),
+                        crate::i18n::t("还没启用（设置 → 扩展中心）")
+                    )),
+            );
+            return column.into_any_element();
+        }
+
+        // 扩展信息：描述 + 类型
+        let mut info = format!("{} · {}", ext.kind_label(), ext.manifest.version);
+        if !ext.manifest.description.trim().is_empty() {
+            info.push_str(" · ");
+            info.push_str(ext.manifest.description.trim());
+        }
+        column = column.child(
+            div()
+                .text_size(px(9.5))
+                .text_color(theme::ui_text_tertiary())
+                .child(info),
+        );
+
+        // 参数表单
+        if ext.manifest.params.is_empty() {
+            column = column.child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(crate::i18n::t("这个扩展没有可填的参数")),
+            );
+        }
+        for param in &ext.manifest.params {
+            let kind = param.normalized_kind();
+            let current = action
+                .params
+                .get(&param.key)
+                .cloned()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| param.effective_default());
+            let control: AnyElement = match kind {
+                "select" => {
+                    let mut chips = div().flex().flex_wrap().items_center().gap(px(3.));
+                    for option in &param.options {
+                        let selected = current == option.value;
+                        let key = param.key.clone();
+                        let value = option.value.clone();
+                        chips = chips.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "ext-ep-{index}-{}-{value}",
+                                    param.key
+                                )))
+                                .px(px(7.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .text_size(px(10.5))
+                                .cursor_pointer()
+                                .when(selected, |style| {
+                                    style.bg(theme::accent_soft()).text_color(theme::accent())
+                                })
+                                .when(!selected, |style| {
+                                    style
+                                        .bg(theme::track())
+                                        .text_color(theme::ui_text_secondary())
+                                        .hover(|style| style.bg(theme::surface_hover()))
+                                })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.set_action_param(index, &key, value.clone(), cx);
+                                    cx.notify();
+                                    window.refresh();
+                                }))
+                                .child(option.label.clone()),
+                        );
+                    }
+                    chips.into_any_element()
+                }
+                "bool" => {
+                    let on = matches!(current.as_str(), "1" | "true" | "on");
+                    let key = param.key.clone();
+                    div()
+                        .id(SharedString::from(format!("ext-eb-{index}-{}", param.key)))
+                        .px(px(7.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .text_size(px(10.5))
+                        .cursor_pointer()
+                        .when(on, |style| {
+                            style.bg(theme::accent_soft()).text_color(theme::accent())
+                        })
+                        .when(!on, |style| {
+                            style
+                                .bg(theme::track())
+                                .text_color(theme::ui_text_secondary())
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.set_action_param(
+                                index,
+                                &key,
+                                if on { "0" } else { "1" }.to_string(),
+                                cx,
+                            );
+                            cx.notify();
+                            window.refresh();
+                        }))
+                        .child(if on {
+                            crate::i18n::t("开")
+                        } else {
+                            crate::i18n::t("关")
+                        })
+                        .into_any_element()
+                }
+                _ => {
+                    // text / number：输入框在 sync_rows 里按 manifest 建好
+                    match self.param_inputs.get(&(index, param.key.clone())) {
+                        Some(input) => text_box(input, 0.),
+                        None => div().into_any_element(),
+                    }
+                }
+            };
+            let mut label = param.display_label();
+            if kind == "number" {
+                match (param.min, param.max) {
+                    (Some(min), Some(max)) => {
+                        label.push_str(&format!(" ({min}–{max})"));
+                    }
+                    (Some(min), None) => label.push_str(&format!(" (≥{min})")),
+                    (None, Some(max)) => label.push_str(&format!(" (≤{max})")),
+                    _ => {}
+                }
+            }
+            column = column.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .w(px(76.))
+                            .flex_none()
+                            .text_size(px(10.5))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(label),
+                    )
+                    .child(div().flex_1().min_w_0().child(control)),
+            );
+        }
+        if ext.is_script() {
+            column = column.child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(crate::i18n::t(
+                        "脚本扩展：运行时会收到参数 / 选中内容 / 剪贴板组成的 JSON 上下文，输出一行 JSON 作为结果",
+                    )),
+            );
+        }
+        column.into_any_element()
     }
 
     /// 内置动作的配置块：当前是哪一条 + 「换一个…」+ 它的参数。
@@ -4767,6 +5089,8 @@ impl ItemEditor {
             self.builtin_param_block(index, action, cx)
         } else if action.kind == ActionKind::Script {
             self.script_block(index, action, cx)
+        } else if action.kind == ActionKind::Extension {
+            self.extension_block(index, action, cx)
         } else if let Some(row) = self.rows.get(index) {
             let mut line = div()
                 .flex_1()

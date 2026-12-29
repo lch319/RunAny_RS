@@ -23,6 +23,7 @@ mod quick_search;
 mod cursor;
 mod drop_add;
 mod everything;
+mod extensions;
 mod web_icon;
 mod file_icon;
 mod floating;

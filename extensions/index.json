@@ -1,0 +1,39 @@
+{
+  "api": 1,
+  "extensions": [
+    {
+      "id": "runany.bing-search",
+      "name": "必应搜索",
+      "version": "1.0.0",
+      "author": "RunAny_RS",
+      "description": "把选中内容（或你填的关键词）丢给必应搜索",
+      "tags": [
+        "搜索",
+        "网络"
+      ],
+      "categories": [
+        "示例"
+      ],
+      "download": "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/packages/runany.bing-search-1.0.0.zip",
+      "sha256": "2f1998ddc1b9230d9d454e0c94a35954a311284aa097222780171e420288dd1d",
+      "homepage": "https://github.com/lch319/RunAny_RS"
+    },
+    {
+      "id": "runany.hello-script",
+      "name": "脚本扩展示例",
+      "version": "1.0.0",
+      "author": "RunAny_RS",
+      "description": "Python 脚本示例：读上下文 JSON，输出提示并把结果写进剪贴板",
+      "tags": [
+        "脚本",
+        "示例"
+      ],
+      "categories": [
+        "示例"
+      ],
+      "download": "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/packages/runany.hello-script-1.0.0.zip",
+      "sha256": "e2684c74c2ca0b6fbec978b9fc32316387f51b01710e7cfd034adfae62a2a34f",
+      "homepage": "https://github.com/lch319/RunAny_RS"
+    }
+  ]
+}

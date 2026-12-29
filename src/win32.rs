@@ -1678,6 +1678,40 @@ mod imp {
         (len > 0).then(|| String::from_utf16_lossy(&buffer[..len]))
     }
 
+    /// 弹「选择 zip 文件」对话框（导入扩展包用）。
+    pub fn pick_zip_file() -> Option<String> {
+        in_dialog_thread(pick_zip_file_dialog)
+    }
+
+    fn pick_zip_file_dialog() -> Option<String> {
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
+            OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+
+        let filter: Vec<u16> = if crate::i18n::is_english() {
+            "Extension package (*.zip)\0*.zip\0All files (*.*)\0*.*\0\0"
+        } else {
+            "扩展包 (*.zip)\0*.zip\0所有文件 (*.*)\0*.*\0\0"
+        }
+        .encode_utf16()
+        .collect();
+        let mut buffer = [0u16; 1024];
+        let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.lpstrFilter = filter.as_ptr();
+        dialog.lpstrFile = buffer.as_mut_ptr();
+        dialog.nMaxFile = buffer.len() as u32;
+        dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY
+            | OFN_NOCHANGEDIR;
+        let opened = unsafe { GetOpenFileNameW(&mut dialog) };
+        if opened == 0 {
+            return None;
+        }
+        let len = buffer.iter().position(|&unit| unit == 0).unwrap_or(0);
+        (len > 0).then(|| String::from_utf16_lossy(&buffer[..len]))
+    }
+
     /// 弹「选择文件夹」对话框（导入原版插件目录用）。
     pub fn pick_folder() -> Option<String> {
         in_dialog_thread(pick_folder_dialog)
@@ -6634,7 +6668,7 @@ pub use imp::{
     clipboard_has_files, clipboard_has_image, clipboard_image_size,
     clipboard_sequence, cursor_position, font_families, foreground_window, hide_window,
     icon_pixels, is_desktop_window, is_maximized, left_button_down, local_time, move_window, native_round_corners, pinyin_initial,
-    pick_image_file, pick_program_file, pick_ini_file, pick_script_file, decode_ansi, raise_above, raise_window, read_clipboard_files, read_clipboard_text,
+    pick_image_file, pick_program_file, pick_ini_file, pick_script_file, pick_zip_file, decode_ansi, raise_above, raise_window, read_clipboard_files, read_clipboard_text,
     bring_to_front, restore_clipboard, client_size,
     restore_window, screen_color_at_cursor, send_keys, send_text, set_foreground,
     set_rounded_corners, disable_dwm_round_corners, clear_window_region, set_window_opacity, show_window, snapshot_clipboard, start_system_drag,
@@ -6936,6 +6970,11 @@ pub fn pick_image_file() -> Option<String> {
 
 #[cfg(not(windows))]
 pub fn pick_script_file() -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn pick_zip_file() -> Option<String> {
     None
 }
 

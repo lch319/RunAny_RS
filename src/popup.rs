@@ -3748,6 +3748,14 @@ fn run_actions(
     if actions.is_empty() {
         return;
     }
+    // 无代码扩展动作先展开成普通动作序列（执行的仍是同一套代码）；
+    // 脚本扩展保持原样，由 `execute_step` 丢到后台线程跑。
+    let actions: Vec<ActionStep> = actions
+        .iter()
+        .flat_map(|step| {
+            crate::extensions::resolve_steps(step).unwrap_or_else(|| vec![step.clone()])
+        })
+        .collect();
     cx.spawn(async move |cx| {
         for (index, step) in actions.iter().enumerate() {
             if step.kind.needs_focus_back() && !(eager && index == 0) {
@@ -3798,15 +3806,24 @@ fn run_actions(
 /// 和菜单里执行走的是同一段代码：占位符展开、程序解析、按键发送全一致，
 /// 差别只在于不抓选中内容（`append_selection = false`）。
 pub fn test_run_step(cx: &mut App, step: &ActionStep) -> Result<(), String> {
+    // 无代码扩展：展开成普通动作逐个跑（不经过 run_actions 的展平）
+    if step.kind == ActionKind::Extension {
+        if let Some(steps) = crate::extensions::resolve_steps(step) {
+            for sub in steps {
+                execute_step(cx, &sub, false)?;
+            }
+            return Ok(());
+        }
+    }
     execute_step(cx, step, false)
 }
 
-fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Result<(), String> {
+pub(crate) fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Result<(), String> {
     // 占位符在**执行的这一刻**才替换：`{clipboard}` 这类要取实时值。
     // 内置动作的值是动作 key，替换了反而认不出来，所以它不参与。
     // 脚本是**代码**：`{...}` 在 AHK 里是对象字面量 / 热键语法，不能整套替换；
     // 但 RunAny 的 `%getZz%` 必须认（用户从 RunAny 导进来的脚本里到处是它）。
-    let value = if step.kind == ActionKind::Builtin {
+    let value = if matches!(step.kind, ActionKind::Builtin | ActionKind::Extension) {
         step.value.trim().to_string()
     } else if step.kind == ActionKind::Script {
         crate::placeholders::expand_runany(step.value.trim())
@@ -3951,7 +3968,65 @@ fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bool) -> Resu
             let lang = crate::actions::ScriptLang::from_key(step.param("lang").unwrap_or("v1"));
             crate::actions::run_script(value, lang)
         }
+        ActionKind::Extension => run_extension(cx, value, step),
     }
+}
+
+/// 执行一条扩展动作。
+///
+/// - 无代码扩展正常情况下已被 `run_actions` 展平成普通步骤；走到这里说明是
+///   单独测试，按顺序同步跑一遍子步骤即可。
+/// - 脚本扩展：后台线程跑（带超时 + 杀进程树），结果回到界面线程后写剪贴板 / 弹提示。
+fn run_extension(cx: &mut App, id: &str, step: &ActionStep) -> Result<(), String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(crate::i18n::t("还没选择扩展").to_string());
+    }
+    let Some(ext) = crate::extensions::enabled(id) else {
+        let reason = match crate::extensions::get(id) {
+            Some(found) if found.error.is_some() => {
+                let detail = found.error.unwrap_or_default();
+                if crate::i18n::is_english() {
+                    format!("Extension \"{id}\" failed to load: {detail}")
+                } else {
+                    format!("扩展「{id}」加载失败：{detail}")
+                }
+            }
+            Some(_) => {
+                if crate::i18n::is_english() {
+                    format!("Extension \"{id}\" is disabled (Settings → Extensions)")
+                } else {
+                    format!("扩展「{id}」还没启用（设置 → 扩展中心）")
+                }
+            }
+            None => {
+                if crate::i18n::is_english() {
+                    format!("Extension \"{id}\" is not installed (Settings → Extensions)")
+                } else {
+                    format!("找不到扩展「{id}」（设置 → 扩展中心）")
+                }
+            }
+        };
+        return Err(reason);
+    };
+    if !ext.is_script() {
+        let steps = crate::extensions::resolve_steps(step)
+            .ok_or_else(|| crate::i18n::t("扩展动作配置无效").to_string())?;
+        for sub in steps {
+            execute_step(cx, &sub, false)?;
+        }
+        return Ok(());
+    }
+    let params = step.params.clone();
+    cx.spawn(async move |cx| {
+        let outcome = cx
+            .background_executor()
+            .spawn(async move { crate::extensions::run_script(&ext, &params) })
+            .await;
+        let _ = cx.update(|app| crate::extensions::apply_outcome(app, &outcome));
+    })
+    .detach();
+    Ok(())
 }
 
 /// 内置动作：都是本程序自己的事，所以直接在这里分发。

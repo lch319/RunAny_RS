@@ -1,0 +1,31 @@
+{
+  "id": "runany.hello-script",
+  "name": "脚本扩展示例",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "RunAny_RS",
+  "description": "Python 脚本示例：读上下文 JSON，输出提示并把结果写进剪贴板",
+  "tags": [
+    "脚本",
+    "示例"
+  ],
+  "permissions": [
+    "clipboard"
+  ],
+  "params": [
+    {
+      "key": "name",
+      "label": "称呼",
+      "type": "text",
+      "default": "RunAny",
+      "placeholder": "输入称呼"
+    }
+  ],
+  "script": {
+    "command": [
+      "python",
+      "main.py"
+    ],
+    "timeout_ms": 8000
+  }
+}
