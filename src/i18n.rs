@@ -1142,12 +1142,27 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
             "Follow global: uses Behavior → Hold modifier + click menu item (Ctrl / Shift / Alt / middle mouse).",
         );
         m.insert("触发快捷键 / 局部快捷键", "Trigger hotkeys / local hotkeys");
+        m.insert("选项", "Options");
+        m.insert("收起选项", "Hide options");
+        m.insert("测试运行", "Test run");
+        m.insert("测试用「选中文字」（留空 = 当前剪贴板文本）", "Test selection text (empty = clipboard)");
+        m.insert("点扩展行上的「测试运行」会拿这里的文字当选中内容跑一遍（不会真的复制 / 粘贴结果，只显示返回值；留空用剪贴板文本）", "Test run passes this text as the selection to the script (it does not apply copy/paste results, only shows the return value; empty = clipboard text)");
+        m.insert("自动探测", "Auto detect");
+        m.insert("（密钥）", " (secret)");
+        m.insert("密钥只保存在本机 extensions-secrets.json：不进菜单文件，也不随设置备份 / 同步", "Secrets are stored only in the local extensions-secrets.json: not in menu files, not in settings backups/sync");
+        m.insert("无代码扩展没有脚本可测：到菜单项编辑器里点动作上的 ▶ 测试", "No-code extensions have no script to test: use the ▶ button on the action in the item editor");
+        m.insert("正在运行…", "Running…");
+        m.insert("成功", "OK");
+        m.insert("失败", "Failed");
+        m.insert("执行成功（没有返回值，可能只产生了宿主调用）", "Succeeded (no return value; host calls may have had side effects)");
+        m.insert("已复制结果", "Result copied");
+        m.insert("粘贴失败", "Paste failed");
         m.insert("让 AI 帮你写扩展", "Let AI write an extension");
         m.insert("复制 AI 提示词", "Copy AI prompt");
         m.insert("已复制 AI 提示词", "AI prompt copied");
         m.insert("字", "chars");
         m.insert("，粘贴给 AI 并在末尾补上你的需求", "; paste it to your AI and add your request at the end");
-        m.insert("提示词里已经写好 manifest 格式、参数类型、动作步骤、脚本 JSON 协议、权限和两个完整示例；拿到回复后把文件放进 extensions/<目录>/（或打成 zip 导入），点启用，再到菜单项编辑器里选「扩展动作」", "The prompt already covers the manifest format, parameter types, action steps, the script JSON protocol, permissions and two complete examples. After the AI replies, put the files under extensions/<folder>/ (or zip them and import), enable the extension, then pick Extension in the item editor.");
+        m.insert("提示词里已经写好 manifest 格式、参数与选项（含 secret / path）、requires 门禁、内嵌 JS 运行时与宿主 API、结果管道 after、权限和完整示例；拿到回复后把文件放进 extensions/<目录>/（或打成 zip / .runaext 导入），点启用，再到菜单项编辑器里选「扩展动作」", "The prompt covers the manifest format, params and options (secret / path), requires gating, the embedded JS runtime and host API, the after result pipeline, permissions and complete examples. After the AI replies, put the files under extensions/<folder>/ (or zip / .runaext and import), enable the extension, then pick Extension in the item editor.");
         m.insert("复制提示词发给 AI（ChatGPT / DeepSeek / Kimi / Claude…），把末尾的【我的需求】改成你想要的，AI 会按规范输出 manifest.json 和脚本", "Copy the prompt to your AI (ChatGPT / DeepSeek / Kimi / Claude…), replace the request at the end, and it will output a spec-compliant manifest.json and scripts");
         m.insert("扩展动作", "Extension");
         m.insert("扩展中心", "Extensions");
@@ -1186,7 +1201,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("搜索在线扩展：名字、作者、标签…", "Search online extensions: name, author, tag…");
         m.insert("新扩展名（英文，如 my-search）", "New extension name (ASCII, e.g. my-search)");
         m.insert("开发者模式", "Developer mode");
-        m.insert("打开后可以一键生成扩展骨架（无代码 JSON 动作 / Python 脚本模板）", "Lets you generate extension skeletons (no-code JSON action / Python script templates)");
+        m.insert("打开后可以一键生成扩展骨架（无代码 JSON 动作 / 内嵌 JS 脚本模板），还可以填测试用选中文字试跑", "Lets you generate extension skeletons (no-code JSON action / embedded JS script templates) and test-run them with sample selection text");
         m.insert("新建动作模板", "New action template");
         m.insert("新建脚本模板", "New script template");
         m.insert("开发者", "Developer");

@@ -205,3 +205,68 @@ Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或�
 设置 → 扩展中心 → **让 AI 帮你写扩展** →「复制 AI 提示词」，把整段发给常用的 AI（ChatGPT / Claude / DeepSeek / Kimi 等），再把末尾的【我的需求】改成你想要的功能；AI 会按本规范输出 `manifest.json`（和脚本文件）。
 
 提示词原文见 [extensions-ai-prompt.md](extensions-ai-prompt.md)（同一份内容也嵌在 exe 里，离线可用）。它已经写好了 manifest 字段、参数类型、模板占位符、动作步骤、脚本 JSON 协议、权限、两个完整示例和输出要求，你只需要描述需求。
+
+## 7. 内嵌 JS 脚本（推荐，无需安装解释器）
+
+`script.runtime: "js"`：程序内置 QuickJS 引擎，直接写 JS 即可（`script.code` 内联，或 `script.main: "main.js"` 读扩展目录文件）。
+同步执行（不支持 `await` / `Promise`），代码可以 `return`；超时由 `timeout_ms` 控制（默认 8000，到点强制中断）。
+
+- 返回值：字符串 / 数字 → 当作 `result`（按 `after` 处理）；对象 `{ ok, result, message, clipboard, error }` → 同外部脚本协议；不返回 → 只靠宿主调用；抛异常 → 自动作为失败提示（带前几行堆栈）。
+- 宿主对象 `runany`：`input`（`text` 已收窄 / `fullText` / `clipboard` / `files`）、`params`、`options`、`context`；`copy` / `paste` / `readClipboard`（需 `clipboard` 权限）；`fetch(url,{method,headers,body,timeout})`（需 `network`，同步，返回 `{status,ok,data,contentType,text(),json()}`）；`run(cmd,args,opts)`（需 `shell`）；`spawn(cmd,args)`（需 `run`）；`openUrl` / `openPath(path,{reveal})` / `notify` / `log` / `sleep`；`fs.exists/readText/writeText`（需 `files`）；`storage.get/set/remove/keys/clear`；`dataDir` / `cacheDir` / `extDir`。
+- **权限会真的检查**：没在 `permissions` 里声明的宿主调用会直接抛错（`runany.fetch 需要权限「network」`）。外部解释器脚本仍沿用「声明 + 启用前确认」。
+- 外部解释器（`script.command`）继续可用；`script.command` 与 `runtime: "js"` 不能同时生效（`runtime: "js"` 时忽略 command）。
+- 脚本上下文 JSON 同样多了 `options`、`selection_full`、`input`、`paths` 字段（外部脚本也能读 `options`）。
+
+## 8. 扩展级选项 `options`
+
+与 `params`（每个菜单项各自一份）不同，`options` 是**扩展全局**、在设置 → 扩展中心 → 该扩展 →「选项」里填一次的配置：
+
+```json
+"options": [
+  { "key": "api_key", "label": "API Key", "type": "secret" },
+  { "key": "exe", "label": "程序路径", "type": "path", "detect": { "env": ["MYTOOL_EXE"], "executable": "mytool.exe", "candidates": ["%LOCALAPPDATA%\\MyTool\\mytool.exe"] } },
+  { "key": "lang", "label": "语言", "type": "select", "options": ["zh", {"value":"en","label":"English"}], "default": "zh" },
+  { "key": "count", "label": "数量", "type": "range", "min": 1, "max": 20, "step": 1, "default": 5 },
+  { "key": "verbose", "label": "详细输出", "type": "bool", "default": false }
+]
+```
+
+- 类型：`text` / `secret` / `path` / `number` / `range` / `bool` / `select`（`key` 也可以写 `identifier`，类型名也接受 `multiple` / `boolean` 等别名）。
+- **`secret`** 的值存在 exe 同目录的 `extensions-secrets.json`，**不进 `settings.json`、不进菜单 `.runa`、不随设置备份**；普通值存在 `extensions-state.json`。
+- **`path`** 有「选择…」「自动探测」按钮；`detect` 依次试：环境变量 → `candidates` → 注册表 `App Paths`（HKCU/HKLM）→ PATH / 程序索引（`executable` / `app_names`）。
+- 值支持 `%ENV%` / `{env:NAME}` 占位符展开；JS / 外部脚本里从 `options`（或 `runany.options`）按字符串读取。
+
+## 9. `requires` / `regex` 显示门禁与文本收窄
+
+```json
+"requires": ["text"],
+"regex": "https?://(\\S+)"
+```
+
+- `requires` 支持：`text`、`url`（选区里提取第一个网址，`www.` 补 `http://`）、`isurl`（整段就是一个网址）、`email`（提取邮箱）、`path` / `file` / `folder`（存在的路径 / 文件 / 文件夹）、`paste`、`!xxx`（取反）、`option-键=值`（选项满足才显示，值可省略表示开/非空）。
+- 不满足时：**菜单里这一项自动隐藏**；通过热键直接执行会弹提示说明原因（如「需要选中内容里包含网址」）。
+- 收窄结果作为 `selection`（JS 的 `runany.input.text`）；完整原文在 `selection_full` / `runany.input.fullText`。`regex` 优先取第 1 个捕获组，否则取整个匹配。
+
+## 10. 结果管道 `after`
+
+`"after": "auto" | "show-result" | "copy-result" | "paste-result" | "preview-result"`
+
+- `auto`（默认）：老行为（`message` 弹提示、`clipboard` 写剪贴板；外部脚本纯文本 stdout 当提示）。
+- `show-result`：`result` 当提示文字（≤300 字）。
+- `copy-result`：`result` 写剪贴板（没 `message` 时提示「已复制结果」）。
+- `paste-result`：`result` 通过剪贴板粘贴到前台窗口（自动还原剪贴板）。
+- `preview-result`：多行结果气泡（贴在光标旁，最多约 24 行 × 120 字，6 秒后自动收起）。
+- 响应 JSON 新增 `"result"` 字段（字符串 / 数字 / 对象均可，对象会序列化为 JSON 文本）；外部脚本在 `copy/paste/preview` 模式下输出的纯文本 stdout 也会被当作 `result`。
+
+## 11. 图标、多语言、作者、版本
+
+- `icon`：`text:译`（≤2 字）/ 内联 `<svg …>`（≤16 KB）/ 扩展目录内图片相对路径 / `iconify:<set>:<name>`（自动拉取并缓存到 `Icon/ext/`，失败回退首字）。扩展中心列表和菜单编辑器的扩展胶囊都会显示图标。
+- `name` / `description` / `params[].label` / `options[].label` / select 的 `label` 支持多语言映射 `{ "zh-CN": "中文", "en": "English" }`，随界面语言自动选。
+- `author` 支持 `"名字"` 或 `{ "name": "...", "url": "..." }`。
+- `min_version`：低于该版本时拒绝加载并提示升级（如 `"0.3.9"`）。
+
+## 12. 安装与开发辅助
+
+- 扩展包可以叫 `.runaext`（就是 zip），也继续支持 `.zip`；设置页「导入 zip 包…」、或命令行 `RunAny_RS.exe --install-ext <文件夹或 .runaext/.zip>` 都能装（装完自动打开扩展中心）。
+- 扩展中心里每个扩展有「选项」「测试运行」（用面板里填的「测试用选中文字」，留空用剪贴板文本，只显示返回值不执行粘贴/复制结果；JS/外部脚本都能测）、「打开目录」「卸载」。
+- 新建脚本模板现在生成的是内嵌 JS 模板（`runtime: "js"`），不再需要 Python。

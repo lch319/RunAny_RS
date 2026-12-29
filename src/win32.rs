@@ -1678,6 +1678,82 @@ mod imp {
         (len > 0).then(|| String::from_utf16_lossy(&buffer[..len]))
     }
 
+    /// 弹「选任意文件」对话框（扩展的 path 类型选项用）。
+    pub fn pick_any_file(title: &str) -> Option<String> {
+        let title = title.to_string();
+        in_dialog_thread(move || pick_any_file_dialog(&title))
+    }
+
+    fn pick_any_file_dialog(title: &str) -> Option<String> {
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
+            OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        let filter: Vec<u16> = "所有文件 (*.*)\0*.*\0\0".encode_utf16().collect();
+        let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut buffer = [0u16; 1024];
+        let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.lpstrFilter = filter.as_ptr();
+        dialog.lpstrFile = buffer.as_mut_ptr();
+        dialog.nMaxFile = buffer.len() as u32;
+        dialog.lpstrTitle = title.as_ptr();
+        dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY
+            | OFN_NOCHANGEDIR;
+        let opened = unsafe { GetOpenFileNameW(&mut dialog) };
+        if opened == 0 {
+            return None;
+        }
+        let len = buffer.iter().position(|&unit| unit == 0).unwrap_or(0);
+        (len > 0).then(|| String::from_utf16_lossy(&buffer[..len]))
+    }
+
+    /// 从注册表 `App Paths\<exe>` 找程序的安装路径（HKCU 优先，再 HKLM）。
+    pub fn app_path_from_registry(exe: &str) -> Option<String> {
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        };
+        if exe.trim().is_empty() {
+            return None;
+        }
+        let key: Vec<u16> = format!(
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{}",
+            exe.trim()
+        )
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+        let value: Vec<u16> = "\0".encode_utf16().collect();
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let mut buffer = vec![0u16; 1024];
+            let mut size = (buffer.len() * 2) as u32;
+            let status = unsafe {
+                RegGetValueW(
+                    root,
+                    key.as_ptr(),
+                    value.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    buffer.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            if status == 0 {
+                let text = String::from_utf16_lossy(&buffer);
+                let text = text.trim_end_matches('\0').trim();
+                let path = if let Some(rest) = text.strip_prefix('"') {
+                    rest.split('"').next().unwrap_or("").to_string()
+                } else {
+                    text.to_string()
+                };
+                if !path.is_empty() && std::path::Path::new(&path).is_file() {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
     /// 弹「选择 zip 文件」对话框（导入扩展包用）。
     pub fn pick_zip_file() -> Option<String> {
         in_dialog_thread(pick_zip_file_dialog)
@@ -1690,9 +1766,9 @@ mod imp {
         };
 
         let filter: Vec<u16> = if crate::i18n::is_english() {
-            "Extension package (*.zip)\0*.zip\0All files (*.*)\0*.*\0\0"
+            "Extension package (*.runaext;*.zip)\0*.runaext;*.zip\0All files (*.*)\0*.*\0\0"
         } else {
-            "扩展包 (*.zip)\0*.zip\0所有文件 (*.*)\0*.*\0\0"
+            "扩展包 (*.runaext;*.zip)\0*.runaext;*.zip\0所有文件 (*.*)\0*.*\0\0"
         }
         .encode_utf16()
         .collect();
@@ -6078,6 +6154,30 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         timeout_ms: u32,
         max_bytes: usize,
     ) -> Result<(u16, Vec<u8>, String), String> {
+        http_request_impl(url, "GET", "", None, timeout_ms, max_bytes)
+    }
+
+    /// 通用 HTTP 请求（扩展的 `runany.fetch` 用）：支持 GET / POST / PUT / DELETE / PATCH，
+    /// `headers` 是 `键: 值\r\n键2: 值2\r\n` 这种原文；`body` 作为请求体。
+    pub fn http_request(
+        url: &str,
+        method: &str,
+        headers: &str,
+        body: Option<&[u8]>,
+        timeout_ms: u32,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>, String), String> {
+        http_request_impl(url, method, headers, body, timeout_ms, max_bytes)
+    }
+
+    fn http_request_impl(
+        url: &str,
+        method: &str,
+        extra_headers: &str,
+        body: Option<&[u8]>,
+        timeout_ms: u32,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>, String), String> {
         let trimmed = url.trim();
         let (secure, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
             (true, rest)
@@ -6118,13 +6218,28 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         }
         let agent_wide = wide("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RunAny_RS");
         let host_wide = wide(host);
-        let verb_wide = wide("GET");
+        let verb = {
+            let upper = method.trim().to_ascii_uppercase();
+            match upper.as_str() {
+                "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => upper,
+                _ => "GET".to_string(),
+            }
+        };
+        let verb_wide = wide(&verb);
         let path_wide = wide(&path);
-        let headers_wide = wide(
+        let mut all_headers = String::from(
             "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 RunAny_RS\r\n\
              Accept: text/html,application/xhtml+xml,application/json,image/*,*/*;q=0.8\r\n\
              Accept-Language: zh-CN,zh;q=0.9,en;q=0.6\r\n",
         );
+        let extra_trim = extra_headers.trim();
+        if !extra_trim.is_empty() {
+            all_headers.push_str(extra_trim);
+            if !all_headers.ends_with("\r\n") {
+                all_headers.push_str("\r\n");
+            }
+        }
+        let headers_wide = wide(&all_headers);
 
         unsafe {
             // 4 = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY：走系统代理设置
@@ -6178,13 +6293,19 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
                 std::mem::size_of::<u32>() as u32,
             );
 
+            let (body_ptr, body_len) = match body {
+                Some(bytes) if !bytes.is_empty() => {
+                    (bytes.as_ptr() as *mut core::ffi::c_void, bytes.len() as u32)
+                }
+                _ => (std::ptr::null_mut(), 0),
+            };
             let sent = WinHttpSendRequest(
                 request,
                 headers_wide.as_ptr(),
                 u32::MAX, // -1：头部按 NUL 结尾算
-                std::ptr::null_mut(),
-                0,
-                0,
+                body_ptr,
+                body_len,
+                body_len,
                 0,
             );
             let ok = sent != 0 && WinHttpReceiveResponse(request, std::ptr::null_mut()) != 0;
@@ -6668,7 +6789,7 @@ pub use imp::{
     clipboard_has_files, clipboard_has_image, clipboard_image_size,
     clipboard_sequence, cursor_position, font_families, foreground_window, hide_window,
     icon_pixels, is_desktop_window, is_maximized, left_button_down, local_time, move_window, native_round_corners, pinyin_initial,
-    pick_image_file, pick_program_file, pick_ini_file, pick_script_file, pick_zip_file, decode_ansi, raise_above, raise_window, read_clipboard_files, read_clipboard_text,
+    pick_image_file, pick_program_file, pick_ini_file, pick_script_file, pick_zip_file, pick_any_file, app_path_from_registry, http_request, decode_ansi, raise_above, raise_window, read_clipboard_files, read_clipboard_text,
     bring_to_front, restore_clipboard, client_size,
     restore_window, screen_color_at_cursor, send_keys, send_text, set_foreground,
     set_rounded_corners, disable_dwm_round_corners, clear_window_region, set_window_opacity, show_window, snapshot_clipboard, start_system_drag,
@@ -6976,6 +7097,28 @@ pub fn pick_script_file() -> Option<String> {
 #[cfg(not(windows))]
 pub fn pick_zip_file() -> Option<String> {
     None
+}
+
+#[cfg(not(windows))]
+pub fn pick_any_file(_title: &str) -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn app_path_from_registry(_exe: &str) -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn http_request(
+    _url: &str,
+    _method: &str,
+    _headers: &str,
+    _body: Option<&[u8]>,
+    _timeout_ms: u32,
+    _max_bytes: usize,
+) -> Result<(u16, Vec<u8>, String), String> {
+    Err("这个平台上还不支持".into())
 }
 
 #[cfg(not(windows))]

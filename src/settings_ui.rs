@@ -838,6 +838,16 @@ pub struct SettingsView {
     ext_msg: Option<String>,
     /// 正在后台安装的扩展（`ExtInstall::key`，防重复点）
     ext_busy: Option<String>,
+    /// 扩展中心里展开了「选项」面板的扩展 id
+    ext_options_open: Option<String>,
+    /// 扩展级选项的输入框（键 `(扩展 id, 选项 key)`；懒创建）
+    ext_option_inputs: std::collections::HashMap<(String, String), Entity<TextInput>>,
+    /// 「测试运行」用的模拟选中文字（留空用当前剪贴板文本）
+    ext_test_sel: Entity<TextInput>,
+    /// 最近一次测试运行的结果：`(扩展 id, 文本)`
+    ext_test_output: Option<(String, String)>,
+    /// 测试运行进行中（防连点）
+    ext_test_busy: bool,
     /// 左侧导航自己的滚动位置（窗口变矮时导航项会被挡住，得能滚）
     nav_scroll: gpui::ScrollHandle,
     /// 「热键」页里每套菜单配置的呼出键输入框（按配置名缓存）
@@ -1425,6 +1435,14 @@ impl SettingsView {
                 cx,
             )
         });
+        let ext_test_sel = cx.new(|cx| {
+            TextInput::new(
+                String::new(),
+                crate::i18n::t("测试用「选中文字」（留空 = 当前剪贴板文本）"),
+                11.5,
+                cx,
+            )
+        });
 
         Self {
             _store: store,
@@ -1514,6 +1532,11 @@ impl SettingsView {
             ext_online_auto: false,
             ext_msg: None,
             ext_busy: None,
+            ext_options_open: None,
+            ext_option_inputs: std::collections::HashMap::new(),
+            ext_test_sel,
+            ext_test_output: None,
+            ext_test_busy: false,
             nav_scroll: gpui::ScrollHandle::new(),
             profile_hotkey_inputs: std::collections::HashMap::new(),
             prog_name_filter,
@@ -11130,6 +11153,336 @@ impl SettingsView {
 
     // ---- 扩展中心 ----
 
+    /// 懒创建扩展选项的输入框（观察变化写回 extensions-state / secrets）。
+    fn ext_option_input(
+        &mut self,
+        ext: &crate::extensions::Extension,
+        spec: &crate::extensions::OptionSpec,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        let map_key = (ext.id().to_string(), spec.key.clone());
+        if let Some(input) = self.ext_option_inputs.get(&map_key) {
+            return input.clone();
+        }
+        let current = crate::extensions::option_value(ext, &spec.key);
+        let placeholder = if spec.placeholder.trim().is_empty() {
+            spec.display_label()
+        } else {
+            spec.placeholder.clone()
+        };
+        let input = cx.new(|cx| TextInput::new(current, placeholder, 11.5, cx));
+        let seen: std::rc::Rc<std::cell::Cell<Option<String>>> =
+            std::rc::Rc::new(std::cell::Cell::new(None));
+        let entity = input.clone();
+        let ext_id = ext.id().to_string();
+        let key = spec.key.clone();
+        cx.observe(&entity, move |_this, input, cx| {
+            let text = input.read(cx).text();
+            if seen.replace(Some(text.clone())).as_deref() == Some(text.as_str()) {
+                return;
+            }
+            let _ = crate::extensions::set_option_value(&ext_id, &key, &text);
+        })
+        .detach();
+        self.ext_option_inputs.insert(map_key, input.clone());
+        input
+    }
+
+    /// 「选项」展开后的表单：text / secret / path（可探测、可选文件）/ number / range / bool / select。
+    fn ext_options_panel(
+        &mut self,
+        ext: &crate::extensions::Extension,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        for spec in &ext.manifest.options {
+            let current = crate::extensions::option_value(ext, &spec.key);
+            let kind = spec.normalized_kind();
+            let ext_id = ext.id().to_string();
+            let key = spec.key.clone();
+            let control: AnyElement = match kind {
+                "bool" => {
+                    let on = matches!(current.as_str(), "1" | "true" | "on");
+                    let ext_id = ext_id.clone();
+                    let key = key.clone();
+                    div()
+                        .id(SharedString::from(format!("ext-opt-bool-{ext_id}-{key}")))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .text_size(px(10.5))
+                        .cursor_pointer()
+                        .when(on, |style| {
+                            style.bg(theme::accent_soft()).text_color(theme::accent())
+                        })
+                        .when(!on, |style| {
+                            style
+                                .bg(theme::track())
+                                .text_color(theme::ui_text_secondary())
+                        })
+                        .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                            let _ = crate::extensions::set_option_value(
+                                &ext_id,
+                                &key,
+                                if on { "0" } else { "1" },
+                            );
+                            window.refresh();
+                            cx.notify();
+                        }))
+                        .child(if on {
+                            crate::i18n::t("开")
+                        } else {
+                            crate::i18n::t("关")
+                        })
+                        .into_any_element()
+                }
+                "select" => {
+                    let mut chips = div().flex().flex_wrap().items_center().gap(px(3.));
+                    for option in &spec.options {
+                        let selected = current == option.value;
+                        let ext_id = ext_id.clone();
+                        let key = key.clone();
+                        let value = option.value.clone();
+                        chips = chips.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "ext-opt-sel-{ext_id}-{key}-{value}"
+                                )))
+                                .px(px(7.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .text_size(px(10.5))
+                                .cursor_pointer()
+                                .when(selected, |style| {
+                                    style.bg(theme::accent_soft()).text_color(theme::accent())
+                                })
+                                .when(!selected, |style| {
+                                    style
+                                        .bg(theme::track())
+                                        .text_color(theme::ui_text_secondary())
+                                        .hover(|style| style.bg(theme::surface_hover()))
+                                })
+                                .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                                    let _ = crate::extensions::set_option_value(
+                                        &ext_id, &key, &value,
+                                    );
+                                    window.refresh();
+                                    cx.notify();
+                                }))
+                                .child(option.label.clone()),
+                        );
+                    }
+                    chips.into_any_element()
+                }
+                _ => {
+                    let input = self.ext_option_input(ext, spec, cx);
+                    let mut row = div().flex().items_center().gap(px(4.)).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(24.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .bg(theme::surface_sunken())
+                            .border_1()
+                            .border_color(theme::border_strong())
+                            .child(input.clone()),
+                    );
+                    if kind == "path" {
+                        if spec.detect.is_some() {
+                            let spec_clone = spec.clone();
+                            let input2 = input.clone();
+                            let ext_id = ext_id.clone();
+                            let key = key.clone();
+                            row = row.child(ghost_button_tagged(
+                                format!("ext-detect-{ext_id}-{key}"),
+                                "自动探测",
+                                cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                                    if let Some(found) =
+                                        crate::extensions::detect_option_path(&spec_clone)
+                                    {
+                                        input2.update(cx, |input, cx| {
+                                            input.set_text(found.clone(), cx)
+                                        });
+                                        let _ = crate::extensions::set_option_value(
+                                            &ext_id, &key, &found,
+                                        );
+                                    }
+                                    window.refresh();
+                                    cx.notify();
+                                }),
+                            ));
+                        }
+                        let input3 = input.clone();
+                        let ext_id = ext_id.clone();
+                        let key = key.clone();
+                        let title = spec.display_label();
+                        row = row.child(ghost_button_tagged(
+                            format!("ext-pick-{ext_id}-{key}"),
+                            "选择…",
+                            cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                                if let Some(picked) = crate::win32::pick_any_file(&title) {
+                                    input3.update(cx, |input, cx| {
+                                        input.set_text(picked.clone(), cx)
+                                    });
+                                    let _ = crate::extensions::set_option_value(
+                                        &ext_id, &key, &picked,
+                                    );
+                                }
+                                window.refresh();
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                    if matches!(kind, "number" | "range") {
+                        let mut hint = spec.unit.clone();
+                        if let (Some(min), Some(max)) = (spec.min, spec.max) {
+                            if !hint.is_empty() {
+                                hint.push(' ');
+                            }
+                            hint.push_str(&format!("({min}–{max})"));
+                        } else if let Some(min) = spec.min {
+                            hint.push_str(&format!(" (≥{min})"));
+                        }
+                        if !hint.trim().is_empty() {
+                            row = row.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(9.5))
+                                    .text_color(theme::ui_text_tertiary())
+                                    .child(hint.trim().to_string()),
+                            );
+                        }
+                    }
+                    row.into_any_element()
+                }
+            };
+            let mut label = spec.display_label();
+            if kind == "secret" {
+                label.push_str(crate::i18n::either("（密钥）", " (secret)"));
+            }
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(23.))
+                    .pb(px(3.))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_none()
+                            .text_size(px(10.5))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(label),
+                    )
+                    .child(div().flex_1().min_w_0().child(control))
+                    .into_any_element(),
+            );
+        }
+        if ext.manifest.options.iter().any(|option| option.is_secret()) {
+            rows.push(
+                div()
+                    .pl(px(23.))
+                    .pb(px(3.))
+                    .text_size(px(9.))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(crate::i18n::t(
+                        "密钥只保存在本机 extensions-secrets.json：不进菜单文件，也不随设置备份 / 同步",
+                    ))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// 「测试运行」：拿扩展选项和这里的模拟选中文字跑一遍脚本 / JS，只显示返回值（不执行粘贴 / 复制结果）。
+    fn run_ext_test(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.ext_test_busy {
+            return;
+        }
+        let Some(ext) = crate::extensions::get(id) else {
+            self.ext_test_output =
+                Some((id.to_string(), crate::i18n::t("找不到扩展").to_string()));
+            return;
+        };
+        if !ext.is_script() {
+            self.ext_test_output = Some((
+                id.to_string(),
+                crate::i18n::t("无代码扩展没有脚本可测：到菜单项编辑器里点动作上的 ▶ 测试").to_string(),
+            ));
+            return;
+        }
+        let typed = self.ext_test_sel.read(cx).text().trim().to_string();
+        // 选中内容是主线程 thread_local：在后台线程跑之前先把快照拍好；
+        // 没填测试文字就用当前剪贴板文本（这里在主线程，能安全读）
+        let snapshot = if !typed.is_empty() {
+            Some(crate::extensions::SelectionSnapshot::from_text(&typed))
+        } else {
+            let clip = crate::win32::read_clipboard_text().unwrap_or_default();
+            if clip.trim().is_empty() {
+                None
+            } else {
+                Some(crate::extensions::SelectionSnapshot::from_text(&clip))
+            }
+        };
+        let mut params = std::collections::BTreeMap::new();
+        for param in &ext.manifest.params {
+            params.insert(param.key.clone(), param.effective_default());
+        }
+        self.ext_test_busy = true;
+        self.ext_test_output = Some((
+            id.to_string(),
+            crate::i18n::t("正在运行…").to_string(),
+        ));
+        cx.notify();
+        let id_owned = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::extensions::run_script_with(&ext, &params, snapshot)
+                })
+                .await;
+            let short = |text: &str, max: usize| -> String {
+                let cleaned = text.replace(['\r', '\n'], " ⏎ ");
+                let mut out: String = cleaned.chars().take(max).collect();
+                if cleaned.chars().count() > max {
+                    out.push('…');
+                }
+                out
+            };
+            let text = if outcome.ok {
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(result) = &outcome.result {
+                    parts.push(format!("result = {}", short(result, 220)));
+                }
+                if !outcome.message.is_empty() {
+                    parts.push(format!("message = {}", short(&outcome.message, 160)));
+                }
+                if let Some(clip) = &outcome.clipboard {
+                    parts.push(format!("clipboard = {}", short(clip, 160)));
+                }
+                if parts.is_empty() {
+                    parts.push(
+                        crate::i18n::t("执行成功（没有返回值，可能只产生了宿主调用）").to_string(),
+                    );
+                }
+                format!("{}：{}", crate::i18n::t("成功"), parts.join(" · "))
+            } else {
+                format!("{}：{}", crate::i18n::t("失败"), short(&outcome.message, 260))
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.ext_test_busy = false;
+                this.ext_test_output = Some((id_owned.clone(), text));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 拉在线索引（后台线程；结果写回 `ext_online` / `ext_online_state`）。
     fn load_extensions_online(&mut self, cx: &mut Context<Self>) {
         if self.ext_online_state == ExtOnlineState::Loading {
@@ -11391,7 +11744,7 @@ impl SettingsView {
             let valid = item.is_valid();
             let enabled = item.enabled;
             let version = item.manifest.version.clone();
-            let author = item.manifest.author.clone();
+            let author = item.manifest.author.name.clone();
             let description = item.manifest.description.clone();
             let kind_label = item.kind_label();
             let summary = if valid { ext::extension_summary(item) } else { String::new() };
@@ -11410,8 +11763,38 @@ impl SettingsView {
             let uninstall_id = id.clone();
             let uninstall_name = name.clone();
             let home_url = homepage.clone();
+            // 图标：文件 / text:XX / 内联 svg；iconify 没缓存就后台拉（拉到自动重画）
+            if valid && ext::iconify_needs_fetch(item) {
+                ext::request_iconify(item, cx);
+            }
+            let mut icon_src = if valid {
+                ext::icon_source(item)
+            } else {
+                String::new()
+            };
+            if icon_src.trim().is_empty() {
+                icon_src = name.chars().next().map(|ch| ch.to_string()).unwrap_or_default();
+            }
+            let has_options = valid && !item.manifest.options.is_empty();
+            let options_open = self.ext_options_open.as_deref() == Some(id.as_str());
+            let is_script = valid && item.is_script();
+            let test_id = id.clone();
+            let options_id = id.clone();
 
             let mut head = div().flex().items_center().gap(px(7.)).child(
+                div()
+                    .flex_none()
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::icon::render(
+                        &SharedString::from(icon_src),
+                        16.,
+                        theme::text_primary(),
+                    )),
+            )
+            .child(
                 div()
                     .id(SharedString::from(format!("ext-toggle-{id}")))
                     .flex_none()
@@ -11470,6 +11853,34 @@ impl SettingsView {
                 );
             }
             head = head.child(div().flex_1());
+            if has_options {
+                head = head.child(ghost_button_tagged(
+                    format!("ext-opts-{options_id}"),
+                    if options_open { "收起选项" } else { "选项" },
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.ext_options_open = if this.ext_options_open.as_deref()
+                            == Some(options_id.as_str())
+                        {
+                            None
+                        } else {
+                            Some(options_id.clone())
+                        };
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ));
+            }
+            if is_script {
+                head = head.child(ghost_button_tagged(
+                    format!("ext-test-{test_id}"),
+                    "测试运行",
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.run_ext_test(&test_id, cx);
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ));
+            }
             if !homepage.is_empty() {
                 head = head.child(ghost_button_tagged(
                     format!("ext-home-{id}"),
@@ -11569,6 +11980,27 @@ impl SettingsView {
                         .text_color(theme::ui_text_tertiary())
                         .child(format!("{}：{short}", crate::i18n::t("来源"))),
                 );
+            }
+            if valid && options_open {
+                for row in self.ext_options_panel(item, cx) {
+                    card = card.child(row);
+                }
+            }
+            if let Some((test_ext, output)) = &self.ext_test_output {
+                if test_ext == &id {
+                    card = card.child(
+                        div()
+                            .pl(px(23.))
+                            .pb(px(2.))
+                            .text_size(px(10.))
+                            .text_color(if output.starts_with(crate::i18n::t("成功")) {
+                                theme::ui_text_secondary()
+                            } else {
+                                theme::danger()
+                            })
+                            .child(output.clone()),
+                    );
+                }
             }
             installed_children.push(card.into_any_element());
         }
@@ -11810,7 +12242,7 @@ impl SettingsView {
         // ---- 开发者 ----
         let mut dev_children: Vec<AnyElement> = vec![toggle_row(
             "开发者模式",
-            "打开后可以一键生成扩展骨架（无代码 JSON 动作 / Python 脚本模板）",
+            "打开后可以一键生成扩展骨架（无代码 JSON 动作 / 内嵌 JS 脚本模板），还可以填测试用选中文字试跑",
             dev_mode,
             cx.listener(|_this, _: &ClickEvent, window, cx| {
                 let now = crate::extensions::dev_mode();
@@ -11820,6 +12252,39 @@ impl SettingsView {
             }),
         )];
         if dev_mode {
+            dev_children.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(9.))
+                    .pb(px(4.))
+                    .child(
+                        div()
+                            .w(px(300.))
+                            .flex_none()
+                            .h(px(24.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .bg(theme::surface_sunken())
+                            .border_1()
+                            .border_color(theme::border_strong())
+                            .child(self.ext_test_sel.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(9.5))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(crate::i18n::t(
+                                "点扩展行上的「测试运行」会拿这里的文字当选中内容跑一遍（不会真的复制 / 粘贴结果，只显示返回值；留空用剪贴板文本）",
+                            )),
+                    )
+                    .into_any_element(),
+            );
             dev_children.push(
                 div()
                     .flex()
@@ -11899,7 +12364,7 @@ impl SettingsView {
                             .text_size(px(10.5))
                             .text_color(theme::ui_text_secondary())
                             .child(crate::i18n::t(
-                                "提示词里已经写好 manifest 格式、参数类型、动作步骤、脚本 JSON 协议、权限和两个完整示例；拿到回复后把文件放进 extensions/<目录>/（或打成 zip 导入），点启用，再到菜单项编辑器里选「扩展动作」",
+                                "提示词里已经写好 manifest 格式、参数与选项（含 secret / path）、requires 门禁、内嵌 JS 运行时与宿主 API、结果管道 after、权限和完整示例；拿到回复后把文件放进 extensions/<目录>/（或打成 zip / .runaext 导入），点启用，再到菜单项编辑器里选「扩展动作」",
                             )),
                     )
                     .child(ghost_button(
@@ -12010,7 +12475,9 @@ impl SettingsView {
                     .child(code_line("{ \"id\": \"author.search\", \"name\": \"网页搜索\", \"version\": \"1.0.0\", \"api\": 1 }"))
                     .child(code_line("\"params\": [{ \"key\": \"q\", \"label\": \"关键词\", \"type\": \"text|number|select|bool\", \"default\": \"{selection}\" }]"))
                     .child(code_line("\"actions\": [{ \"kind\": \"Url|Run|Keys|Text|Builtin\", \"value\": \"https://e.com/?q={params.q}\" }]"))
-                    .child(code_line("\"script\": { \"command\": [\"python\", \"main.py\"], \"timeout_ms\": 8000 }"))
+                    .child(code_line("\"script\": { \"runtime\": \"js\", \"code\": \"return runany.input.text.toUpperCase()\", \"timeout_ms\": 8000 }"))
+                    .child(code_line("\"after\": \"auto|copy-result|paste-result|show-result|preview-result\" · \"requires\": [\"text\",\"url\",\"email\",\"file\",\"!url\",\"option-键=值\"] · \"regex\": \"(\\d+)\" · \"min_version\": \"0.3.9\""))
+                    .child(code_line("\"options\": [{ \"key\": \"api_key\", \"type\": \"secret\" }, { \"key\": \"exe\", \"type\": \"path\", \"detect\": { \"executable\": \"tool.exe\" } }]"))
                     .child(code_line("\"permissions\": [\"network\", \"files\", \"clipboard\", \"run\", \"shell\"]"))
                     .child(
                         div()

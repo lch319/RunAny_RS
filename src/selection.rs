@@ -296,16 +296,22 @@ pub struct Context {
     pub kinds: Vec<SelectionKind>,
     /// 选中的文件路径（判断后缀用）
     pub files: Vec<String>,
+    /// 选中的文字原文（扩展的 `requires` / `regex` 门禁用；`Context::new` 里是空的）
+    pub text: String,
 }
 
 impl Context {
     pub fn new(kinds: Vec<SelectionKind>, files: Vec<String>) -> Self {
-        Self { kinds, files }
+        Self { kinds, files, text: String::new() }
     }
 
     /// 从一次抓取结果建（`None` = 没抓到，调用方一般直接显示完整菜单）。
     pub fn of(selection: Option<&Selection>) -> Option<Self> {
-        selection.map(|selection| Self::new(selection.kinds.clone(), selection.files.clone()))
+        selection.map(|selection| Self {
+            kinds: selection.kinds.clone(),
+            files: selection.files.clone(),
+            text: selection.text.clone(),
+        })
     }
 
     pub fn has(&self, kind: SelectionKind) -> bool {

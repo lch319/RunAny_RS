@@ -5646,6 +5646,10 @@ fn prune_item(
     if !effective.hits(context, rule) {
         return None;
     }
+    // 扩展动作自己的显示门禁（requires / regex / option-键=值）：不满足就和菜单项筛选一样藏掉
+    if !crate::extensions::item_allows_context(item, context) {
+        return None;
+    }
     if depth > 0 && item.context_mode == ContextMode::Own {
         floating.push(item.clone());
         return None;

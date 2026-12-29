@@ -28,6 +28,8 @@ pub enum Cmd {
     Search,
     /// 打开设置；`Some(页面)` = 直接落到那一页（中英文都认，如「常规」/「ahk插件」）
     Settings(Option<String>),
+    /// 安装一个扩展包（文件夹 / .runaext / .zip）
+    InstallExt(PathBuf),
 }
 
 const EVENT_NAME: &str = "Local\\RunAnyRS_Command";
@@ -60,6 +62,13 @@ pub fn parse() -> Option<Cmd> {
                     _ => (explicit_profile(), raw),
                 };
                 return Some(Cmd::Run { profile, target });
+            }
+            "--install-ext" | "--install-extension" => {
+                let raw = args.get(index + 1)?.trim().trim_matches('"').to_string();
+                if raw.is_empty() {
+                    return None;
+                }
+                return Some(Cmd::InstallExt(PathBuf::from(raw)));
             }
             "--search" => return Some(Cmd::Search),
             "--settings" => {
@@ -99,6 +108,7 @@ pub fn relay(cmd: &Cmd) -> bool {
         ),
         Cmd::Search => "search\t".to_string(),
         Cmd::Settings(page) => format!("settings\t{}", page.clone().unwrap_or_default()),
+        Cmd::InstallExt(path) => format!("installext\t{}", path.display()),
     };
     if std::fs::write(&path, payload).is_err() {
         return false;
@@ -136,6 +146,7 @@ pub fn start_listener(cx: &mut gpui::App) {
             },
             "search" => Cmd::Search,
             "settings" => Cmd::Settings((!first.is_empty()).then_some(first)),
+            "installext" if !first.is_empty() => Cmd::InstallExt(PathBuf::from(first)),
             _ => continue,
         };
         if sender.send(cmd).is_err() {
@@ -173,6 +184,31 @@ pub fn dispatch(cx: &mut gpui::App, cmd: Cmd) {
         },
         Cmd::Search => crate::quick_search::toggle(cx),
         Cmd::Settings(page) => crate::settings_ui::open_page(cx, page.as_deref()),
+        Cmd::InstallExt(path) => {
+            let message = match crate::extensions::install_path(&path) {
+                Ok(id) => {
+                    let name = crate::extensions::get(&id)
+                        .map(|ext| ext.name().to_string())
+                        .unwrap_or_else(|| id.clone());
+                    if crate::i18n::is_english() {
+                        format!("Installed extension \"{name}\" ({id}) — enable it in Settings → Extensions")
+                    } else {
+                        format!("已安装扩展「{name}」（{id}），到设置 → 扩展中心点启用")
+                    }
+                }
+                Err(err) => {
+                    if crate::i18n::is_english() {
+                        format!("Extension install failed: {err}")
+                    } else {
+                        format!("扩展安装失败：{err}")
+                    }
+                }
+            };
+            crate::hint::show_tip(cx, &message);
+            crate::hint::hide_soon(cx, 5000);
+            crate::settings_ui::open_page(cx, Some("extensions"));
+            cx.refresh_windows();
+        }
     }
 }
 

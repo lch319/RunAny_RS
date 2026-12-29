@@ -3753,6 +3753,15 @@ fn run_actions(
     let actions: Vec<ActionStep> = actions
         .iter()
         .flat_map(|step| {
+            // 无代码扩展先过一遍 requires / regex 门禁：不满足就保留原步骤，
+            // 让 execute_step 把明确的错误原因弹出来（不悄悄执行）
+            if step.kind == ActionKind::Extension {
+                if let Some(ext) = crate::extensions::enabled(step.value.trim()) {
+                    if crate::extensions::gate_extension(&ext).is_err() {
+                        return vec![step.clone()];
+                    }
+                }
+            }
             crate::extensions::resolve_steps(step).unwrap_or_else(|| vec![step.clone()])
         })
         .collect();
@@ -4010,6 +4019,7 @@ fn run_extension(cx: &mut App, id: &str, step: &ActionStep) -> Result<(), String
         return Err(reason);
     };
     if !ext.is_script() {
+        crate::extensions::gate_extension(&ext)?;
         let steps = crate::extensions::resolve_steps(step)
             .ok_or_else(|| crate::i18n::t("扩展动作配置无效").to_string())?;
         for sub in steps {
@@ -4018,10 +4028,14 @@ fn run_extension(cx: &mut App, id: &str, step: &ActionStep) -> Result<(), String
         return Ok(());
     }
     let params = step.params.clone();
+    // 选中内容是主线程 thread_local：必须在主线程先拍一份快照，再丢给后台线程跑脚本
+    let snapshot = crate::extensions::SelectionSnapshot::from_current();
     cx.spawn(async move |cx| {
         let outcome = cx
             .background_executor()
-            .spawn(async move { crate::extensions::run_script(&ext, &params) })
+            .spawn(async move {
+                crate::extensions::run_script_with(&ext, &params, Some(snapshot))
+            })
             .await;
         let _ = cx.update(|app| crate::extensions::apply_outcome(app, &outcome));
     })

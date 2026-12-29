@@ -29,6 +29,8 @@ fancy-regex = "0.21.0"
 # 扩展中心解压 zip：flate2 / crc32fast 本来就被 image / png 间接依赖，不额外增加体积
 flate2 = "1"
 crc32fast = "1"
+# 扩展中心内嵌 JS 运行时（QuickJS，纯静态编译，不依赖外部解释器 / Node / WebView）
+rquickjs = "0.15"
 
 # 仅 Windows 需要：
 # - 读光标全局坐标、EnumWindows 找窗口、SetWindowPos 移动窗口

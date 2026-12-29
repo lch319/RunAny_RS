@@ -1279,29 +1279,45 @@ impl ItemEditor {
             let selected = ext.id() == current_id;
             let id = ext.id().to_string();
             let title = format!("{}  v{}", ext.name(), ext.manifest.version);
-            chips = chips.child(
-                div()
-                    .id(SharedString::from(format!("ext-pick-{index}-{id}")))
-                    .px(px(7.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .text_size(px(10.5))
-                    .cursor_pointer()
-                    .when(selected, |style| {
-                        style.bg(theme::accent_soft()).text_color(theme::accent())
-                    })
-                    .when(!selected, |style| {
-                        style
-                            .bg(theme::track())
-                            .text_color(theme::ui_text_secondary())
-                            .hover(|style| style.bg(theme::surface_hover()))
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_extension_id(index, &id, cx);
-                        window.refresh();
-                    }))
-                    .child(title),
-            );
+            if crate::extensions::iconify_needs_fetch(ext) {
+                crate::extensions::request_iconify(ext, cx);
+            }
+            let icon_src = crate::extensions::icon_source(ext);
+            let mut chip = div()
+                .id(SharedString::from(format!("ext-pick-{index}-{id}")))
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(10.5))
+                .cursor_pointer()
+                .when(selected, |style| {
+                    style.bg(theme::accent_soft()).text_color(theme::accent())
+                })
+                .when(!selected, |style| {
+                    style
+                        .bg(theme::track())
+                        .text_color(theme::ui_text_secondary())
+                        .hover(|style| style.bg(theme::surface_hover()))
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.set_extension_id(index, &id, cx);
+                    window.refresh();
+                }));
+            if !icon_src.trim().is_empty() {
+                chip = chip.child(crate::icon::render(
+                    &SharedString::from(icon_src),
+                    13.,
+                    if selected {
+                        theme::accent()
+                    } else {
+                        theme::ui_text_secondary()
+                    },
+                ));
+            }
+            chips = chips.child(chip.child(title));
         }
         if enabled.is_empty() {
             column = column.child(
@@ -1497,14 +1513,17 @@ impl ItemEditor {
                     .child(div().flex_1().min_w_0().child(control)),
             );
         }
-        if ext.is_script() {
+        if let Some(script) = &ext.manifest.script {
+            let hint = if script.is_js() {
+                "JS 内嵌脚本：return 字符串即结果（按扩展的「结果处理」复制 / 粘贴 / 提示 / 预览）；可用 runany.input / params / options / notify / copy / fetch 等宿主 API".to_string()
+            } else {
+                crate::i18n::t("脚本扩展：运行时会收到参数 / 选中内容 / 剪贴板组成的 JSON 上下文，输出一行 JSON 作为结果").to_string()
+            };
             column = column.child(
                 div()
                     .text_size(px(9.5))
                     .text_color(theme::ui_text_tertiary())
-                    .child(crate::i18n::t(
-                        "脚本扩展：运行时会收到参数 / 选中内容 / 剪贴板组成的 JSON 上下文，输出一行 JSON 作为结果",
-                    )),
+                    .child(hint),
             );
         }
         column.into_any_element()

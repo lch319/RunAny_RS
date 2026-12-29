@@ -68,6 +68,232 @@ pub fn permission_label(key: &str) -> String {
 // manifest 结构
 // ---------------------------------------------------------------------------
 
+/// 从多语言映射里按当前界面语言挑一个（`{"en": "...", "zh-CN": "..."}`）。
+fn resolve_localized_map(map: &std::collections::BTreeMap<String, String>) -> String {
+    let english = crate::i18n::is_english();
+    let try_keys: &[&str] = if english {
+        &["en", "en-us", "en-gb", "en-US", "en-US"]
+    } else {
+        &["zh-cn", "zh-hans", "zh", "zh-CN", "zh-Hans", "zh-tw", "zh-hant"]
+    };
+    for key in try_keys {
+        if let Some(value) = map.get(*key) {
+            if !value.trim().is_empty() {
+                return value.clone();
+            }
+        }
+    }
+    map.iter()
+        .find(|(_, value)| !value.trim().is_empty())
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
+fn value_as_localized(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(_) => serde_json::from_value::<std::collections::BTreeMap<String, String>>(
+            value.clone(),
+        )
+        .ok()
+        .map(|map| resolve_localized_map(&map)),
+        _ => None,
+    }
+}
+
+/// 多语言字段：`"中文"` 或 `{"zh-CN": "中文", "en": "English"}`。
+/// 读盘时按当前界面语言挑好，其余地方照旧当 `String` 用。
+fn de_localized<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text,
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(other) => value_as_localized(&other).unwrap_or_default(),
+    })
+}
+
+/// 作者：`"名字"` 或 `{"name": "名字", "url": "https://..."}`。
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct Author {
+    pub name: String,
+    pub url: String,
+}
+
+impl<'de> Deserialize<'de> for Author {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Option::<Value>::deserialize(deserializer)?;
+        Ok(match value {
+            None | Some(Value::Null) => Author::default(),
+            Some(Value::String(name)) => Author {
+                name,
+                url: String::new(),
+            },
+            Some(Value::Object(map)) => {
+                let name_value = map.get("name").cloned().unwrap_or(Value::Null);
+                let url = map
+                    .get("url")
+                    .or_else(|| map.get("homepage"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let name = value_as_localized(&name_value).unwrap_or_default();
+                // 也可能是 `{ "zh-CN": "作者", "en": "Author", "url": "..." }` 这种直接本地化写法
+                if name.is_empty() {
+                    let mut map_strings = std::collections::BTreeMap::new();
+                    for (key, value) in &map {
+                        if let Some(text) = value.as_str() {
+                            map_strings.insert(key.clone(), text.to_string());
+                        }
+                    }
+                    Author {
+                        name: resolve_localized_map(&map_strings),
+                        url,
+                    }
+                } else {
+                    Author { name, url }
+                }
+            }
+            Some(other) => Author {
+                name: other.to_string(),
+                url: String::new(),
+            },
+        })
+    }
+}
+
+/// 结果管道：脚本 / JS 返回的 `result` 怎么处理。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AfterMode {
+    /// 沿用老行为：`message` 弹提示、`clipboard` 写剪贴板；返回字符串时当提示文字
+    #[default]
+    Auto,
+    /// 把 `result` 复制到剪贴板（`message` 仍可作提示）
+    CopyResult,
+    /// 把 `result` 粘贴到前台窗口（走剪贴板粘贴并还原）
+    PasteResult,
+    /// 把 `result` 作为提示显示（与 Auto 类似，但明确优先用 result）
+    ShowResult,
+    /// 多行结果气泡预览（可滚动的卡片，长文本也看得清）
+    PreviewResult,
+}
+
+/// `path` 类型选项的自动探测规则（环境变量 → 注册表 App Paths → 常见路径 → PATH）。
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DetectSpec {
+    #[serde(alias = "envs")]
+    pub env: Vec<String>,
+    #[serde(alias = "app_name")]
+    pub app_names: Vec<String>,
+    pub executable: String,
+    pub candidates: Vec<String>,
+}
+
+/// 扩展级选项（全局共享的配置，比如 API Key、程序路径、默认语言）。
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OptionSpec {
+    #[serde(alias = "identifier")]
+    pub key: String,
+    #[serde(deserialize_with = "de_localized")]
+    pub label: String,
+    /// `text` / `secret` / `path` / `number` / `range` / `bool` / `select`
+    #[serde(rename = "type", deserialize_with = "string_or_scalar")]
+    pub kind: String,
+    #[serde(deserialize_with = "string_or_scalar")]
+    pub default: String,
+    pub placeholder: String,
+    pub options: Vec<ParamOption>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    pub unit: String,
+    /// `path` 用：文件后缀过滤（`["exe"]`），空 = 不限制
+    pub filters: Vec<String>,
+    pub detect: Option<DetectSpec>,
+}
+
+impl OptionSpec {
+    pub fn normalized_kind(&self) -> &'static str {
+        match self.kind.trim().to_ascii_lowercase().as_str() {
+            "secret" | "password" | "credential" | "apikey" | "api_key" => "secret",
+            "path" | "file" | "program" => "path",
+            "number" | "int" | "integer" | "float" => "number",
+            "range" | "slider" => "range",
+            "bool" | "boolean" | "toggle" | "switch" => "bool",
+            "select" | "choice" | "enum" | "multiple" => "select",
+            _ => "text",
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        if self.label.trim().is_empty() {
+            self.key.clone()
+        } else {
+            self.label.clone()
+        }
+    }
+
+    pub fn is_secret(&self) -> bool {
+        self.normalized_kind() == "secret"
+    }
+
+    /// 没填时用的默认值（secret 默认为空）。
+    pub fn effective_default(&self) -> String {
+        let raw = self.default.trim();
+        match self.normalized_kind() {
+            "secret" => String::new(),
+            "bool" => {
+                if matches!(raw.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes") {
+                    "1".into()
+                } else {
+                    "0".into()
+                }
+            }
+            "select" => {
+                if self.options.iter().any(|option| option.value == raw) {
+                    raw.to_string()
+                } else {
+                    self.options
+                        .first()
+                        .map(|option| option.value.clone())
+                        .unwrap_or_default()
+                }
+            }
+            "number" | "range" => {
+                let mut text = if raw.is_empty() {
+                    self.min.map(format_number).unwrap_or_else(|| "0".into())
+                } else {
+                    raw.to_string()
+                };
+                if let Ok(value) = text.parse::<f64>() {
+                    if let Some(min) = self.min {
+                        if value < min {
+                            text = format_number(min);
+                        }
+                    }
+                    if let Some(max) = self.max {
+                        if text.parse::<f64>().map(|v| v > max).unwrap_or(false) {
+                            text = format_number(max);
+                        }
+                    }
+                }
+                text
+            }
+            _ => raw.to_string(),
+        }
+    }
+}
+
 /// 下拉选项：`"bing"` 或 `{"value": "bing", "label": "必应"}` 都认。
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct ParamOption {
@@ -88,7 +314,7 @@ impl<'de> Deserialize<'de> for ParamOption {
             Bool(bool),
             Obj {
                 value: Option<Value>,
-                label: Option<String>,
+                label: Option<Value>,
             },
         }
         let raw = Raw::deserialize(deserializer)?;
@@ -112,7 +338,10 @@ impl<'de> Deserialize<'de> for ParamOption {
                     Some(Value::Bool(flag)) => flag.to_string(),
                     _ => String::new(),
                 };
-                let label = label.unwrap_or_else(|| value.clone());
+                let label = label
+                    .and_then(|raw| value_as_localized(&raw))
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or_else(|| value.clone());
                 ParamOption { value, label }
             }
         })
@@ -218,6 +447,7 @@ where
 #[serde(default)]
 pub struct ParamSpec {
     pub key: String,
+    #[serde(deserialize_with = "de_localized")]
     pub label: String,
     /// `text` / `number` / `select` / `bool`
     #[serde(rename = "type", deserialize_with = "string_or_scalar")]
@@ -334,13 +564,28 @@ pub struct ManifestStep {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ScriptSpec {
-    /// 解释器 + 脚本：数组 `["python", "main.py"]` 或字符串 `"python main.py"`。
+    /// 运行时：空 / `"external"` = 外部解释器（老行为）；`"js"` = 内嵌 QuickJS。
+    #[serde(deserialize_with = "string_or_scalar")]
+    pub runtime: String,
+    /// 解释器 + 脚本：数组 `["python", "main.py"]` 或字符串 `"python main.py"`（外部运行时用）。
     #[serde(deserialize_with = "de_command")]
     pub command: Vec<String>,
     /// 追加在 `command` 后面的参数。
     pub args: Vec<String>,
     /// 超时毫秒；留空 = 8000。
     pub timeout_ms: Option<u32>,
+    /// `runtime: "js"`：直接内联的 JS 代码（推荐，AI 生成最省事）。
+    #[serde(deserialize_with = "string_or_scalar")]
+    pub code: String,
+    /// `runtime: "js"`：扩展目录里的 .js 文件（`code` 为空时读它，保存即生效）。
+    #[serde(deserialize_with = "string_or_scalar")]
+    pub main: String,
+}
+
+impl ScriptSpec {
+    pub fn is_js(&self) -> bool {
+        matches!(self.runtime.trim().to_ascii_lowercase().as_str(), "js" | "javascript" | "quickjs")
+    }
 }
 
 /// `manifest.json` 的原样结构。
@@ -348,16 +593,29 @@ pub struct ScriptSpec {
 #[serde(default)]
 pub struct Manifest {
     pub id: String,
+    #[serde(deserialize_with = "de_localized")]
     pub name: String,
     pub version: String,
     pub api: u32,
-    pub author: String,
+    pub author: Author,
+    #[serde(deserialize_with = "de_localized")]
     pub description: String,
     pub homepage: String,
     pub icon: String,
     pub tags: Vec<String>,
     pub permissions: Vec<String>,
     pub params: Vec<ParamSpec>,
+    /// 扩展级选项（键值对默认值之外，运行时合到脚本 / JS 的 `options` 里）
+    pub options: Vec<OptionSpec>,
+    /// 显示门禁（与选中内容相关）：`text` / `url` / `isurl` / `email` / `path` / `file` / `folder` /
+    /// `paste` / `!url` / `option-键=值`；命中时还会把选中内容「收窄」成交给脚本的那一段
+    pub requires: Vec<String>,
+    /// 收窄用正则：命中才显示，`selection` 变成第 1 个捕获组（没有捕获组就是整个匹配）
+    pub regex: String,
+    /// 结果管道：`auto` / `copy-result` / `paste-result` / `show-result` / `preview-result`
+    pub after: AfterMode,
+    /// 最低软件版本（如 `"0.3.9"`），低于时拒绝加载并提示升级
+    pub min_version: String,
     pub actions: Vec<ManifestStep>,
     pub script: Option<ScriptSpec>,
 }
@@ -369,13 +627,18 @@ impl Default for Manifest {
             name: String::new(),
             version: String::new(),
             api: API_VERSION,
-            author: String::new(),
+            author: Author::default(),
             description: String::new(),
             homepage: String::new(),
             icon: String::new(),
             tags: Vec::new(),
             permissions: Vec::new(),
             params: Vec::new(),
+            options: Vec::new(),
+            requires: Vec::new(),
+            regex: String::new(),
+            after: AfterMode::Auto,
+            min_version: String::new(),
             actions: Vec::new(),
             script: None,
         }
@@ -402,7 +665,10 @@ fn normalize_manifest(manifest: &mut Manifest) {
         .collect();
     manifest.permissions.sort();
     manifest.permissions.dedup();
+    manifest.author.name = manifest.author.name.trim().to_string();
+    manifest.author.url = manifest.author.url.trim().to_string();
     if let Some(script) = &mut manifest.script {
+        script.runtime = script.runtime.trim().to_ascii_lowercase();
         script.command = script
             .command
             .iter()
@@ -415,7 +681,17 @@ fn normalize_manifest(manifest: &mut Manifest) {
             .map(|part| part.trim().to_string())
             .filter(|part| !part.is_empty())
             .collect();
+        script.main = script.main.trim().to_string();
+        if script.main.is_empty() {
+            // 保持内联代码原样（不 trim 掉换行缩进也无所谓）
+        }
     }
+    manifest.requires = manifest
+        .requires
+        .iter()
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect();
 }
 
 fn valid_id(id: &str) -> bool {
@@ -482,12 +758,98 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
             ));
         }
     }
+    let mut seen_options = std::collections::HashSet::new();
+    for option in &manifest.options {
+        let key = option.key.trim();
+        if key.is_empty() {
+            return Err("options 里有选项没写 key（或 identifier）".into());
+        }
+        if !key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        {
+            return Err(format!("选项 key「{key}」只能用英文、数字、_ - ."));
+        }
+        if !seen_options.insert(key.to_string()) {
+            return Err(format!("选项 key「{key}」重复了"));
+        }
+        let kind = option.kind.trim().to_ascii_lowercase();
+        let known = matches!(
+            kind.as_str(),
+            "text" | "string" | "textarea" | "secret" | "password" | "credential" | "apikey"
+                | "api_key" | "path" | "file" | "program" | "number" | "int" | "integer"
+                | "float" | "range" | "slider" | "bool" | "boolean" | "toggle" | "switch"
+                | "select" | "choice" | "enum" | "multiple"
+        );
+        if !known {
+            return Err(format!(
+                "选项「{key}」的 type「{}」不认识（可用：text / secret / path / number / range / bool / select）",
+                option.kind
+            ));
+        }
+        if option.normalized_kind() == "select" && option.options.is_empty() {
+            return Err(format!("选项「{key}」是 select，需要给 options"));
+        }
+        if matches!(option.normalized_kind(), "number" | "range") {
+            if let (Some(min), Some(max)) = (option.min, option.max) {
+                if min > max {
+                    return Err(format!("选项「{key}」的 min 大于 max"));
+                }
+            }
+        }
+        if let Some(detect) = &option.detect {
+            if option.normalized_kind() != "path" {
+                return Err(format!("选项「{key}」写了 detect，但 type 不是 path"));
+            }
+            let _ = detect;
+        }
+    }
+    for req in &manifest.requires {
+        let raw = req.trim().trim_start_matches('!').to_ascii_lowercase();
+        if raw.is_empty() {
+            return Err("requires 里有空项".into());
+        }
+        let known = matches!(
+            raw.as_str(),
+            "text" | "url" | "httpurl" | "isurl" | "email" | "path" | "file" | "folder" | "paste"
+        );
+        if !known && !raw.starts_with("option-") && !raw.starts_with("option:") {
+            return Err(format!(
+                "requires 里的「{req}」不认识（可用：text / url / isurl / email / path / file / folder / paste / option-键=值，前面可加 ! 取反）"
+            ));
+        }
+    }
+    if !manifest.regex.trim().is_empty() {
+        if let Err(err) = regex::Regex::new(manifest.regex.trim()) {
+            return Err(format!("regex 不是合法正则：{err}"));
+        }
+    }
+    if !manifest.min_version.trim().is_empty() {
+        let current = env!("CARGO_PKG_VERSION");
+        if version_newer(manifest.min_version.trim(), current) {
+            return Err(format!(
+                "此扩展需要 RunAny_RS {} 或更新版本（当前 {}），请先升级软件",
+                manifest.min_version.trim(),
+                current
+            ));
+        }
+    }
     match &manifest.script {
         Some(script) => {
             if !manifest.actions.is_empty() {
                 return Err("script 和 actions 只能写一个（脚本扩展写 script，无代码扩展写 actions）".into());
             }
-            if script.command.is_empty() {
+            if script.is_js() {
+                if script.code.trim().is_empty() && script.main.trim().is_empty() {
+                    return Err("JS 脚本扩展要写 script.code（内联代码）或 script.main（.js 文件路径）".into());
+                }
+                if !script.main.trim().is_empty()
+                    && !resolve_inside(Path::new(""), &script.main.replace('\\', "/"))
+                        .is_some()
+                {
+                    return Err("script.main 不能跳出扩展目录".into());
+                }
+            } else if script.command.is_empty() {
                 return Err("script.command 不能为空（例如 [\"python\", \"main.py\"]）".into());
             }
             if let Some(timeout) = script.timeout_ms {
@@ -541,6 +903,9 @@ pub struct StoredExt {
     pub consented: Vec<String>,
     #[serde(default)]
     pub source: String,
+    /// 扩展级选项的用户值（secret 类型的单独存 `extensions-secrets.json`，不在这里）
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -615,6 +980,13 @@ impl Extension {
     /// 这个扩展的类型标签。
     pub fn kind_label(&self) -> String {
         if let Some(script) = &self.manifest.script {
+            if script.is_js() {
+                return if crate::i18n::is_english() {
+                    "JS script · built-in".into()
+                } else {
+                    "JS 脚本 · 内嵌运行时".into()
+                };
+            }
             let program = script
                 .command
                 .first()
@@ -1243,7 +1615,7 @@ pub fn cleanup_retired_builtins() -> usize {
                 .and_then(|bytes| serde_json::from_slice::<Manifest>(strip_bom(&bytes)).ok())
                 .map(|manifest| {
                     manifest.id == id
-                        && manifest.author.trim() == "RunAny_RS"
+                        && manifest.author.name.trim() == "RunAny_RS"
                         && manifest.version.trim() == "1.0.0"
                 })
                 .unwrap_or(false);
@@ -1270,6 +1642,553 @@ pub fn cleanup_retired_builtins() -> usize {
 /// 「让 AI 帮你写扩展」那段提示词（docs/extensions-ai-prompt.md，原样嵌进 exe 方便复制）。
 pub fn ai_prompt() -> &'static str {
     include_str!("../docs/extensions-ai-prompt.md")
+}
+
+// ---------------------------------------------------------------------------
+// 扩展级选项（options）：普通值进 extensions-state.json，密钥单独进 extensions-secrets.json
+// ---------------------------------------------------------------------------
+
+fn secrets_path() -> Option<PathBuf> {
+    Some(crate::settings::config_path()?.with_file_name("extensions-secrets.json"))
+}
+
+fn read_secrets_from(path: Option<&Path>) -> BTreeMap<String, BTreeMap<String, String>> {
+    path.and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_secrets_to(
+    path: &Path,
+    secrets: &BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("创建配置目录失败：{err}"))?;
+    }
+    let text = serde_json::to_string_pretty(secrets).map_err(|err| err.to_string())?;
+    std::fs::write(path, text).map_err(|err| format!("写入扩展密钥失败：{err}"))
+}
+
+/// 某个扩展某个选项当前生效的值（默认值 / 用户值 / 密钥按类型合并，并展开占位符）。
+pub fn option_value(ext: &Extension, key: &str) -> String {
+    let Some(spec) = ext.manifest.options.iter().find(|option| option.key == key) else {
+        return String::new();
+    };
+    if spec.is_secret() {
+        let secrets = read_secrets_from(secrets_path().as_deref());
+        if let Some(value) = secrets
+            .get(ext.id())
+            .and_then(|map| map.get(key))
+            .filter(|value| !value.is_empty())
+        {
+            return value.clone();
+        }
+        return String::new();
+    }
+    let state = load_state();
+    let stored = state
+        .extensions
+        .get(ext.id())
+        .and_then(|entry| entry.options.get(key))
+        .cloned()
+        .unwrap_or_default();
+    if stored.is_empty() {
+        crate::placeholders::expand(&spec.effective_default())
+    } else {
+        stored
+    }
+}
+
+/// 某个扩展自己的数据目录（storage.json 放这里；按需创建）。
+pub fn data_dir_of(ext_id: &str) -> PathBuf {
+    let base = crate::settings::config_path()
+        .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
+        .unwrap_or_else(|| std::env::temp_dir());
+    let safe: String = ext_id
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' })
+        .collect();
+    let dir = base.join("extensions-data").join(safe);
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// 某个扩展所有选项的生效值（脚本 / JS 的 `options` 上下文）。
+pub fn effective_options(ext: &Extension) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for spec in &ext.manifest.options {
+        out.insert(spec.key.clone(), option_value(ext, &spec.key));
+    }
+    out
+}
+
+/// 保存一个选项的值（由类型决定进 state 还是 secrets 文件）。
+pub fn set_option_value(ext_id: &str, key: &str, value: &str) -> Result<(), String> {
+    let Some(ext) = get(ext_id) else {
+        return Err(format!("找不到扩展「{ext_id}」"));
+    };
+    let Some(spec) = ext.manifest.options.iter().find(|option| option.key == key) else {
+        return Err(format!("扩展「{ext_id}」没有选项「{key}」"));
+    };
+    let value = value.to_string();
+    if spec.is_secret() {
+        let path = secrets_path().ok_or_else(|| "找不到配置目录".to_string())?;
+        let mut secrets = read_secrets_from(Some(&path));
+        let entry = secrets.entry(ext_id.to_string()).or_default();
+        if value.is_empty() {
+            entry.remove(key);
+        } else {
+            entry.insert(key.to_string(), value);
+        }
+        if entry.is_empty() {
+            secrets.remove(ext_id);
+        }
+        return write_secrets_to(&path, &secrets);
+    }
+    let mut state = load_state();
+    let entry = state.extensions.entry(ext_id.to_string()).or_default();
+    if value.is_empty() {
+        entry.options.remove(key);
+    } else {
+        entry.options.insert(key.to_string(), value);
+    }
+    save_state(&state)
+}
+
+/// 按 `detect` 规则猜一个路径选项的值（环境变量 → 常见路径 → 注册表 App Paths → PATH）。
+pub fn detect_option_path(spec: &OptionSpec) -> Option<String> {
+    let expand = |text: &str| -> String {
+        let mut out = text.to_string();
+        // %VAR% 和 {env:VAR} 都认
+        for (key, value) in std::env::vars() {
+            out = out.replace(&format!("%{key}%"), &value);
+            out = out.replace(&format!("{{env:{key}}}"), &value);
+        }
+        crate::placeholders::expand(&out)
+    };
+    let check = |text: &str| -> Option<String> {
+        let expanded = expand(text.trim().trim_matches('"'));
+        if !expanded.is_empty() && Path::new(&expanded).is_file() {
+            Some(expanded)
+        } else {
+            None
+        }
+    };
+    if let Some(detect) = &spec.detect {
+        for env_key in &detect.env {
+            if let Ok(value) = std::env::var(env_key.trim()) {
+                if let Some(found) = check(&value) {
+                    return Some(found);
+                }
+            }
+        }
+        for candidate in &detect.candidates {
+            if let Some(found) = check(candidate) {
+                return Some(found);
+            }
+        }
+        if !detect.executable.trim().is_empty() {
+            let exe = detect.executable.trim();
+            // 注册表 App Paths（HKCU 优先）
+            if let Some(found) = crate::win32::app_path_from_registry(exe) {
+                return Some(found);
+            }
+            // PATH / 本地程序索引
+            let resolved = crate::progindex::resolve_command(exe);
+            let first = resolved.split_whitespace().next().unwrap_or("").trim_matches('"');
+            if let Some(found) = check(first) {
+                return Some(found);
+            }
+        }
+        for name in &detect.app_names {
+            let exe = if name.to_ascii_lowercase().ends_with(".exe") {
+                name.clone()
+            } else {
+                format!("{name}.exe")
+            };
+            if let Some(found) = crate::win32::app_path_from_registry(&exe) {
+                return Some(found);
+            }
+        }
+    }
+    // 没写 detect 或者都没命中：默认值本身是路径的话也算
+    if !spec.default.trim().is_empty() {
+        return check(&spec.default);
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// 选中内容门禁 / 收窄（requires + regex）
+// ---------------------------------------------------------------------------
+
+/// 要求匹配的选中内容上下文（不依赖界面：从 selection 或 Context 都能拼）。
+pub struct ReqInput<'a> {
+    pub text: &'a str,
+    pub files: &'a [String],
+    pub is_url: bool,
+    pub is_file: bool,
+    pub is_folder: bool,
+    pub is_image: bool,
+    pub kinds: &'a [crate::selection::SelectionKind],
+}
+
+fn kind_present(input: &ReqInput<'_>, kind: crate::selection::SelectionKind) -> bool {
+    input.kinds.contains(&kind) || input.is_file || input.is_folder || input.is_image
+}
+
+fn has_url(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut best: Option<(usize, String)> = None;
+    for scheme in ["https://", "http://"] {
+        if let Some(pos) = lower.find(scheme) {
+            if best.as_ref().map(|(at, _)| pos < *at).unwrap_or(true) {
+                best = Some((pos, scheme.to_string()));
+            }
+        }
+    }
+    if let Some((pos, _)) = &best {
+        let rest = &text[*pos..];
+        let end = rest
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\'' | '）' | '，' | '。'))
+            .unwrap_or(rest.len());
+        let url = rest[..end].trim_end_matches(|ch: char| matches!(ch, '.' | ',' | ';' | ')' | ']' | '!' | '?'));
+        if url.contains("://") && url.len() > 8 {
+            return Some(url.to_string());
+        }
+    }
+    // 选中的就是一个 `www.xxx.com`：补 http://
+    let trimmed = text.trim();
+    if trimmed.starts_with("www.") && trimmed.contains('.') {
+        return Some(format!("http://{trimmed}"));
+    }
+    None
+}
+
+fn extract_email(text: &str) -> Option<String> {
+    let mut current = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '%' | '+' | '-') {
+            current.push(ch);
+        } else if ch == '@' && !current.is_empty() {
+            current.push(ch);
+        } else if !current.is_empty() && current.contains('@') && current.contains('.') {
+            let candidate = current.trim_matches(|c: char| matches!(c, '.' | '_' | '-' | '+')).to_string();
+            if !candidate.starts_with('@') && !candidate.ends_with('@') {
+                return Some(candidate);
+            }
+            current.clear();
+        } else {
+            current.clear();
+        }
+    }
+    if current.contains('@') && current.contains('.') {
+        let candidate = current.trim_matches(|c: char| matches!(c, '.' | '_' | '-' | '+')).to_string();
+        if !candidate.starts_with('@') && !candidate.ends_with('@') {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn existing_path(input: &ReqInput<'_>, want: Option<bool>) -> Option<String> {
+    // selection 抓到的文件路径最权威；没有再按文本行试一下
+    for file in input.files {
+        let path = Path::new(file);
+        let matched = match want {
+            None => path.exists(),
+            Some(true) => path.is_file(),
+            Some(false) => path.is_dir(),
+        };
+        if matched {
+            return Some(file.clone());
+        }
+    }
+    for line in input.text.lines() {
+        let line = line.trim().trim_matches('"');
+        if line.is_empty() {
+            continue;
+        }
+        let path = Path::new(line);
+        let matched = match want {
+            None => path.exists(),
+            Some(true) => path.is_file(),
+            Some(false) => path.is_dir(),
+        };
+        if matched {
+            return Some(line.to_string());
+        }
+    }
+    None
+}
+
+/// 单条要求对当前输入的判定结果：`None` = 不满足；`Some(Narrowed)` = 满足且把文本收窄成什么样。
+/// `Narrowed::Keep` 表示不改文本。
+enum Narrowed {
+    Keep,
+    Text(String),
+    Empty,
+}
+
+fn check_requirement(
+    raw: &str,
+    input: &ReqInput<'_>,
+    options: &BTreeMap<String, String>,
+    current: &mut Option<String>,
+) -> Option<Narrowed> {
+    let negated = raw.starts_with('!');
+    let body = raw.trim_start_matches('!').trim();
+    let lower = body.to_ascii_lowercase();
+    let outcome: Option<Narrowed> = match lower.as_str() {
+        "text" => Some(if input.text.trim().is_empty() {
+            None
+        } else {
+            Some(Narrowed::Keep)
+        }?),
+        "paste" => Some(Narrowed::Keep),
+        "url" | "httpurl" => match has_url(current.as_deref().unwrap_or(input.text)) {
+            Some(url) => Some(Narrowed::Text(url)),
+            None => None,
+        },
+        "isurl" => {
+            let text = input.text.trim();
+            if has_url(text).as_deref() == Some(text) {
+                Some(Narrowed::Text(text.to_string()))
+            } else {
+                None
+            }
+        }
+        "email" => match extract_email(current.as_deref().unwrap_or(input.text)) {
+            Some(email) => Some(Narrowed::Text(email)),
+            None => None,
+        },
+        "path" => match existing_path(input, None) {
+            Some(path) => Some(Narrowed::Text(path)),
+            None => None,
+        },
+        "file" => match existing_path(input, Some(true)) {
+            Some(path) => Some(Narrowed::Text(path)),
+            None => None,
+        },
+        "folder" => match existing_path(input, Some(false)) {
+            Some(path) => Some(Narrowed::Text(path)),
+            None => None,
+        },
+        _ => {
+            if let Some(rest) = lower.strip_prefix("option-").or_else(|| lower.strip_prefix("option:")) {
+                let (key, want) = rest.split_once('=').unwrap_or((rest, ""));
+                let actual = options
+                    .get(key.trim())
+                    .cloned()
+                    .or_else(|| {
+                        // 大小写不敏感的键
+                        options
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(key.trim()))
+                            .map(|(_, v)| v.clone())
+                    })
+                    .unwrap_or_default();
+                let matched = if want.is_empty() {
+                    matches!(actual.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+                } else {
+                    actual.trim().eq_ignore_ascii_case(want.trim())
+                };
+                Some(if matched { Narrowed::Keep } else { return None; })
+            } else {
+                // 校验时已经拦过未知项；运行时遇到未知项就当不限制
+                Some(Narrowed::Keep)
+            }
+        }
+    };
+    let outcome = outcome?;
+    if negated {
+        // 取反：条件不成立才通过；不改变文本
+        return Some(Narrowed::Keep);
+    }
+    Some(outcome)
+}
+
+fn requirement_matches(
+    raw: &str,
+    input: &ReqInput<'_>,
+    options: &BTreeMap<String, String>,
+    current: &mut Option<String>,
+) -> bool {
+    let negated = raw.starts_with('!');
+    let body = raw.trim_start_matches('!').trim();
+    if negated {
+        let mut probe: Option<String> = current.clone();
+        let mut probe_text = input.text.to_string();
+        let probe_input = ReqInput {
+            text: &probe_text,
+            files: input.files,
+            is_url: input.is_url,
+            is_file: input.is_file,
+            is_folder: input.is_folder,
+            is_image: input.is_image,
+            kinds: input.kinds,
+        };
+        let matched = check_requirement(body, &probe_input, options, &mut probe).is_some();
+        let _ = &mut probe_text;
+        return !matched;
+    }
+    match check_requirement(raw, input, options, current) {
+        Some(Narrowed::Keep) => true,
+        Some(Narrowed::Text(text)) => {
+            *current = Some(text);
+            true
+        }
+        Some(Narrowed::Empty) => {
+            *current = Some(String::new());
+            true
+        }
+        None => false,
+    }
+}
+
+/// 按 `requires` + `regex` 判定并收窄：`Ok(Some(选定文本))` = 通过（`None` 表示不收窄、用原文），
+/// `Err(说明)` = 不满足（菜单里不该出现 / 执行时报错）。
+pub fn match_requirements(
+    manifest: &Manifest,
+    options: &BTreeMap<String, String>,
+    input: &ReqInput<'_>,
+) -> Result<Option<String>, String> {
+    let mut current: Option<String> = None;
+    for req in &manifest.requires {
+        if !requirement_matches(req, input, options, &mut current) {
+            return Err(describe_requirement(req));
+        }
+    }
+    if !manifest.regex.trim().is_empty() {
+        match regex::Regex::new(manifest.regex.trim()) {
+            Ok(re) => {
+                let source = current.clone().unwrap_or_else(|| input.text.to_string());
+                match re.captures(&source) {
+                    Some(captures) => {
+                        let picked = captures
+                            .get(1)
+                            .or_else(|| captures.get(0))
+                            .map(|m| m.as_str().to_string())
+                            .unwrap_or_default();
+                        current = Some(picked);
+                    }
+                    None => return Err("选中内容不符合这个扩展的正则匹配".into()),
+                }
+            }
+            Err(err) => return Err(format!("扩展的 regex 无效：{err}")),
+        }
+    }
+    Ok(current)
+}
+
+fn describe_requirement(raw: &str) -> String {
+    let negated = raw.starts_with('!');
+    let body = raw.trim_start_matches('!').trim();
+    let lower = body.to_ascii_lowercase();
+    let zh = match lower.as_str() {
+        "text" => "这个扩展需要先选中一段文字",
+        "url" | "httpurl" => "这个扩展需要选中内容里包含网址",
+        "isurl" => "这个扩展需要选中的是一整个网址",
+        "email" => "这个扩展需要选中内容里包含邮箱地址",
+        "path" => "这个扩展需要选中一个存在的文件或文件夹路径",
+        "file" => "这个扩展需要选中一个存在的文件",
+        "folder" => "这个扩展需要选中一个存在的文件夹",
+        "paste" => "这个扩展需要剪贴板里有内容",
+        _ if lower.starts_with("option-") || lower.starts_with("option:") => {
+            let rest = lower
+                .trim_start_matches("option-")
+                .trim_start_matches("option:");
+            let key = rest.split('=').next().unwrap_or("");
+            if negated {
+                return crate::i18n::t("当前选项设置不满足这个扩展的显示条件").to_string();
+            }
+            return format!("{}：option-{key}=…", crate::i18n::t("当前选项设置不满足这个扩展的显示条件"));
+        }
+        _ => "选中内容不满足这个扩展的要求",
+    };
+    let zh = if negated { "当前选中内容不满足这个扩展的显示条件" } else { zh };
+    crate::i18n::t_dynamic(zh).to_string()
+}
+
+/// 执行前的门禁检查（主线程）：不满足 requires / regex 时返回可直接提示的错误。
+pub fn gate_extension(ext: &Extension) -> Result<(), String> {
+    if ext.manifest.requires.is_empty() && ext.manifest.regex.trim().is_empty() {
+        return Ok(());
+    }
+    prepared_selection(ext, None).map(|_| ())
+}
+
+/// 菜单构建时用：菜单项里只要有一条「扩展动作」指向的扩展不满足 requires / regex / option 条件，
+/// 这一项就隐藏（和菜单项自己的「按选中内容筛选」一个效果）。
+pub fn item_allows_context(item: &crate::settings::ItemSetting, context: &crate::selection::Context) -> bool {
+    let has_ext = item
+        .actions
+        .iter()
+        .any(|step| step.kind == crate::settings::ActionKind::Extension);
+    if !has_ext {
+        return true;
+    }
+    let input = ReqInput {
+        text: &context.text,
+        files: &context.files,
+        is_url: has_url(&context.text).is_some(),
+        is_file: context.has(crate::selection::SelectionKind::File),
+        is_folder: context.has(crate::selection::SelectionKind::Folder),
+        is_image: context.has(crate::selection::SelectionKind::Image),
+        kinds: &context.kinds,
+    };
+    for step in &item.actions {
+        if step.kind != crate::settings::ActionKind::Extension {
+            continue;
+        }
+        let Some(ext) = enabled_cached(step.value.trim()) else {
+            // 扩展没装 / 没启用：别按门禁藏，让用户点下去看到明确报错（或由设置页管）
+            continue;
+        };
+        let manifest = &ext.manifest;
+        if manifest.requires.is_empty() && manifest.regex.trim().is_empty() {
+            continue;
+        }
+        let options = effective_options(&ext);
+        if match_requirements(manifest, &options, &input).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+thread_local! {
+    /// 菜单构建会反复问同一个扩展（每一项都要过门禁）：短缓存 300ms，免得每次都读盘。
+    static EXT_CACHE: std::cell::RefCell<Option<(std::time::Instant, Vec<Extension>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 带短缓存的「已启用扩展」查询（渲染/菜单构建路径用；设置页操作后不足 300ms 会略旧，可接受）。
+pub fn enabled_cached(id: &str) -> Option<Extension> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let now = std::time::Instant::now();
+    let hit = EXT_CACHE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some((at, list)) = slot.as_ref() {
+            if now.duration_since(*at) < std::time::Duration::from_millis(300) {
+                return list
+                    .iter()
+                    .find(|ext| ext.is_valid() && ext.enabled && ext.id() == id)
+                    .cloned();
+            }
+        }
+        let list = list();
+        let found = list
+            .iter()
+            .find(|ext| ext.is_valid() && ext.enabled && ext.id() == id)
+            .cloned();
+        *slot = Some((now, list));
+        found
+    });
+    hit
 }
 
 /// 从 zip 字节安装或更新（在线安装也走这里）。
@@ -1322,6 +2241,15 @@ fn install_zip_bytes_at(
     })();
     let _ = std::fs::remove_dir_all(&temp);
     result
+}
+
+/// 按路径安装：文件夹走 `install_from_dir`，文件（.zip / .runaext）走 `install_zip_file`。
+pub fn install_path(path: &Path) -> Result<String, String> {
+    if path.is_dir() {
+        install_from_dir(path)
+    } else {
+        install_zip_file(path)
+    }
 }
 
 /// 从磁盘上的 zip 文件安装。
@@ -1388,13 +2316,17 @@ fn create_template_at(root: &Path, name: &str, script: bool) -> Result<PathBuf, 
   "version": "0.1.0",
   "api": 1,
   "author": "",
-  "description": "我的脚本扩展（Python 示例）",
+  "description": "我的 JS 脚本扩展（内嵌 QuickJS，无需安装任何解释器）",
+  "icon": "text:JS",
   "permissions": [],
-  "params": [
-    {{ "key": "name", "label": "称呼", "type": "text", "default": "RunAny", "placeholder": "输入称呼" }}
+  "options": [
+    {{ "key": "greeting", "label": "称呼", "type": "text", "default": "RunAny" }}
   ],
+  "params": [],
+  "after": "show-result",
   "script": {{
-    "command": ["python", "main.py"],
+    "runtime": "js",
+    "code": "const name = runany.options.greeting || 'RunAny';\nconst text = runany.input.text || '';\nreturn text ? ('你好，' + name + '！选中了：' + text) : ('你好，' + name + '！');",
     "timeout_ms": 8000
   }}
 }}
@@ -1402,7 +2334,7 @@ fn create_template_at(root: &Path, name: &str, script: bool) -> Result<PathBuf, 
                 name = if name.trim().is_empty() { &id } else { name.trim() }
             ),
             SCRIPT_TEMPLATE_README.to_string(),
-            SCRIPT_TEMPLATE_PY.to_string(),
+            String::new(),
         )
     } else {
         (
@@ -1414,9 +2346,12 @@ fn create_template_at(root: &Path, name: &str, script: bool) -> Result<PathBuf, 
   "api": 1,
   "author": "",
   "description": "用参数拼一个网址（无代码 JSON 动作示例）",
+  "icon": "text:搜",
+  "options": [],
   "params": [
     {{ "key": "query", "label": "搜索内容", "type": "text", "default": "{{selection}}", "placeholder": "要搜索的内容" }}
   ],
+  "after": "auto",
   "actions": [
     {{ "kind": "Url", "value": "https://www.bing.com/search?q={{params.query}}" }}
   ]
@@ -1446,33 +2381,7 @@ fn create_template_at(root: &Path, name: &str, script: bool) -> Result<PathBuf, 
 
 const JSON_TEMPLATE_README: &str = "# 无代码扩展模板\n\n- `manifest.json`：`params` 是用户可填的参数，模板文本里用 `{params.键}` 引用（`{params_enc.键}` 会做 URL 编码）；`actions` 是依次执行的动作，`kind` 可用 `Run` / `Url` / `Keys` / `Text` / `Builtin`。\n- 改完保存，在设置 → 扩展中心点启用即可；菜单项编辑器里选「扩展动作」就能看到这个扩展和它的参数。\n";
 
-const SCRIPT_TEMPLATE_README: &str = "# 脚本扩展模板\n\n- 运行时上下文 JSON 从 stdin 传入，同时也写到临时文件：路径在环境变量 `RUNANY_EXT_CONTEXT`，并作为最后一个命令行参数追加。\n- 上下文里有 `params`（参数，已合并默认值并展开 `{selection}` 等占位符）、`selection`、`clipboard`、`cwd`、`window`（前台窗口标题 / 程序）。\n- 脚本在 stdout 输出一行 JSON：`{\"ok\": true, \"message\": \"提示\", \"clipboard\": \"写入剪贴板的内容\"}`。\n- `script.command` 可以换成任意解释器（AutoHotkey / PowerShell / Node …）；需要用到某些能力时在 `permissions` 里声明（network / files / clipboard / run / shell），用户启用前会看到确认。\n- 工作目录是扩展自己的文件夹。\n";
-
-const SCRIPT_TEMPLATE_PY: &str = r#"# -*- coding: utf-8 -*-
-# RunAny_RS 脚本扩展示例：读上下文 -> 输出一行 JSON
-import json
-import os
-import sys
-
-raw = ""
-if len(sys.argv) > 1 and os.path.isfile(sys.argv[-1]):
-    with open(sys.argv[-1], "r", encoding="utf-8") as handle:
-        raw = handle.read()
-elif not sys.stdin.isatty():
-    raw = sys.stdin.read()
-
-try:
-    context = json.loads(raw) if raw.strip() else {}
-except Exception:
-    context = {}
-
-params = context.get("params") or {}
-name = params.get("name") or "RunAny"
-selection = context.get("selection") or ""
-
-message = "你好，" + str(name) + ("！选中了：" + selection if selection else "")
-print(json.dumps({"ok": True, "message": message[:200]}, ensure_ascii=False))
-"#;
+const SCRIPT_TEMPLATE_README: &str = "# JS 脚本扩展模板\n\n- `manifest.json` 的 `script.runtime` 是 `js`：内嵌 QuickJS，同步执行（不支持 await），不需要用户装 Python / Node。\n- `script.code` 写 JS 代码（也可以改成 `\"main\": \"main.js\"` 读扩展目录里的文件，保存即生效）。\n- 最后 `return` 的值：字符串 / 数字当作 `result`，按 `after` 处理（`show-result` 提示、`copy-result` 复制、`paste-result` 粘贴、`preview-result` 多行气泡）；也可以返回 `{ ok, result, message, clipboard, error }`。\n- 宿主对象 `runany`：`input`（`text` / `fullText` / `clipboard`）、`params`、`options`、`copy`、`paste`、`readClipboard`、`fetch`、`run`、`spawn`、`openUrl`、`openPath`、`notify`、`log`、`sleep`、`fs`、`storage`、`dataDir`。用到网络 / 剪贴板 / 运行命令 / 读写文件时，在 `permissions` 里声明 `network` / `clipboard` / `shell` / `run` / `files`。\n- `options` 是扩展级选项（在扩展中心「选项」里填一次），支持 text / secret / path / number / range / bool / select；`params` 是每个菜单项单独填的参数。\n- `requires` 可写 `[\"text\"]` / `[\"url\"]` / `[\"email\"]` / `[\"file\"]` / `[\"option-键=值\"]`，只在这些条件满足时出现，并把 `runany.input.text` 收窄成提取出来的那一段。\n";
 
 // ---------------------------------------------------------------------------
 // 在线索引
@@ -1815,7 +2724,12 @@ pub fn resolve_steps(step: &ActionStep) -> Option<Vec<ActionStep>> {
 pub struct RunOutcome {
     pub ok: bool,
     pub message: String,
+    /// 老式：直接写剪贴板的内容
     pub clipboard: Option<String>,
+    /// 语义化结果：交给 `after` 管道决定是复制 / 粘贴 / 提示 / 预览
+    pub result: Option<String>,
+    /// 结果管道（来自 manifest.after）
+    pub after: AfterMode,
 }
 
 /// 运行日志（设置页「扩展中心」里展示）。
@@ -1829,6 +2743,8 @@ pub struct LogEntry {
 }
 
 static LOGS: Mutex<VecDeque<LogEntry>> = Mutex::new(VecDeque::new());
+/// 正在联网拉的 iconify 图标（防重复拉）
+static ICONIFY_PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// 最近几次脚本扩展的执行记录（新的在前）。
 pub fn logs() -> Vec<LogEntry> {
@@ -1890,6 +2806,7 @@ pub fn parse_script_output(
             ok: false,
             message: format!("执行超时（{timeout_ms} ms），已终止"),
             clipboard: None,
+            ..Default::default()
         };
     }
     let trimmed = stdout.trim();
@@ -1923,11 +2840,20 @@ pub fn parse_script_output(
             .and_then(Value::as_str)
             .map(str::to_string)
             .filter(|text| !text.is_empty());
+        let result = value.get("result").and_then(|raw| match raw {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            Value::Bool(flag) => Some(flag.to_string()),
+            Value::Array(_) | Value::Object(_) => serde_json::to_string(raw).ok(),
+            _ => None,
+        });
         if ok {
             return RunOutcome {
                 ok: true,
                 message: clip_text(&message, 300),
                 clipboard,
+                result,
+                ..Default::default()
             };
         }
         let detail = if !error.is_empty() {
@@ -1943,6 +2869,7 @@ pub fn parse_script_output(
             ok: false,
             message: clip_text(&detail, 300),
             clipboard: None,
+            ..Default::default()
         };
     }
 
@@ -1951,6 +2878,7 @@ pub fn parse_script_output(
             ok: true,
             message: clip_text(trimmed, 300),
             clipboard: None,
+            ..Default::default()
         };
     }
     let detail = if !stderr.trim().is_empty() {
@@ -1964,6 +2892,7 @@ pub fn parse_script_output(
         ok: false,
         message: detail,
         clipboard: None,
+        ..Default::default()
     }
 }
 
@@ -1998,8 +2927,20 @@ fn kill_tree(child: &mut std::process::Child) {
 
 /// 运行一个脚本扩展（阻塞直到结束或超时；调用方放到后台线程）。
 pub fn run_script(ext: &Extension, user_params: &BTreeMap<String, String>) -> RunOutcome {
+    run_script_with(ext, user_params, None)
+}
+
+/// 带「主线程先抓好的选中内容快照」的执行入口（后台线程执行脚本时用这个）。
+pub fn run_script_with(
+    ext: &Extension,
+    user_params: &BTreeMap<String, String>,
+    snapshot: Option<SelectionSnapshot>,
+) -> RunOutcome {
     let started = Instant::now();
-    let outcome = run_script_inner(ext, user_params, started);
+    let outcome = finalize_outcome(
+        ext,
+        run_script_inner(ext, user_params, snapshot.as_ref(), started),
+    );
     let ms = started.elapsed().as_millis() as u64;
     let name = if ext.name() == ext.id() {
         ext.id().to_string()
@@ -2034,9 +2975,98 @@ pub fn run_script(ext: &Extension, user_params: &BTreeMap<String, String>) -> Ru
     outcome
 }
 
+/// 把扩展的 `after` 管道填上，并把「旧式纯文本输出」在 copy/paste/preview 模式下当作 result。
+fn finalize_outcome(ext: &Extension, mut outcome: RunOutcome) -> RunOutcome {
+    outcome.after = ext.manifest.after;
+    if outcome.ok && outcome.result.is_none() {
+        match outcome.after {
+            AfterMode::CopyResult | AfterMode::PasteResult | AfterMode::PreviewResult => {
+                if !outcome.message.is_empty() {
+                    outcome.result = Some(outcome.message.clone());
+                    outcome.message.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+    outcome
+}
+
+/// 选中内容的线程无关快照：`selection::current()` 是主线程 thread_local，
+/// 而脚本扩展在后台线程跑 —— 必须在主线程先抓一份带过去，否则脚本拿到的选中内容是空的。
+#[derive(Clone, Debug, Default)]
+pub struct SelectionSnapshot {
+    pub text: String,
+    pub kinds: Vec<crate::selection::SelectionKind>,
+    pub files: Vec<String>,
+}
+
+impl SelectionSnapshot {
+    pub fn from_current() -> Self {
+        let selection = crate::selection::current();
+        SelectionSnapshot {
+            text: selection
+                .as_ref()
+                .map(|selection| selection.placeholder_text())
+                .unwrap_or_default(),
+            kinds: selection
+                .as_ref()
+                .map(|selection| selection.kinds.clone())
+                .unwrap_or_default(),
+            files: selection
+                .as_ref()
+                .map(|selection| selection.files.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// 测试用：把一段文字当成选中文字。
+    pub fn from_text(text: &str) -> Self {
+        SelectionSnapshot {
+            text: text.to_string(),
+            kinds: vec![crate::selection::SelectionKind::Text],
+            files: Vec::new(),
+        }
+    }
+}
+
+/// 按扩展的 `requires` / `regex` 对选中内容做门禁 + 收窄。
+/// 返回 `(收窄后的文本, 完整原文)`；不满足时给出能直接弹提示的错误。
+pub(crate) fn prepared_selection(
+    ext: &Extension,
+    snapshot: Option<&SelectionSnapshot>,
+) -> Result<(String, String), String> {
+    let owned;
+    let snapshot = match snapshot {
+        Some(snapshot) => snapshot,
+        None => {
+            owned = SelectionSnapshot::from_current();
+            &owned
+        }
+    };
+    let full = snapshot.text.clone();
+    let files = snapshot.files.clone();
+    let kinds = snapshot.kinds.clone();
+    let input = ReqInput {
+        text: &full,
+        files: &files,
+        is_url: has_url(&full).is_some(),
+        is_file: kinds.contains(&crate::selection::SelectionKind::File),
+        is_folder: kinds.contains(&crate::selection::SelectionKind::Folder),
+        is_image: kinds.contains(&crate::selection::SelectionKind::Image),
+        kinds: &kinds,
+    };
+    let options = effective_options(ext);
+    match match_requirements(&ext.manifest, &options, &input)? {
+        Some(narrowed) => Ok((narrowed, full)),
+        None => Ok((full.clone(), full)),
+    }
+}
+
 fn run_script_inner(
     ext: &Extension,
     user_params: &BTreeMap<String, String>,
+    snapshot: Option<&SelectionSnapshot>,
     _started: Instant,
 ) -> RunOutcome {
     let Some(script) = &ext.manifest.script else {
@@ -2044,35 +3074,53 @@ fn run_script_inner(
             ok: false,
             message: "这不是脚本扩展".into(),
             clipboard: None,
+            ..Default::default()
         };
     };
-    if script.command.is_empty() {
+    if !script.is_js() && script.command.is_empty() {
         return RunOutcome {
             ok: false,
             message: "script.command 为空".into(),
             clipboard: None,
+            ..Default::default()
         };
     }
     let timeout_ms = script_timeout_ms(ext);
     let params = effective_params(ext, user_params);
-    let selection_text = crate::selection::current()
-        .map(|selection| selection.placeholder_text())
-        .unwrap_or_default();
+    let options = effective_options(ext);
+    let (selection_text, selection_full) = match prepared_selection(ext, snapshot) {
+        Ok(pair) => pair,
+        Err(err) => {
+            return RunOutcome {
+                ok: false,
+                message: err,
+                clipboard: None,
+                ..Default::default()
+            };
+        }
+    };
     let clipboard_now = crate::win32::read_clipboard_text().unwrap_or_default();
     let fg = crate::win32::foreground_window();
+    let data_dir = data_dir_of(ext.id());
     let context = serde_json::json!({
         "api": API_VERSION,
         "extension": ext.id(),
         "version": ext.manifest.version,
         "params": params,
+        "options": options,
         "selection": selection_text,
+        "selection_full": selection_full,
         "clipboard": clipboard_now,
         "cwd": ext.dir.display().to_string(),
+        "data_dir": data_dir.display().to_string(),
         "window": {
             "title": crate::win32::window_title(fg),
             "process": crate::win32::process_path_of_window(fg).unwrap_or_default(),
         },
     });
+    if script.is_js() {
+        return crate::ext_js::run_js(ext, &context, timeout_ms);
+    }
     let context_text = serde_json::to_string_pretty(&context).unwrap_or_else(|_| "{}".into());
 
     let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
@@ -2085,6 +3133,7 @@ fn run_script_inner(
             ok: false,
             message: format!("写入上下文文件失败：{err}"),
             clipboard: None,
+            ..Default::default()
         };
     }
 
@@ -2124,6 +3173,7 @@ fn run_script_inner(
                     "无法启动「{program}」：{err}（请确认已安装解释器并加入 PATH，或在 script.command 里写完整路径）"
                 ),
                 clipboard: None,
+                ..Default::default()
             };
         }
     };
@@ -2203,15 +3253,7 @@ fn run_script_inner(
 /// 把脚本执行结果落到界面上：写剪贴板 + 鼠标旁提示。
 pub fn apply_outcome(app: &mut gpui::App, outcome: &RunOutcome) {
     use crate::hint;
-    if outcome.ok {
-        if let Some(text) = &outcome.clipboard {
-            let _ = crate::win32::write_clipboard_text(text);
-        }
-        if !outcome.message.is_empty() {
-            hint::show_tip(app, &outcome.message);
-            hint::hide_soon(app, 3000);
-        }
-    } else {
+    if !outcome.ok {
         let text = if crate::i18n::is_english() {
             format!("Extension failed: {}", outcome.message)
         } else {
@@ -2219,13 +3261,217 @@ pub fn apply_outcome(app: &mut gpui::App, outcome: &RunOutcome) {
         };
         hint::show_tip(app, &text);
         hint::hide_soon(app, 5000);
+        return;
     }
+    // 老字段：显式 clipboard 永远直接写
+    if let Some(text) = &outcome.clipboard {
+        let _ = crate::win32::write_clipboard_text(text);
+    }
+    let mut message = outcome.message.clone();
+    match outcome.after {
+        AfterMode::CopyResult => {
+            if let Some(result) = &outcome.result {
+                let _ = crate::win32::write_clipboard_text(result);
+                if message.is_empty() {
+                    message = crate::i18n::t("已复制结果").to_string();
+                }
+            }
+        }
+        AfterMode::PasteResult => {
+            if let Some(result) = &outcome.result {
+                if let Err(err) = crate::win32::paste_text(result, 220) {
+                    message = format!("{}：{err}", crate::i18n::t("粘贴失败"));
+                }
+            }
+        }
+        AfterMode::PreviewResult => {
+            if let Some(result) = &outcome.result {
+                let title = if message.is_empty() {
+                    None
+                } else {
+                    Some(message.as_str())
+                };
+                hint::show_result(app, title, result);
+                return;
+            }
+        }
+        AfterMode::ShowResult | AfterMode::Auto => {
+            if message.is_empty() {
+                if let Some(result) = &outcome.result {
+                    message = clip_text(result, 300);
+                }
+            }
+        }
+    }
+    if !message.is_empty() {
+        hint::show_tip(app, &message);
+        hint::hide_soon(app, 3000);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 扩展图标：文件 / text:首字 / 内联 svg / iconify（在线拉取缓存）
+// ---------------------------------------------------------------------------
+
+fn exe_dir_of_app() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.parent().map(|parent| parent.to_path_buf())
+}
+
+fn iconify_parts(ext: &Extension) -> Option<(String, String)> {
+    let raw = ext.manifest.icon.trim();
+    let rest = raw.strip_prefix("iconify:")?.trim();
+    let (set, name) = rest.split_once(':')?;
+    let safe = |text: &str| -> String {
+        text.chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') { ch } else { '-' })
+            .collect()
+    };
+    let set = safe(set.trim());
+    let name = safe(name.trim());
+    if set.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((set, name))
+}
+
+fn iconify_cache_rel(set: &str, name: &str) -> String {
+    format!("Icon/ext/{set}-{name}.svg")
+}
+
+/// 给 `crate::icon::render` 用的图标字符串：内联 svg / 文字 / 相对程序目录的图片路径 / 空（还没缓存好）。
+pub fn icon_source(ext: &Extension) -> String {
+    let raw = ext.manifest.icon.trim();
+    if raw.starts_with("<svg") {
+        // 内联 svg 限点大小，免得被塞进一整张图片
+        if raw.len() <= 16 * 1024 {
+            return raw.to_string();
+        }
+        return String::new();
+    }
+    if let Some(rest) = raw.strip_prefix("text:") {
+        let text: String = rest.trim().chars().take(2).collect();
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    if let Some((set, name)) = iconify_parts(ext) {
+        let rel = iconify_cache_rel(&set, &name);
+        let cached = exe_dir_of_app()
+            .map(|dir| dir.join(&rel).is_file())
+            .unwrap_or(false);
+        if cached {
+            return rel;
+        }
+        return String::new();
+    }
+    if !raw.is_empty() {
+        if let Some(path) = resolve_inside(&ext.dir, raw) {
+            if path.is_file() {
+                return relative_to_exe(&path);
+            }
+        }
+    }
+    if let Some(path) = &ext.icon_path {
+        if path.is_file() {
+            return relative_to_exe(path);
+        }
+    }
+    String::new()
+}
+
+fn relative_to_exe(path: &Path) -> String {
+    if let Some(exe_dir) = exe_dir_of_app() {
+        let canonical_dir = exe_dir.canonicalize().unwrap_or(exe_dir);
+        let canonical_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if let Ok(rel) = canonical_path.strip_prefix(&canonical_dir) {
+            return rel.display().to_string();
+        }
+    }
+    path.display().to_string()
+}
+
+/// 这个扩展的 iconify 图标还需要联网拉吗（缓存里没有、也没在拉）。
+pub fn iconify_needs_fetch(ext: &Extension) -> bool {
+    let Some((set, name)) = iconify_parts(ext) else {
+        return false;
+    };
+    let cached = exe_dir_of_app()
+        .map(|dir| dir.join(iconify_cache_rel(&set, &name)).is_file())
+        .unwrap_or(false);
+    !cached
+        && !ICONIFY_PENDING
+            .lock()
+            .map(|pending| pending.iter().any(|item| item == &format!("{set}-{name}")))
+            .unwrap_or(false)
+}
+
+/// 后台拉一个 iconify 图标（别的都没有再触发）：拉到了就刷新窗口。
+pub fn request_iconify(ext: &Extension, cx: &mut gpui::App) {
+    let Some((set, name)) = iconify_parts(ext) else {
+        return;
+    };
+    let key = format!("{set}-{name}");
+    let Some(exe_dir) = exe_dir_of_app() else {
+        return;
+    };
+    {
+        let Ok(mut pending) = ICONIFY_PENDING.lock() else {
+            return;
+        };
+        if pending.iter().any(|item| item == &key) {
+            return;
+        }
+        pending.push(key.clone());
+    }
+    let rel = iconify_cache_rel(&set, &name);
+    let target = exe_dir.join(&rel);
+    cx.spawn(async move |cx| {
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                let url = format!("https://api.iconify.design/{set}/{name}.svg?color=currentColor");
+                let fetched = crate::win32::http_get_bytes(&url, 6000, 256 * 1024)
+                    .ok()
+                    .filter(|(status, bytes)| {
+                        *status == 200 && String::from_utf8_lossy(bytes).contains("<svg")
+                    });
+                let ok = match fetched {
+                    Some((_, bytes)) => {
+                        if let Some(parent) = target.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        std::fs::write(&target, bytes).is_ok()
+                    }
+                    None => false,
+                };
+                if let Ok(mut pending) = ICONIFY_PENDING.lock() {
+                    pending.retain(|item| item != &key);
+                }
+                ok
+            })
+            .await;
+        if result {
+            let _ = cx.update(|app| {
+                app.refresh_windows();
+                crate::item_editor::refresh_all(app);
+            });
+        }
+    })
+    .detach();
 }
 
 /// 已安装扩展的显示用摘要（列表页里一行灰字）。
 pub fn extension_summary(ext: &Extension) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.push(ext.kind_label());
+    if !ext.manifest.options.is_empty() {
+        if crate::i18n::is_english() {
+            parts.push(format!("{} option(s)", ext.manifest.options.len()));
+        } else {
+            parts.push(format!("{} 个选项", ext.manifest.options.len()));
+        }
+    }
     if !ext.manifest.params.is_empty() {
         if crate::i18n::is_english() {
             parts.push(format!("{} param(s)", ext.manifest.params.len()));
@@ -2558,7 +3804,9 @@ mod tests {
         assert_eq!(again.file_name().unwrap().to_string_lossy(), "my-search-2");
 
         let script_dir = create_template_at(&root, "demo-script", true).unwrap();
-        assert!(script_dir.join("main.py").is_file());
+        let script_manifest = std::fs::read_to_string(script_dir.join("manifest.json")).unwrap();
+        assert!(script_manifest.contains("\"runtime\": \"js\""));
+        assert!(script_dir.join("README.md").is_file());
 
         let state = StateFile::default();
         let list = scan_root(&root, &state);
@@ -2690,6 +3938,7 @@ mod tests {
                 command,
                 args: Vec::new(),
                 timeout_ms,
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -2718,7 +3967,16 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("main.py"), SCRIPT_TEMPLATE_PY).unwrap();
+        std::fs::write(
+            dir.join("main.py"),
+            r#"import json, sys
+raw = open(sys.argv[-1], "r", encoding="utf-8").read()
+ctx = json.loads(raw)
+name = (ctx.get("params") or {}).get("name") or "RunAny"
+print(json.dumps({"ok": True, "message": "你好，" + str(name)}, ensure_ascii=False))
+"#,
+        )
+        .unwrap();
         let ext = script_ext(
             &dir,
             vec![python.display().to_string(), "main.py".into()],
@@ -2766,5 +4024,223 @@ mod tests {
         assert_eq!(slugify("  "), "my-extension");
         assert_eq!(slugify("a/b\\c"), "abc");
         assert_eq!(slugify("hello_world-2"), "hello_world-2");
+    }
+
+    #[test]
+    fn manifest_v2_fields_parse_and_validate() {
+        let json = r##"{
+            "id": "author.rich",
+            "name": { "zh-CN": "富扩展", "en": "Rich Ext" },
+            "description": { "zh-CN": "说明", "en": "Desc" },
+            "version": "1.2.0",
+            "api": 1,
+            "author": { "name": "张三", "url": "https://example.com" },
+            "icon": "iconify:lucide:sparkles",
+            "permissions": ["network", "clipboard"],
+            "min_version": "0.3.0",
+            "after": "copy-result",
+            "requires": ["url", "!option-quiet=1"],
+            "regex": "https?://(\\S+)",
+            "options": [
+                { "identifier": "api_key", "label": { "zh-CN": "密钥", "en": "API Key" }, "type": "secret" },
+                { "key": "exe", "label": "程序", "type": "path", "detect": { "env": ["MY_EXE"], "executable": "mytool.exe", "candidates": ["%LOCALAPPDATA%\\MyTool\\mytool.exe"] } },
+                { "key": "lang", "label": "语言", "type": "multiple", "options": ["zh", { "value": "en", "label": { "zh-CN": "英文", "en": "English" } }], "default": "zh" },
+                { "key": "quiet", "label": "安静", "type": "boolean", "default": false }
+            ],
+            "script": { "runtime": "js", "code": "return 1", "timeout_ms": 2000 }
+        }"##;
+        let mut manifest: Manifest = serde_json::from_str(json).unwrap();
+        normalize_manifest(&mut manifest);
+        validate_manifest(&manifest).unwrap();
+        assert_eq!(manifest.name, "富扩展");
+        assert_eq!(manifest.author.name, "张三");
+        assert_eq!(manifest.author.url, "https://example.com");
+        assert_eq!(manifest.options.len(), 4);
+        assert!(manifest.options[0].is_secret());
+        assert_eq!(manifest.options[1].normalized_kind(), "path");
+        assert_eq!(manifest.options[1].detect.as_ref().unwrap().executable, "mytool.exe");
+        assert_eq!(manifest.options[2].normalized_kind(), "select");
+        assert_eq!(manifest.options[2].options[1].label, "英文");
+        assert_eq!(manifest.options[3].effective_default(), "0");
+        assert_eq!(manifest.after, AfterMode::CopyResult);
+        assert!(manifest.script.as_ref().unwrap().is_js());
+
+        // 未知选项类型 / 不认识的要求 / 坏正则 / 未来版本 / JS 没写代码 → 拒绝
+        let mut bad: Manifest = serde_json::from_str(json).unwrap();
+        bad.options[0].kind = "fancy".into();
+        assert!(validate_manifest(&bad).is_err());
+
+        let mut bad: Manifest = serde_json::from_str(json).unwrap();
+        bad.requires = vec!["telepathy".into()];
+        assert!(validate_manifest(&bad).is_err());
+
+        let mut bad: Manifest = serde_json::from_str(json).unwrap();
+        bad.regex = "(".into();
+        assert!(validate_manifest(&bad).is_err());
+
+        let mut bad: Manifest = serde_json::from_str(json).unwrap();
+        bad.min_version = "99.0.0".into();
+        assert!(validate_manifest(&bad).unwrap_err().contains("需要 RunAny_RS"));
+
+        let mut bad: Manifest = serde_json::from_str(json).unwrap();
+        if let Some(script) = bad.script.as_mut() {
+            script.code.clear();
+            script.main.clear();
+        }
+        assert!(validate_manifest(&bad).is_err());
+    }
+
+    fn req_input<'a>(text: &'a str, kinds: &'a [crate::selection::SelectionKind], files: &'a [String]) -> ReqInput<'a> {
+        ReqInput {
+            text,
+            files,
+            is_url: false,
+            is_file: kinds.contains(&crate::selection::SelectionKind::File),
+            is_folder: kinds.contains(&crate::selection::SelectionKind::Folder),
+            is_image: kinds.contains(&crate::selection::SelectionKind::Image),
+            kinds,
+        }
+    }
+
+    #[test]
+    fn requirements_and_regex_narrow_the_selection() {
+        let mut manifest = Manifest {
+            id: "author.req".into(),
+            requires: vec!["url".into()],
+            ..Default::default()
+        };
+        let empty: Vec<String> = Vec::new();
+        let kinds: Vec<crate::selection::SelectionKind> = Vec::new();
+        let options = BTreeMap::new();
+
+        // 从一段话里把网址抠出来
+        let input = req_input("看这个 https://example.com/a?b=1 不错", &kinds, &empty);
+        let narrowed = match_requirements(&manifest, &options, &input).unwrap();
+        assert_eq!(narrowed.as_deref(), Some("https://example.com/a?b=1"));
+        // 没有网址 → 不满足
+        let input = req_input("这里没有链接", &kinds, &empty);
+        assert!(match_requirements(&manifest, &options, &input).is_err());
+
+        // 邮箱提取
+        manifest.requires = vec!["email".into()];
+        let input = req_input("联系 admin@example.com 谢谢", &kinds, &empty);
+        assert_eq!(
+            match_requirements(&manifest, &options, &input).unwrap().as_deref(),
+            Some("admin@example.com")
+        );
+
+        // 取反：不含网址才通过（且不改文本）
+        manifest.requires = vec!["!url".into()];
+        let input = req_input("纯文字", &kinds, &empty);
+        assert_eq!(match_requirements(&manifest, &options, &input).unwrap(), None);
+        let input = req_input("https://a.com", &kinds, &empty);
+        assert!(match_requirements(&manifest, &options, &input).is_err());
+
+        // option-键=值 条件
+        manifest.requires = vec!["option-mode=adv".into()];
+        let mut options = BTreeMap::new();
+        options.insert("mode".to_string(), "adv".to_string());
+        let input = req_input("x", &kinds, &empty);
+        assert!(match_requirements(&manifest, &options, &input).is_ok());
+        options.insert("mode".to_string(), "basic".to_string());
+        assert!(match_requirements(&manifest, &options, &input).is_err());
+
+        // regex：优先第 1 个捕获组，其次整个匹配；不命中就拒绝
+        manifest.requires.clear();
+        manifest.regex = r"ID:(\d+)".into();
+        let input = req_input("订单 ID:42 已发货", &kinds, &empty);
+        assert_eq!(
+            match_requirements(&manifest, &options, &input).unwrap().as_deref(),
+            Some("42")
+        );
+        let input = req_input("没有编号", &kinds, &empty);
+        assert!(match_requirements(&manifest, &options, &input).is_err());
+
+        // 文件 / 文件夹要求看 files 里实际存在的路径
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let files = vec![exe.clone()];
+        manifest.regex.clear();
+        manifest.requires = vec!["file".into()];
+        let input = req_input("", &kinds, &files);
+        assert_eq!(
+            match_requirements(&manifest, &options, &input).unwrap().as_deref(),
+            Some(exe.as_str())
+        );
+        manifest.requires = vec!["folder".into()];
+        let input = req_input("", &kinds, &files);
+        assert!(match_requirements(&manifest, &options, &input).is_err());
+    }
+
+    #[test]
+    fn after_pipeline_and_result_parsing() {
+        let ok = parse_script_output(
+            r#"{"ok": true, "result": "hello", "message": ""}"#,
+            "",
+            true,
+            false,
+            8000,
+        );
+        assert!(ok.ok);
+        assert_eq!(ok.result.as_deref(), Some("hello"));
+        assert!(ok.message.is_empty());
+
+        // 老式纯文本输出：copy-result 模式下当 result 用
+        let ext = Extension {
+            dir: PathBuf::from("x"),
+            dir_name: "x".into(),
+            manifest: Manifest {
+                id: "x".into(),
+                after: AfterMode::CopyResult,
+                ..Default::default()
+            },
+            enabled: true,
+            consented: Vec::new(),
+            source: String::new(),
+            error: None,
+            icon_path: None,
+        };
+        let plain = parse_script_output("plain result", "", true, false, 8000);
+        let finalized = finalize_outcome(&ext, plain);
+        assert_eq!(finalized.result.as_deref(), Some("plain result"));
+        assert!(finalized.message.is_empty());
+        assert_eq!(finalized.after, AfterMode::CopyResult);
+    }
+
+    #[test]
+    fn icon_source_handles_text_svg_and_relative_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "runany-ext-icon-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("icon.png"), b"not-a-real-png").unwrap();
+        let mut manifest: Manifest = serde_json::from_str(
+            r#"{"id":"i.t","name":"图标测试","version":"1.0.0","api":1,"icon":"text:译","script":{"runtime":"js","code":"return 1"}}"#,
+        )
+        .unwrap();
+        normalize_manifest(&mut manifest);
+        let mut ext = Extension {
+            dir: dir.clone(),
+            dir_name: "i.t".into(),
+            manifest,
+            enabled: true,
+            consented: Vec::new(),
+            source: String::new(),
+            error: None,
+            icon_path: Some(dir.join("icon.png")),
+        };
+        assert_eq!(icon_source(&ext), "译");
+        ext.manifest.icon = "<svg viewBox='0 0 16 16'></svg>".into();
+        assert!(icon_source(&ext).starts_with("<svg"));
+        ext.manifest.icon = "icon.png".into();
+        let src = icon_source(&ext);
+        assert!(src.ends_with("icon.png"), "{src}");
+        // 相对路径不许跳出扩展目录
+        ext.manifest.icon = "../outside.png".into();
+        ext.icon_path = None;
+        assert_eq!(icon_source(&ext), String::new());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
