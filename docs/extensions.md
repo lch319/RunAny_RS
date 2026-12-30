@@ -122,7 +122,7 @@ extensions/
 - `message` 不写就只在成功且有 `clipboard` 时写入剪贴板；
 - 超时（默认 8000 ms，`timeout_ms` 可改，范围 100–60000）会 **taskkill /T** 杀掉整棵进程树。
 
-Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或者设置 → 扩展中心 → 开发者模式 → **新建脚本模板**。
+内嵌 JS 最小示例见 `extensions/examples/runany.text-stats/`、`runany.text-case/`、`runany.file-inspector/`；外部解释器示例见 `extensions/examples/runany.hello-script/main.py`。设置 → 扩展中心 → 开发者模式 → **新建脚本模板** 会生成 `manifest.json` + `main.js`。
 
 ### 权限
 
@@ -130,11 +130,15 @@ Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或�
 
 | 权限 | 含义 |
 |---|---|
-| `network` | 网络访问 |
-| `files` | 读写文件 |
-| `clipboard` | 剪贴板 |
-| `run` | 启动程序 |
-| `shell` | 执行系统命令 |
+| `network` | 网络访问（`runany.fetch`） |
+| `files` | 读写文件、压缩包（`runany.fs.*` / `runany.archive.*`） |
+| `clipboard` | 剪贴板文本 / 文件 / 图片（`runany.copy` / `runany.clipboard.*`） |
+| `run` | 启动程序（`runany.spawn`） |
+| `shell` | 执行系统命令并拿输出（`runany.run`） |
+| `dialog` | 弹出文件 / 文件夹对话框（`runany.dialog.*`） |
+| `audio` | 播放音频、系统朗读、提示音（`runany.audio.*`） |
+| `extensions` | 调用其他扩展（`runany.extensions.call`） |
+| `system` | 读环境变量、模拟按键（`runany.env` / `runany.pressKey`） |
 
 声明了权限的扩展首次启用时会弹出确认框（列出申请的权限），确认后才写入 `consented` 并启用。
 卸载扩展时它的授权记录一起清掉。权限目前是**提示 + 同意**机制，并不是系统级沙箱——只启用你信任来源的扩展。
@@ -178,7 +182,7 @@ Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或�
 
 - `manifest.json`（合法、可立即启用）
 - `README.md`
-- 脚本模板额外带 `main.py`
+- 脚本模板额外带 `main.js`（内嵌 JS 的结果卡片交互示例）
 
 `manifest.json` 速查：
 
@@ -194,6 +198,7 @@ Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或�
   "tags": [],
   "icon": "",                       // 相对扩展目录；留空找 icon.png
   "permissions": [],
+  "provides": [],                   // 可选：对外能力说明（extensions.list 展示）
   "params": [],
   "actions": [],
   "script": null
@@ -209,13 +214,85 @@ Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或�
 ## 7. 内嵌 JS 脚本（推荐，无需安装解释器）
 
 `script.runtime: "js"`：程序内置 QuickJS 引擎，直接写 JS 即可（`script.code` 内联，或 `script.main: "main.js"` 读扩展目录文件）。
-同步执行（不支持 `await` / `Promise`），代码可以 `return`；超时由 `timeout_ms` 控制（默认 8000，到点强制中断）。
+异步执行：代码包在 `async` 函数里运行，支持顶层 `await` / Promise，也可以直接 `return`；`timeout_ms`（默认 8000）控制单步超时，每次 `await` 的宿主操作完成后重新计时，等待系统文件对话框期间不计入超时（最多 30 分钟），整次运行总上限 180 秒（不含对话框等待）。没有 `setTimeout` / `setInterval`，延时用 `await sleep(ms)`。
 
 - 返回值：字符串 / 数字 → 当作 `result`（按 `after` 处理）；对象 `{ ok, result, message, clipboard, error }` → 同外部脚本协议；不返回 → 只靠宿主调用；抛异常 → 自动作为失败提示（带前几行堆栈）。
-- 宿主对象 `runany`：`input`（`text` 已收窄 / `fullText` / `clipboard` / `files`）、`params`、`options`、`context`；`copy` / `paste` / `readClipboard`（需 `clipboard` 权限）；`fetch(url,{method,headers,body,timeout})`（需 `network`，同步，返回 `{status,ok,data,contentType,text(),json()}`）；`run(cmd,args,opts)`（需 `shell`）；`spawn(cmd,args)`（需 `run`）；`openUrl` / `openPath(path,{reveal})` / `notify` / `log` / `sleep`；`fs.exists/readText/writeText`（需 `files`）；`storage.get/set/remove/keys/clear`；`dataDir` / `cacheDir` / `extDir`。
-- **权限会真的检查**：没在 `permissions` 里声明的宿主调用会直接抛错（`runany.fetch 需要权限「network」`）。外部解释器脚本仍沿用「声明 + 启用前确认」。
-- 外部解释器（`script.command`）继续可用；`script.command` 与 `runtime: "js"` 不能同时生效（`runtime: "js"` 时忽略 command）。
-- 脚本上下文 JSON 同样多了 `options`、`selection_full`、`input`、`paths` 字段（外部脚本也能读 `options`）。
+- 内置全局：`btoa` / `atob`、`encodeURIComponent` / `decodeURIComponent` / `encodeURI` / `decodeURI`、`console.log`（等同 `runany.log`）、`sleep(ms)`（异步，返回 Promise，需 `await`）、`sleepSync(ms)`（同步）、`runany`（别名 `popclip`）。
+- 完整 API 一览（`runany.*`，权限不合规会直接抛错）：
+
+| 分类 | API | 权限 |
+|---|---|---|
+| 上下文 | `input` `{text, matched, fullText, clipboard, files, kind}` / `params` / `options` / `context` / `ui` `{event, values}` / `platform` / `appVersion` / `machine` / `dataDir` `cacheDir` `extDir` | — |
+| 结果卡片 | `showUI(doc)` / `showText(text, opts)` / `showImage(src, opts)` | — |
+| 剪贴板 | `copy` `paste` `readClipboard`；`clipboard.readText` `writeText` `readFiles` `writeFiles` `readImage({saveTo?})` `writeImage(path)` `clear` | `clipboard` |
+| 打开 / 提示 | `openUrl` `openPath(path,{reveal})` `reveal` `openHtml(html)` `notify` `toast` `log` `sleep(ms)`（异步）/ `sleepSync(ms)` `which(name)` | — |
+| 网络 | `fetch(url,{method,headers,body,timeout,responseType})`（异步 Promise，需 `await`；解析后 `{status,ok,data,contentType,bytes,text(),json(),base64()}`，最大 16 MB） / `fetchAll(list)`（并发） / `fetchSync(...)`（同步兼容） | `network` |
+| 进程 | `run(cmd,args,{stdin,timeout,cwd})` 拿 `{code,stdout,stderr}` / `runAsync(...)`（异步）/ `spawn(cmd,args,{cwd,showWindow})` | `shell` / `run` |
+| 文件 | `fs.exists` `readText` `writeText` `appendText` `readBase64` `writeBase64` `remove` `stat` `readDir`/`list` `copy` `rename` `mkdir` `tempPath`（`remove`/`rename` 只能动扩展自己目录） | `files` |
+| 存储 | `storage.get(key,def)` `set(key,value,ttlMs?)` `remove` `keys` `clear`（每扩展独立，≤256 键、单项 ≤64 KB，可带 TTL） | — |
+| 加密 / 编码 | `crypto.md5` `sha1` `sha256` `sha512` `hash(algo,text)` `hmac(algo,key,text)` `uuid()` `randomBytes(n,format)`；`base64.encode/decode`；`text.pinyinInitial(text)`（大写首字母） | — |
+| 压缩包 | `archive.list(path)` → `[{name,size}]`；`archive.unzip(path,dest)`；`archive.zip(dest,[{name,path}])` | `files` |
+| 音频 | `audio.play(path)` `stop()` `beep(kind)` `speak(text,{rate,volume})` | `audio` |
+| 对话框 | `await dialog.openFile({title,filter,multiple,dir})` `openFolder({title,dir})` `saveFile({title,defaultName,filter,dir})`（异步 Promise，等待对话框不计超时；同步兼容别名 `*Sync`）；`filter` 用 `\u0000` 分隔 | `dialog` |
+| 扩展互调 | `extensions.list()`；`extensions.call(id, text)` → `{ok,result,message}`（同步调用其他脚本扩展，最多 3 层） | `extensions` |
+| 系统 | `env(name,def)` `pressKey(combo)`；`screen.size()` `screen.cursor()`（免权限） | `system` |
+
+### 7.1 结果卡片 UI（`runany.showUI(doc)` / `showText` / `showImage`）
+
+`preview-result` 和 `showUI` 用同一个 GPUI 结果卡片窗口（跟随主题、圆角、可滚动、支持交互），文档就是一个 JSON 对象：
+
+```json
+{
+  "title": "标题", "subtitle": "副标题", "icon": "✨", "accent": "blue",
+  "width": 440, "maxHeight": 560, "position": "cursor", "closeOnBlur": true, "footer": "底部小字",
+  "blocks": [ { "type": "markdown", "text": "**你好**" } ],
+  "actions": { "copy": { "kind": "copy", "text": "内容" }, "close": { "kind": "close" } }
+}
+```
+
+- 顶层：`width` 260~900（默认 400）、`maxHeight` 120~1000（默认 600）、`position`: `cursor`（默认）/ `center`、`accent`: `blue`/`green`/`amber`/`red`/`purple`/`pink`/`gray`、`showHeader` 默认 `true`（`false` 隐藏大标题栏只留最小拖拽条）。
+- 窗口 `window` 选项：`movable` / `resizable`（默认都 `true`，标题栏拖动 + 四边四角拖拽缩放）、`rememberPosition`（记住位置/尺寸/置顶状态到扩展数据目录 `window-state.json`）、`closeOnBlur`（默认 `true`，失焦收起；点 📌 置顶后忽略失焦）、`alwaysOnTop`（默认 `false`）、`showPin`（默认 `true`）、`showCopy`（默认 `false`，标题栏 ⧉ 复制纯文本）、`minWidth`/`minHeight`（默认 300/180）；兼容顶层写 `closeOnBlur` / `width` / `maxHeight`。`Esc` 随时关闭。
+- 块类型：`heading`（text, level）、`text`（text, tone?, size?, mono?）、`markdown`、`code`（text, lang?，顶部工具条 + 复制按钮）、`kv`（items/pairs，圆角卡片右对齐值）、`list`（items: title, subtitle/description?, icon?, trailing?, badge?, tone?, action?, selected?, disabled?）、`buttons`/`button`（variant: primary/default/soft/outline/ghost/danger/success/warning，size: sm/md/lg，full?, icon?, disabled?；buttons 支持 gap/align）、`badges`（按 tone 着色）、`progress`（label?, tone?, showValue?）、`alert`/`callout`（tone?, title?, text?, icon?）、`stats`/`stat`（指标卡，items:[{value,label?,hint?,icon?,tone?}]）、`grid`/`cards`（columns?, gap?, items:[{title?,text?,icon?,badge?,tone?,action?}]）、`image`（caption?/height?/fit?）、`table`（headers?, rows）、`divider`（label?）、`spacer`（height?, flex?）、`row`（children, gap?, align?, justify?, wrap?；子块 width?/flex?）、`col`（children, gap?, padding?, tone?, radius?）、`box`（title?, subtitle?, children, gap?, padding?, tone?, radius?, divider?）。
+- 交互控件：`input`（id, label?, value?, placeholder?, onChange?）、`toggle`（id, label, description?/hint?, value?, disabled?, onChange?）、`select`（id, label?, value?, options:[{value,label,icon?}], onChange?）、`tabs`（同 select，另支持 `variant: "underline"`，适合视图切换）。
+- 动作：原生动作 `{kind:"copy", text}`（`text` 支持 `{{控件id}}` 插值）、`{kind:"paste", text}`（关闭卡片后粘贴到前台）、`{kind:"openUrl", url}`、`{kind:"openPath", path, reveal?}`、`{kind:"close"}`、`{kind:"set", id, value}`、`{kind:"pin"}`（切换置顶）；**没写的动作 id（或 `{kind:"event"}`）会回传给脚本重跑**，脚本读 `runany.ui.event = { action, values }`，再调 `runany.showUI(新文档)` 刷新同一张卡片（保留仍在的输入框内容）。
+- 快捷封装：`runany.showText(markdown, { title, subtitle, icon, accent, image, caption, width, maxHeight, position, closeOnBlur })` 生成「Markdown + 复制/关闭」卡片；`runany.showImage(src, opts)` 生成图片卡片。
+- 图片 `src` 支持本地路径和 data URI（不联网抓图，网络图片请 `fetch` 后 `fs.writeBase64` 到 `fs.tempPath(...)` 再显示）。
+
+### 7.2 JS 片段示例
+
+```js
+// 选中内容 → 卡片展示统计，带「复制 / 粘贴回原处」按钮
+const t = runany.input.text;
+runany.showUI({
+  title: "文字统计", icon: "📊", accent: "blue", width: 400,
+  blocks: [
+    { type: "kv", items: [
+      { label: "字数", value: String(t.replace(/\s+/g, "").length) },
+      { label: "行数", value: String(t.split(/\r?\n/).length) }
+    ]},
+    { type: "buttons", items: [
+      { label: "复制", action: "copy", variant: "primary" },
+      { label: "粘贴", action: "paste", variant: "default" }
+    ]}
+  ],
+  actions: {
+    "copy": { kind: "copy", text: t },
+    "paste": { kind: "paste", text: t }
+  }
+});
+```
+
+```js
+// 选文件（异步等待，不计入超时）→ 读内容 → 显示前 40 行
+const file = await runany.dialog.openFile({ title: "选择日志", filter: "日志 (*.log)\u0000*.log\u0000所有文件 (*.*)\u0000*.*\u0000" });
+if (!file) return { ok: false, error: "没有选择文件" };
+runany.showText(runany.fs.readText(file).split(/\r?\n/).slice(0, 40).join("\n"), { title: "日志预览", icon: "📄" });
+```
+
+- 外部解释器脚本仍沿用「声明 + 启用前确认」；`script.command` 与 `runtime: "js"` 不能同时生效（`runtime: "js"` 时忽略 command）。
+- 脚本上下文 JSON 同样有 `options`、`selection_full`、`input`、`paths` 字段（外部脚本也能读 `options`）。
+
+完整规范（含给 AI 的提示词、卡片文档全字段、9 个示例）见 [extensions-ai-prompt.md](extensions-ai-prompt.md)；现成示例扩展见 `extensions/examples/`。
 
 ## 8. 扩展级选项 `options`
 
@@ -255,7 +332,7 @@ Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或�
 - `show-result`：`result` 当提示文字（≤300 字）。
 - `copy-result`：`result` 写剪贴板（没 `message` 时提示「已复制结果」）。
 - `paste-result`：`result` 通过剪贴板粘贴到前台窗口（自动还原剪贴板）。
-- `preview-result`：多行结果气泡（贴在光标旁，最多约 24 行 × 120 字，6 秒后自动收起）。
+- `preview-result`：用 GPUI 结果卡片显示（贴在光标旁，支持 Markdown / JSON 高亮 / 滚动，带「复制」「关闭」按钮）。脚本自己调 `runany.showUI(doc)` 时会直接弹出同一个卡片窗口，优先于 `after`。
 - 响应 JSON 新增 `"result"` 字段（字符串 / 数字 / 对象均可，对象会序列化为 JSON 文本）；外部脚本在 `copy/paste/preview` 模式下输出的纯文本 stdout 也会被当作 `result`。
 
 ## 11. 图标、多语言、作者、版本
@@ -269,4 +346,4 @@ Python 最小示例见 `extensions/examples/runany.hello-script/main.py`，或�
 
 - 扩展包可以叫 `.runaext`（就是 zip），也继续支持 `.zip`；设置页「导入 zip 包…」、或命令行 `RunAny_RS.exe --install-ext <文件夹或 .runaext/.zip>` 都能装（装完自动打开扩展中心）。
 - 扩展中心里每个扩展有「选项」「测试运行」（用面板里填的「测试用选中文字」，留空用剪贴板文本，只显示返回值不执行粘贴/复制结果；JS/外部脚本都能测）、「打开目录」「卸载」。
-- 新建脚本模板现在生成的是内嵌 JS 模板（`runtime: "js"`），不再需要 Python。
+- 新建脚本模板会在 `extensions/<名字>/` 生成 `manifest.json` + `main.js`（一张带按钮和事件回传的交互卡片示例）+ `README.md`，不再需要 Python。

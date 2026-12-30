@@ -1,0 +1,19 @@
+{
+  "id": "runany.text-case",
+  "name": "大小写转换面板",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "RunAny",
+  "description": "把选中的文字转成大写 / 小写 / 首字母大写 / 倒序，用可交互卡片选择模式并复制或粘贴结果",
+  "icon": "text:文",
+  "tags": ["文本", "示例"],
+  "permissions": [],
+  "requires": ["text"],
+  "after": "auto",
+  "params": [],
+  "script": {
+    "runtime": "js",
+    "main": "main.js",
+    "timeout_ms": 3000
+  }
+}

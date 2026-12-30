@@ -4030,14 +4030,19 @@ fn run_extension(cx: &mut App, id: &str, step: &ActionStep) -> Result<(), String
     let params = step.params.clone();
     // 选中内容是主线程 thread_local：必须在主线程先拍一份快照，再丢给后台线程跑脚本
     let snapshot = crate::extensions::SelectionSnapshot::from_current();
+    let ext_bg = ext.clone();
+    let params_bg = params.clone();
+    let snapshot_bg = snapshot.clone();
     cx.spawn(async move |cx| {
         let outcome = cx
             .background_executor()
             .spawn(async move {
-                crate::extensions::run_script_with(&ext, &params, Some(snapshot))
+                crate::extensions::run_script_with(&ext_bg, &params_bg, Some(snapshot_bg))
             })
             .await;
-        let _ = cx.update(|app| crate::extensions::apply_outcome(app, &outcome));
+        let _ = cx.update(|app| {
+            crate::extensions::apply_outcome(app, &ext, &params, &snapshot, &outcome)
+        });
     })
     .detach();
     Ok(())

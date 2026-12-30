@@ -1,6 +1,6 @@
 [package]
 name = "runany_rs"
-version = "0.3.8"
+version = "0.3.9"
 edition = "2021"
 description = "RunAny_RS —— Rust + GPUI 的全局快捷键弹出式（级联）菜单"
 license = "MIT"
@@ -31,6 +31,12 @@ flate2 = "1"
 crc32fast = "1"
 # 扩展中心内嵌 JS 运行时（QuickJS，纯静态编译，不依赖外部解释器 / Node / WebView）
 rquickjs = "0.15"
+# 扩展 JS API 的哈希 / HMAC / 随机数（这些 crate 本来就在 Cargo.lock 里，只是提成直接依赖）
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.23"
+getrandom = "0.2"
 
 # 仅 Windows 需要：
 # - 读光标全局坐标、EnumWindows 找窗口、SetWindowPos 移动窗口
@@ -94,6 +100,10 @@ windows-sys = { version = "0.59", features = [
     # 原生右键菜单：SHParseDisplayName / IShellFolder / IContextMenu（COM）
     "Win32_System_Com",
     "Win32_System_Ole",
+    # 扩展 API 的音频播放：mciSendStringW（mp3 / wav / 任意 MCI 设备）
+    "Win32_Media_Multimedia",
+    # 系统提示音：PlaySoundW
+    "Win32_Media_Audio",
 ] }
 
 # ============================================================================

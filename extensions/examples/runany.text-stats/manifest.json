@@ -1,0 +1,19 @@
+{
+  "id": "runany.text-stats",
+  "name": "文字统计卡片",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "RunAny",
+  "description": "统计选中文字的字数、行数、中英文数，用一张结果卡片显示，可一键复制摘要或粘贴回原处",
+  "icon": "text:数",
+  "tags": ["文本", "示例"],
+  "permissions": [],
+  "requires": ["text"],
+  "after": "auto",
+  "params": [],
+  "script": {
+    "runtime": "js",
+    "main": "main.js",
+    "timeout_ms": 3000
+  }
+}

@@ -12118,44 +12118,7 @@ impl SettingsView {
                                 },
                             ));
 
-                        let toggle_id = id.clone();
-                        let mut head = div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("ext-toggle-{id}")))
-                                    .flex_none()
-                                    .size(px(18.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(4.))
-                                    .text_size(px(13.))
-                                    .cursor_pointer()
-                                    .text_color(if enabled {
-                                        theme::accent()
-                                    } else {
-                                        theme::ui_text_tertiary()
-                                    })
-                                    .hover(|style| style.bg(theme::surface_hover()))
-                                    .tooltip_show_delay(std::time::Duration::from_millis(
-                                        HOVER_TIP_DELAY_MS,
-                                    ))
-                                    .tooltip(hover_tip(if enabled {
-                                        crate::i18n::t("点击停用扩展")
-                                    } else {
-                                        crate::i18n::t("点击启用扩展")
-                                    }))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        this.toggle_extension(&toggle_id, cx);
-                                        window.refresh();
-                                        cx.notify();
-                                    }))
-                                    .child(if enabled { "☑" } else { "☐" }),
-                            );
+                        let mut head = div().flex().items_center().gap(px(6.)).min_w_0();
                         head = head.child(
                             div()
                                 .min_w_0()
@@ -12395,6 +12358,41 @@ impl SettingsView {
                                 }),
                             ));
                         }
+                        actions = actions.child(
+                            div()
+                                .flex_none()
+                                .w(px(1.))
+                                .h(px(16.))
+                                .mx(px(4.))
+                                .bg(theme::separator()),
+                        );
+                        let toggle_id = id.clone();
+                        actions = actions.child(
+                            div()
+                                .id(SharedString::from(format!("ext-toggle-{id}")))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .p(px(2.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(|style| style.opacity(0.88))
+                                .tooltip_show_delay(std::time::Duration::from_millis(
+                                    HOVER_TIP_DELAY_MS,
+                                ))
+                                .tooltip(hover_tip(if enabled {
+                                    crate::i18n::t("点击停用扩展")
+                                } else {
+                                    crate::i18n::t("点击启用扩展")
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.toggle_extension(&toggle_id, cx);
+                                    window.refresh();
+                                    cx.notify();
+                                }))
+                                .child(switch(enabled)),
+                        );
 
                         cards.push(
                             div()
@@ -13147,10 +13145,11 @@ impl SettingsView {
                     .child(code_line("{ \"id\": \"author.search\", \"name\": \"网页搜索\", \"version\": \"1.0.0\", \"api\": 1 }"))
                     .child(code_line("\"params\": [{ \"key\": \"q\", \"label\": \"关键词\", \"type\": \"text|number|select|bool\", \"default\": \"{selection}\" }]"))
                     .child(code_line("\"actions\": [{ \"kind\": \"Url|Run|Keys|Text|Builtin\", \"value\": \"https://e.com/?q={params.q}\" }]"))
-                    .child(code_line("\"script\": { \"runtime\": \"js\", \"code\": \"return runany.input.text.toUpperCase()\", \"timeout_ms\": 8000 }"))
+                    .child(code_line("\"script\": { \"runtime\": \"js\", \"main\": \"main.js\", \"timeout_ms\": 8000 }  // 或 \"code\": \"...\"；异步执行，支持 await，可 return"))
+                    .child(code_line("runany.showUI({ title, icon, accent, blocks: [...], actions: {...} }) · showText(md, opts) · showImage(src, opts)"))
                     .child(code_line("\"after\": \"auto|copy-result|paste-result|show-result|preview-result\" · \"requires\": [\"text\",\"url\",\"email\",\"file\",\"!url\",\"option-键=值\"] · \"regex\": \"(\\d+)\" · \"min_version\": \"可省略，一般不用写\""))
                     .child(code_line("\"options\": [{ \"key\": \"api_key\", \"type\": \"secret\" }, { \"key\": \"exe\", \"type\": \"path\", \"detect\": { \"executable\": \"tool.exe\" } }]"))
-                    .child(code_line("\"permissions\": [\"network\", \"files\", \"clipboard\", \"run\", \"shell\"]"))
+                    .child(code_line("\"permissions\": [\"network\", \"files\", \"clipboard\", \"run\", \"shell\", \"dialog\", \"audio\", \"extensions\", \"system\"]"))
                     .child(
                         div()
                             .pt(px(2.))

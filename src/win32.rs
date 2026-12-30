@@ -4521,7 +4521,7 @@ mod imp {
         }
     }
 
-/// 收集所有显示器的工作区（含任务栏以外区域），按系统枚举顺序。
+    /// 收集所有显示器的工作区（含任务栏以外区域），按系统枚举顺序。
 fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         use windows_sys::Win32::Foundation::{LPARAM, RECT, TRUE};
         use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MONITORINFO};
@@ -6782,6 +6782,359 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
             second: time.wSecond,
         }
     }
+
+    // -----------------------------------------------------------------------
+    // 扩展 JS API 用到的系统能力：通用文件对话框 / 剪贴板文件与图像 / 音频
+    // -----------------------------------------------------------------------
+
+    /// 通用「打开文件」对话框（扩展 `runany.dialog.openFile`）。
+    ///
+    /// `filter` 是 Windows 过滤器串（`"PNG 图片 (*.png)\0*.png\0所有文件 (*.*)\0*.*\0\0"`），
+    /// `None` 用「所有文件」；`multiple` 允许按住 Ctrl 多选。取消返回空列表。
+    pub fn pick_files_dialog_ex(
+        title: &str,
+        filter: Option<&str>,
+        multiple: bool,
+        initial_dir: Option<&str>,
+    ) -> Vec<String> {
+        let title = title.to_string();
+        let filter = filter.map(|text| text.to_string());
+        let initial = initial_dir.map(|text| text.to_string());
+        in_dialog_thread(move || {
+            pick_files_dialog_inner(&title, filter.as_deref(), multiple, initial.as_deref())
+        })
+        .map(|joined| joined.split('\n').filter(|line| !line.is_empty()).map(|line| line.to_string()).collect())
+        .unwrap_or_default()
+    }
+
+    fn pick_files_dialog_inner(
+        title: &str,
+        filter: Option<&str>,
+        multiple: bool,
+        initial_dir: Option<&str>,
+    ) -> Option<String> {
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST,
+            OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        let default_filter = "所有文件 (*.*)\0*.*\0\0";
+        let filter_text = filter.filter(|text| !text.is_empty()).unwrap_or(default_filter);
+        // 调用方可能忘了双 NUL 结尾，这里补上
+        let mut filter_units: Vec<u16> = filter_text.encode_utf16().collect();
+        if !filter_units.ends_with(&[0]) {
+            filter_units.push(0);
+        }
+        if !filter_units.ends_with(&[0, 0]) {
+            filter_units.push(0);
+        }
+        let title_units: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let initial_units: Option<Vec<u16>> = initial_dir
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| dir.encode_utf16().chain(std::iter::once(0)).collect());
+        let mut buffer = vec![0u16; 32 * 1024];
+        let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.lpstrFilter = filter_units.as_ptr();
+        dialog.lpstrFile = buffer.as_mut_ptr();
+        dialog.nMaxFile = buffer.len() as u32;
+        dialog.lpstrTitle = title_units.as_ptr();
+        dialog.lpstrInitialDir = initial_units
+            .as_ref()
+            .map(|units| units.as_ptr())
+            .unwrap_or(std::ptr::null());
+        let mut flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY
+            | OFN_NOCHANGEDIR;
+        if multiple {
+            flags |= OFN_ALLOWMULTISELECT;
+        }
+        dialog.Flags = flags;
+        let opened = unsafe { GetOpenFileNameW(&mut dialog) };
+        if opened == 0 {
+            return None;
+        }
+        // OFN_EXPLORER 下多选返回「目录\0文件1\0文件2\0\0」，单选返回「完整路径\0\0」
+        let mut parts: Vec<String> = Vec::new();
+        let mut start = 0usize;
+        while start < buffer.len() {
+            let Some(len) = buffer[start..].iter().position(|unit| *unit == 0) else {
+                break;
+            };
+            if len == 0 {
+                break;
+            }
+            parts.push(String::from_utf16_lossy(&buffer[start..start + len]));
+            start += len + 1;
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        if parts.len() == 1 {
+            return Some(parts.remove(0));
+        }
+        let dir = std::path::PathBuf::from(parts.remove(0));
+        let paths: Vec<String> = parts
+            .into_iter()
+            .map(|name| dir.join(name).display().to_string())
+            .collect();
+        Some(paths.join("\n"))
+    }
+
+    /// 通用「另存为」对话框（扩展 `runany.dialog.saveFile`）。
+    pub fn save_file_dialog_ex(
+        title: &str,
+        default_name: Option<&str>,
+        filter: Option<&str>,
+        initial_dir: Option<&str>,
+    ) -> Option<String> {
+        let title = title.to_string();
+        let default_name = default_name.map(|text| text.to_string());
+        let filter = filter.map(|text| text.to_string());
+        let initial = initial_dir.map(|text| text.to_string());
+        in_dialog_thread(move || {
+            save_file_dialog_inner(
+                &title,
+                default_name.as_deref(),
+                filter.as_deref(),
+                initial.as_deref(),
+            )
+        })
+    }
+
+    fn save_file_dialog_inner(
+        title: &str,
+        default_name: Option<&str>,
+        filter: Option<&str>,
+        initial_dir: Option<&str>,
+    ) -> Option<String> {
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            GetSaveFileNameW, OFN_EXPLORER, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
+            OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        let default_filter = "所有文件 (*.*)\0*.*\0\0";
+        let filter_text = filter.filter(|text| !text.is_empty()).unwrap_or(default_filter);
+        let mut filter_units: Vec<u16> = filter_text.encode_utf16().collect();
+        if !filter_units.ends_with(&[0]) {
+            filter_units.push(0);
+        }
+        if !filter_units.ends_with(&[0, 0]) {
+            filter_units.push(0);
+        }
+        let title_units: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let initial_units: Option<Vec<u16>> = initial_dir
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| dir.encode_utf16().chain(std::iter::once(0)).collect());
+        let mut buffer = vec![0u16; 4096];
+        if let Some(name) = default_name.filter(|name| !name.is_empty()) {
+            for (slot, unit) in buffer.iter_mut().zip(name.encode_utf16()).skip(0) {
+                *slot = unit;
+            }
+        }
+        let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.lpstrFilter = filter_units.as_ptr();
+        dialog.lpstrFile = buffer.as_mut_ptr();
+        dialog.nMaxFile = buffer.len() as u32;
+        dialog.lpstrTitle = title_units.as_ptr();
+        dialog.lpstrInitialDir = initial_units
+            .as_ref()
+            .map(|units| units.as_ptr())
+            .unwrap_or(std::ptr::null());
+        dialog.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR
+            | OFN_OVERWRITEPROMPT;
+        let opened = unsafe { GetSaveFileNameW(&mut dialog) };
+        if opened == 0 {
+            return None;
+        }
+        let len = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+        (len > 0).then(|| String::from_utf16_lossy(&buffer[..len]))
+    }
+
+    /// 剪贴板里的 PNG 原始字节（浏览器 / 截图工具复制图片时通常会提供 `"PNG"` 格式）。
+    pub fn read_clipboard_png() -> Option<Vec<u8>> {
+        let format = super::registered_format("PNG");
+        if format == 0 {
+            return None;
+        }
+        unsafe {
+            if !open_clipboard() {
+                return None;
+            }
+            let bytes = format_bytes(format);
+            CloseClipboard();
+            bytes
+        }
+    }
+
+    /// 剪贴板里的 DIB / DIBV5 原始字节（CF_DIB 优先，其次 CF_DIBV5；不带 14 字节 BMP 文件头）。
+    pub fn read_clipboard_dib() -> Option<Vec<u8>> {
+        unsafe {
+            if !open_clipboard() {
+                return None;
+            }
+            let bytes = format_bytes(super::CF_DIB).or_else(|| format_bytes(super::CF_DIBV5));
+            CloseClipboard();
+            bytes
+        }
+    }
+
+    /// 把若干文件路径放进剪贴板（CF_HDROP，资源管理器能直接粘贴）。
+    pub fn write_clipboard_files(paths: &[String]) -> Result<(), String> {
+        let files: Vec<&String> = paths.iter().filter(|path| !path.trim().is_empty()).collect();
+        if files.is_empty() {
+            return Err("没有文件路径".into());
+        }
+        // DROPFILES { pFiles(DWORD)=20, pt.x(LONG), pt.y(LONG), fNC(BOOL), fWide(BOOL) } = 20 字节
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(&20u32.to_le_bytes());
+        bytes.extend_from_slice(&0i32.to_le_bytes());
+        bytes.extend_from_slice(&0i32.to_le_bytes());
+        bytes.extend_from_slice(&0i32.to_le_bytes());
+        bytes.extend_from_slice(&1i32.to_le_bytes()); // fWide = TRUE
+        for path in &files {
+            let normalized = path.replace('/', "\\");
+            for unit in normalized.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            bytes.extend_from_slice(&0u16.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u16.to_le_bytes()); // 结尾双 NUL
+        unsafe {
+            if !open_clipboard() {
+                return Err("剪贴板被占用，请稍后再试".into());
+            }
+            EmptyClipboard();
+            let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+            if memory.is_null() {
+                CloseClipboard();
+                return Err("内存分配失败".into());
+            }
+            let pointer = GlobalLock(memory) as *mut u8;
+            if pointer.is_null() {
+                CloseClipboard();
+                return Err("内存锁定失败".into());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
+            GlobalUnlock(memory);
+            let ok = SetClipboardData(CF_HDROP, memory as HANDLE);
+            if ok.is_null() {
+                // 失败时内存还归我们
+                windows_sys::Win32::Foundation::GlobalFree(memory as _);
+                CloseClipboard();
+                return Err("写入剪贴板失败".into());
+            }
+            CloseClipboard();
+        }
+        Ok(())
+    }
+
+    /// 把一张图写进剪贴板：CF_DIB（32 位 BGRA，自底向上）+ 可选 PNG 注册格式。
+    pub fn write_clipboard_image(dib: &[u8], png: Option<&[u8]>) -> Result<(), String> {
+        unsafe {
+            if !open_clipboard() {
+                return Err("剪贴板被占用，请稍后再试".into());
+            }
+            EmptyClipboard();
+            let put = |format: u32, data: &[u8]| -> bool {
+                let memory = GlobalAlloc(GMEM_MOVEABLE, data.len());
+                if memory.is_null() {
+                    return false;
+                }
+                let pointer = GlobalLock(memory) as *mut u8;
+                if pointer.is_null() {
+                    return false;
+                }
+                std::ptr::copy_nonoverlapping(data.as_ptr(), pointer, data.len());
+                GlobalUnlock(memory);
+                let ok = SetClipboardData(format, memory as HANDLE);
+                if ok.is_null() {
+                    windows_sys::Win32::Foundation::GlobalFree(memory as _);
+                    return false;
+                }
+                true
+            };
+            let ok = put(super::CF_DIB, dib);
+            if ok {
+                if let Some(png) = png {
+                    let format = super::registered_format("PNG");
+                    if format != 0 {
+                        let _ = put(format, png);
+                    }
+                }
+            }
+            CloseClipboard();
+            if ok {
+                Ok(())
+            } else {
+                Err("写入剪贴板失败".into())
+            }
+        }
+    }
+
+    /// 清空剪贴板（扩展 `runany.clipboard.clear`）。
+    pub fn clear_clipboard() -> Result<(), String> {
+        unsafe {
+            if !open_clipboard() {
+                return Err("剪贴板被占用，请稍后再试".into());
+            }
+            EmptyClipboard();
+            CloseClipboard();
+        }
+        Ok(())
+    }
+
+    /// MCI 音频播放：`play <path> [from 0]`（mp3 / wav / m4a 等，走系统解码器，异步）。
+    pub fn audio_play_file(path: &str) -> Result<(), String> {
+        use windows_sys::Win32::Media::Multimedia::mciSendStringW;
+        let _ = audio_stop();
+        let path = path.replace('"', "");
+        let cmd = format!("open \"{path}\" alias runany_ext_audio");
+        unsafe {
+            if mci_execute(&cmd) != 0 {
+                return Err("无法打开音频文件（格式不支持或路径不存在）".into());
+            }
+            let status = mci_execute("play runany_ext_audio");
+            if status != 0 {
+                let _ = mci_execute("close runany_ext_audio");
+                return Err("播放失败".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// 停止 MCI 音频并释放别名（`runany.audio.stop`）。
+    pub fn audio_stop() -> Result<(), String> {
+        unsafe {
+            let _ = mci_execute("stop runany_ext_audio");
+            let _ = mci_execute("close runany_ext_audio");
+        }
+        Ok(())
+    }
+
+    unsafe fn mci_execute(cmd: &str) -> u32 {
+        use windows_sys::Win32::Media::Multimedia::mciSendStringW;
+        let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+        mciSendStringW(wide.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut())
+    }
+
+    /// 系统提示音（`runany.audio.beep`）：走 winmm 的 PlaySoundW 别名，异步不阻塞。
+    pub fn message_beep(kind: &str) -> bool {
+        use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+        let alias = match kind.trim().to_ascii_lowercase().as_str() {
+            "error" | "fail" => "SystemHand",
+            "warn" | "warning" => "SystemExclamation",
+            "question" | "info" => "SystemQuestion",
+            "ok" | "success" | "asterisk" => "SystemAsterisk",
+            _ => "SystemDefault",
+        };
+        let wide: Vec<u16> = alias.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            PlaySoundW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+            ) != 0
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -6823,6 +7176,9 @@ pub use imp::{
     trim_working_set,
     cancel_ime_composition, cancel_ime_composition_in, place_ime_in,
     keys_held_count_ex, mouse_button_token, matching_process_names, window_facts, set_window_owner,
+    pick_files_dialog_ex, save_file_dialog_ex, read_clipboard_png, read_clipboard_dib,
+    write_clipboard_files, write_clipboard_image, clear_clipboard,
+    audio_play_file, audio_stop, message_beep,
 };
 
 /// 写法 → 虚拟键码（`Num7` / `PgUp` / `F13` 这些都在里面）。

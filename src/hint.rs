@@ -233,48 +233,12 @@ thread_local! {
     /// 紧凑模式：只有一行短文字（快捷栏的悬停提示），
     /// 不要最小宽度、也不要那堆留白，并且摆在光标**上面**
     static COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// 强制模式：扩展的「结果气泡」——不看热字符串开关 / 隐藏提示，贴光标、几秒后自动收
-    static FORCE_SHOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// 扩展结果气泡：把一段文本（可多行）贴在光标旁边显示几秒。
-/// 和热字符串提示卡片同一套窗口 / 样式，但不受「隐藏热字符串提示」等设置影响。
+/// 扩展结果气泡（兼容旧入口）：已升级为富结果卡片（`ext_ui::show_result`）——
+/// 支持 Markdown / JSON 高亮、滚动、「复制 / 关闭」按钮，不再是那个 24 行纯文本小框。
 pub fn show_result(cx: &mut App, title: Option<&str>, body: &str) {
-    let mut lines: Vec<HintLine> = Vec::new();
-    if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
-        lines.push(HintLine {
-            text: title.chars().take(80).collect(),
-            dim: true,
-            id: String::new(),
-        });
-    }
-    let mut body_lines: Vec<HintLine> = body
-        .lines()
-        .take(24)
-        .map(|line| {
-            let mut clipped: String = line.chars().take(120).collect();
-            if line.chars().count() > 120 {
-                clipped.push('…');
-            }
-            HintLine {
-                text: clipped,
-                dim: false,
-                id: String::new(),
-            }
-        })
-        .collect();
-    if body_lines.is_empty() {
-        body_lines.push(HintLine {
-            text: body.chars().take(120).collect(),
-            dim: false,
-            id: String::new(),
-        });
-    }
-    lines.extend(body_lines);
-    COMPACT.with(|slot| slot.set(false));
-    FORCE_SHOW.with(|slot| slot.set(true));
-    show(cx, lines);
-    FORCE_SHOW.with(|slot| slot.set(false));
+    crate::ext_ui::show_result(cx, title, body);
 }
 
 thread_local! {
@@ -373,9 +337,8 @@ pub fn show(cx: &mut App, lines: Vec<HintLine>) {
         return;
     }
     let compact = COMPACT.with(|slot| slot.get());
-    let force = FORCE_SHOW.with(|slot| slot.replace(false));
     let cfg = settings::hotstring_settings();
-    if !compact && !force && (!cfg.enabled || cfg.hide_hint) {
+    if !compact && (!cfg.enabled || cfg.hide_hint) {
         hide();
         return;
     }
@@ -406,8 +369,8 @@ pub fn show(cx: &mut App, lines: Vec<HintLine>) {
     // 位置 = 鼠标（或文字插入点）+ 设置里的偏移；出屏幕就夹回来
     let (cursor_pos, screen, anchor_scale) = crate::cursor::anchor(cx);
     let caret = caret_point(anchor_scale.max(0.01));
-    let (base_x, base_y) = if compact || force {
-        // 快捷栏的悬停提示 / 扩展结果气泡：锚点永远是**鼠标**（不是文字插入点那个工字标）
+    let (base_x, base_y) = if compact {
+        // 快捷栏的悬停提示：锚点永远是**鼠标**（不是文字插入点那个工字标）
         (f32::from(cursor_pos.x), f32::from(cursor_pos.y))
     } else {
         match cfg.anchor {
@@ -430,10 +393,6 @@ pub fn show(cx: &mut App, lines: Vec<HintLine>) {
     }
     let mut x = base_x + cfg.hint_x as f32;
     let mut y = base_y + cfg.hint_y as f32;
-    if force {
-        x = base_x + 14.0;
-        y = base_y + 18.0;
-    }
     if compact {
         if lines.len() <= 1 {
             // 快捷栏那种单词提示：贴在图标上方
@@ -473,12 +432,7 @@ pub fn show(cx: &mut App, lines: Vec<HintLine>) {
     HOST.with(|host| host.borrow_mut().visible = true);
     HOVERED.with(|flag| flag.set(false));
 
-    if force {
-        // 结果气泡：几秒后自己收（鼠标停上去还是照旧不消失，由 watch_cursor 管）
-        hide_soon(cx, 6000);
-    } else {
-        arm_timer(cx);
-    }
+    arm_timer(cx);
     // 「鼠标停在卡片上就不消失、移开一秒后消失」用轮询实现：
     // 卡片是独立窗口，鼠标直接移出去时 GPUI 的 `on_hover(false)` 不一定会来。
     watch_cursor(cx);

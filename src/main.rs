@@ -25,6 +25,8 @@ mod drop_add;
 mod everything;
 mod extensions;
 mod ext_js;
+mod ext_sys;
+mod ext_ui;
 mod web_icon;
 mod file_icon;
 mod floating;

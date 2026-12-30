@@ -47,12 +47,16 @@ const MAX_TIMEOUT_MS: u32 = 60_000;
 const MAX_LOGS: usize = 40;
 
 /// 已知权限：`(key, 中文说明)`。
-pub const KNOWN_PERMISSIONS: [(&str, &str); 5] = [
+pub const KNOWN_PERMISSIONS: [(&str, &str); 9] = [
     ("network", "网络访问"),
     ("files", "读写文件"),
     ("clipboard", "剪贴板"),
     ("run", "启动程序"),
     ("shell", "执行系统命令"),
+    ("dialog", "弹出文件对话框"),
+    ("audio", "播放音频 / 朗读"),
+    ("extensions", "调用其它扩展"),
+    ("system", "系统信息与模拟按键"),
 ];
 
 pub fn permission_label(key: &str) -> String {
@@ -616,6 +620,8 @@ pub struct Manifest {
     pub after: AfterMode,
     /// 最低软件版本（如 `"0.3.9"`），低于时拒绝加载并提示升级
     pub min_version: String,
+    /// 这个扩展对外提供的能力标签（给 `runany.extensions.list()` 和别的扩展看，如 `"translate"`、`"format-json"`）
+    pub provides: Vec<String>,
     pub actions: Vec<ManifestStep>,
     pub script: Option<ScriptSpec>,
 }
@@ -639,6 +645,7 @@ impl Default for Manifest {
             regex: String::new(),
             after: AfterMode::Auto,
             min_version: String::new(),
+            provides: Vec::new(),
             actions: Vec::new(),
             script: None,
         }
@@ -692,6 +699,14 @@ fn normalize_manifest(manifest: &mut Manifest) {
         .map(|item| item.trim().to_string())
         .filter(|item| !item.is_empty())
         .collect();
+    manifest.provides = manifest
+        .provides
+        .iter()
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect();
+    manifest.provides.sort();
+    manifest.provides.dedup();
 }
 
 fn valid_id(id: &str) -> bool {
@@ -2307,7 +2322,7 @@ fn create_template_at(root: &Path, name: &str, script: bool) -> Result<PathBuf, 
     }
     let dir = root.join(&id);
     std::fs::create_dir_all(&dir).map_err(|err| format!("创建扩展目录失败：{err}"))?;
-    let (manifest, readme, main_py) = if script {
+    let (manifest, readme, extra): (String, String, Option<(&str, String)>) = if script {
         (
             format!(
                 r#"{{
@@ -2323,10 +2338,9 @@ fn create_template_at(root: &Path, name: &str, script: bool) -> Result<PathBuf, 
     {{ "key": "greeting", "label": "称呼", "type": "text", "default": "RunAny" }}
   ],
   "params": [],
-  "after": "show-result",
   "script": {{
     "runtime": "js",
-    "code": "const name = runany.options.greeting || 'RunAny';\nconst text = runany.input.text || '';\nreturn text ? ('你好，' + name + '！选中了：' + text) : ('你好，' + name + '！');",
+    "main": "main.js",
     "timeout_ms": 8000
   }}
 }}
@@ -2334,7 +2348,7 @@ fn create_template_at(root: &Path, name: &str, script: bool) -> Result<PathBuf, 
                 name = if name.trim().is_empty() { &id } else { name.trim() }
             ),
             SCRIPT_TEMPLATE_README.to_string(),
-            String::new(),
+            Some(("main.js", SCRIPT_TEMPLATE_MAIN_JS.to_string())),
         )
     } else {
         (
@@ -2360,16 +2374,16 @@ fn create_template_at(root: &Path, name: &str, script: bool) -> Result<PathBuf, 
                 name = if name.trim().is_empty() { &id } else { name.trim() }
             ),
             JSON_TEMPLATE_README.to_string(),
-            String::new(),
+            None,
         )
     };
     std::fs::write(dir.join("manifest.json"), manifest)
         .map_err(|err| format!("写入 manifest.json 失败：{err}"))?;
     std::fs::write(dir.join("README.md"), readme)
         .map_err(|err| format!("写入 README.md 失败：{err}"))?;
-    if !main_py.is_empty() {
-        std::fs::write(dir.join("main.py"), main_py)
-            .map_err(|err| format!("写入 main.py 失败：{err}"))?;
+    if let Some((file_name, content)) = extra {
+        std::fs::write(dir.join(file_name), content)
+            .map_err(|err| format!("写入 {file_name} 失败：{err}"))?;
     }
     // 校验一下刚写出来的模板一定是合法的（不然是程序自己的 bug）
     if let Err(err) = read_manifest_validated(&dir) {
@@ -2381,7 +2395,61 @@ fn create_template_at(root: &Path, name: &str, script: bool) -> Result<PathBuf, 
 
 const JSON_TEMPLATE_README: &str = "# 无代码扩展模板\n\n- `manifest.json`：`params` 是用户可填的参数，模板文本里用 `{params.键}` 引用（`{params_enc.键}` 会做 URL 编码）；`actions` 是依次执行的动作，`kind` 可用 `Run` / `Url` / `Keys` / `Text` / `Builtin`。\n- 改完保存，在设置 → 扩展中心点启用即可；菜单项编辑器里选「扩展动作」就能看到这个扩展和它的参数。\n";
 
-const SCRIPT_TEMPLATE_README: &str = "# JS 脚本扩展模板\n\n- `manifest.json` 的 `script.runtime` 是 `js`：内嵌 QuickJS，同步执行（不支持 await），不需要用户装 Python / Node。\n- `script.code` 写 JS 代码（也可以改成 `\"main\": \"main.js\"` 读扩展目录里的文件，保存即生效）。\n- 最后 `return` 的值：字符串 / 数字当作 `result`，按 `after` 处理（`show-result` 提示、`copy-result` 复制、`paste-result` 粘贴、`preview-result` 多行气泡）；也可以返回 `{ ok, result, message, clipboard, error }`。\n- 宿主对象 `runany`：`input`（`text` / `fullText` / `clipboard`）、`params`、`options`、`copy`、`paste`、`readClipboard`、`fetch`、`run`、`spawn`、`openUrl`、`openPath`、`notify`、`log`、`sleep`、`fs`、`storage`、`dataDir`。用到网络 / 剪贴板 / 运行命令 / 读写文件时，在 `permissions` 里声明 `network` / `clipboard` / `shell` / `run` / `files`。\n- `options` 是扩展级选项（在扩展中心「选项」里填一次），支持 text / secret / path / number / range / bool / select；`params` 是每个菜单项单独填的参数。\n- `requires` 可写 `[\"text\"]` / `[\"url\"]` / `[\"email\"]` / `[\"file\"]` / `[\"option-键=值\"]`，只在这些条件满足时出现，并把 `runany.input.text` 收窄成提取出来的那一段。\n";
+const SCRIPT_TEMPLATE_README: &str = "# JS 脚本扩展模板\n\n- `manifest.json` 的 `script.runtime` 是 `js`：内嵌 QuickJS，异步执行（支持顶层 await / Promise；没有 setTimeout / setInterval，延时用 await sleep(ms)），不需要用户装 Python / Node。\n- `main.js` 就是脚本本体（也可以改回 `script.code` 内联）。改完保存，在设置 → 扩展中心禁用再启用（或重开菜单）即生效。\n- 最后 `return` 的值：字符串 / 数字当作 `result`，按 `after` 处理；也可以返回 `{ ok, result, message, clipboard, error }`。\n- **好看的结果界面用 `runany.showUI(doc)`**（文档对象：`{ title, subtitle, icon, accent, width, maxHeight, blocks: [...], actions: {...} }`）：块类型有 heading / text / markdown / code / kv / list / buttons / badges / progress / image / table / divider / spacer / row / col / box，控件有 input / toggle / select；按钮可以写原生动作（copy / paste / openUrl / openPath / close / set），也可以不写进 actions 让卡片把事件回传给脚本重跑（读 `runany.ui.event = { action, values }` 再调 `runany.showUI(...)` 刷新）。快捷封装：`runany.showText(markdown, opts)`、`runany.showImage(src, opts)`。\n- 完整 `runany` API：剪贴板（含图片 / 文件）、`dialog.openFile/openFolder/saveFile`、`fs.*`（读写 / base64 / 列表 / stat / 复制 / 移动 / 删除 / mkdir / tempPath）、`archive.list/unzip/zip`、`audio.play/stop/beep/speak`、`crypto.md5/sha1/sha256/sha512/hmac/uuid/randomBytes`、`base64` / `text.pinyinInitial`、`fetch` / `fetchAll`、`run` / `spawn` / `which`、`storage.get/set(ttl)/remove/keys/clear`、`extensions.list/call`、`env` / `pressKey` / `screen`、`openUrl` / `openPath` / `openHtml` / `notify` / `log` / `sleep`。用到哪些能力就在 `permissions` 里声明：network / files / clipboard / run / shell / dialog / audio / extensions / system。\n- `options` 是扩展级选项（在扩展中心「选项」里填一次），支持 text / secret / path / number / range / bool / select；`params` 是每个菜单项单独填的参数。\n- `requires` 可写 `[\"text\"]` / `[\"url\"]` / `[\"email\"]` / `[\"file\"]` / `[\"option-键=值\"]`，只在这些条件满足时出现，并把 `runany.input.text` 收窄成提取出来的那一段。\n- 完整规范和给 AI 的提示词：设置 → 扩展中心 →「让 AI 帮你写扩展」。\n";
+
+const SCRIPT_TEMPLATE_MAIN_JS: &str = r#"// RunAny_RS JS 扩展模板（QuickJS，异步执行，支持顶层 await；没有 setTimeout / setInterval，延时用 await sleep(ms)）
+// 说明见同目录 README.md；完整 API 见 设置 → 扩展中心 →「让 AI 帮你写扩展」的提示词。
+
+const name = runany.options.greeting || "RunAny";
+const text = runany.input.text || "";
+const ev = runany.ui.event; // 首次运行为 null；点卡片按钮后为 { action, values }
+
+// 点了「转大写」按钮：卡片把事件回传，脚本重新跑一遍
+if (ev && ev.action === "upper") {
+  runany.showText("**大写结果**\n\n" + text.toUpperCase(), {
+    title: name + " · 大写结果",
+    icon: "🔠",
+    subtitle: "点「复制」或按 Esc 关闭"
+  });
+  return;
+}
+
+// 第一次运行：画一张结果卡片
+runany.showUI({
+  title: "你好，" + name + "！",
+  subtitle: text ? "已选中 " + text.length + " 个字符" : "还没有选中文字",
+  icon: "👋",
+  accent: "blue",
+  width: 420,
+  blocks: [
+    {
+      type: "markdown",
+      text: text ? "选中内容（最多显示 200 字）：\n\n> " + text.slice(0, 200) : "在任意程序里选中文字后再运行我试试。"
+    },
+    {
+      type: "badges",
+      items: [
+        { text: "QuickJS 内嵌引擎", tone: "accent" },
+        { text: "无需安装解释器", tone: "success" }
+      ]
+    },
+    {
+      type: "buttons",
+      items: [
+        { label: "转大写", action: "upper", variant: "primary", disabled: !text },
+        { label: "复制原文", action: "copy" },
+        { label: "关闭", action: "close", variant: "default" }
+      ]
+    }
+  ],
+  actions: {
+    // 原生动作由卡片直接执行（不会重新跑脚本）
+    "copy": { kind: "copy", text: text },
+    "close": { kind: "close" }
+    // "upper" 没写在这里 → 回传给脚本（见上面的 runany.ui.event 分支）
+  }
+});
+"#;
 
 // ---------------------------------------------------------------------------
 // 在线索引
@@ -2730,6 +2798,8 @@ pub struct RunOutcome {
     pub result: Option<String>,
     /// 结果管道（来自 manifest.after）
     pub after: AfterMode,
+    /// JS 调了 `runany.showUI(doc)` / `showText` / `showImage`：直接弹出的结果卡片文档
+    pub ui: Option<serde_json::Value>,
 }
 
 /// 运行日志（设置页「扩展中心」里展示）。
@@ -2930,16 +3000,79 @@ pub fn run_script(ext: &Extension, user_params: &BTreeMap<String, String>) -> Ru
     run_script_with(ext, user_params, None)
 }
 
+/// 卡片里的交互（点按钮 / 切换开关）回传给脚本重跑一次的结果。
+pub struct UiEventOutcome {
+    pub outcome: RunOutcome,
+    pub event_snapshot: SelectionSnapshot,
+}
+
 /// 带「主线程先抓好的选中内容快照」的执行入口（后台线程执行脚本时用这个）。
 pub fn run_script_with(
     ext: &Extension,
     user_params: &BTreeMap<String, String>,
     snapshot: Option<SelectionSnapshot>,
 ) -> RunOutcome {
+    run_script_full(ext, user_params, snapshot, None)
+}
+
+thread_local! {
+    /// `runany.extensions.call` 的嵌套深度（防止 A 调 B 调 A 无限递归）
+    static CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// 供 `runany.extensions.call(id, text)`：拿一段文字当输入去跑另一个已启用的脚本扩展。
+///
+/// 返回 `{ok, result, message}`（失败时 `{ok:false, error}`）；不弹任何界面。
+pub fn call_extension_text(id: &str, text: &str) -> Result<serde_json::Value, String> {
+    let depth = CALL_DEPTH.with(|cell| cell.get());
+    if depth >= 3 {
+        return Err("扩展之间调用嵌套过深（最多 3 层）".into());
+    }
+    let ext = enabled_cached(id).ok_or_else(|| format!("找不到已启用的扩展「{id}」"))?;
+    if !ext.is_script() {
+        return Err(format!("扩展「{id}」不是脚本扩展"));
+    }
+    CALL_DEPTH.with(|cell| cell.set(depth + 1));
+    let snapshot = SelectionSnapshot::from_text(text);
+    let outcome = run_script_with(&ext, &BTreeMap::new(), Some(snapshot));
+    CALL_DEPTH.with(|cell| cell.set(depth));
+    if outcome.ok {
+        let result = outcome
+            .result
+            .clone()
+            .or_else(|| outcome.clipboard.clone())
+            .unwrap_or_else(|| outcome.message.clone());
+        Ok(serde_json::json!({ "ok": true, "result": result, "message": outcome.message }))
+    } else {
+        Ok(serde_json::json!({ "ok": false, "result": Value::Null, "error": outcome.message }))
+    }
+}
+
+/// 卡片交互事件：用同一份参数 / 选中内容快照，把 `event` 塞进 `runany.ui.event` 重跑脚本。
+pub fn run_script_with_event(
+    ext: &Extension,
+    user_params: &BTreeMap<String, String>,
+    snapshot: Option<SelectionSnapshot>,
+    event: serde_json::Value,
+) -> UiEventOutcome {
+    let event_snapshot = snapshot.clone().unwrap_or_default();
+    let outcome = run_script_full(ext, user_params, snapshot, Some(event));
+    UiEventOutcome {
+        outcome,
+        event_snapshot,
+    }
+}
+
+fn run_script_full(
+    ext: &Extension,
+    user_params: &BTreeMap<String, String>,
+    snapshot: Option<SelectionSnapshot>,
+    ui_event: Option<serde_json::Value>,
+) -> RunOutcome {
     let started = Instant::now();
     let outcome = finalize_outcome(
         ext,
-        run_script_inner(ext, user_params, snapshot.as_ref(), started),
+        run_script_inner(ext, user_params, snapshot.as_ref(), started, ui_event),
     );
     let ms = started.elapsed().as_millis() as u64;
     let name = if ext.name() == ext.id() {
@@ -2978,7 +3111,7 @@ pub fn run_script_with(
 /// 把扩展的 `after` 管道填上，并把「旧式纯文本输出」在 copy/paste/preview 模式下当作 result。
 fn finalize_outcome(ext: &Extension, mut outcome: RunOutcome) -> RunOutcome {
     outcome.after = ext.manifest.after;
-    if outcome.ok && outcome.result.is_none() {
+    if outcome.ok && outcome.result.is_none() && outcome.ui.is_none() {
         match outcome.after {
             AfterMode::CopyResult | AfterMode::PasteResult | AfterMode::PreviewResult => {
                 if !outcome.message.is_empty() {
@@ -3068,6 +3201,7 @@ fn run_script_inner(
     user_params: &BTreeMap<String, String>,
     snapshot: Option<&SelectionSnapshot>,
     _started: Instant,
+    ui_event: Option<serde_json::Value>,
 ) -> RunOutcome {
     let Some(script) = &ext.manifest.script else {
         return RunOutcome {
@@ -3117,6 +3251,7 @@ fn run_script_inner(
             "title": crate::win32::window_title(fg),
             "process": crate::win32::process_path_of_window(fg).unwrap_or_default(),
         },
+        "ui_event": ui_event,
     });
     if script.is_js() {
         return crate::ext_js::run_js(ext, &context, timeout_ms);
@@ -3250,8 +3385,16 @@ fn run_script_inner(
     parse_script_output(&stdout, &stderr, exit_ok, timed_out, timeout_ms)
 }
 
-/// 把脚本执行结果落到界面上：写剪贴板 + 鼠标旁提示。
-pub fn apply_outcome(app: &mut gpui::App, outcome: &RunOutcome) {
+/// 把脚本执行结果落到界面上：写剪贴板 + 鼠标旁提示 / 扩展结果卡片。
+///
+/// `ext` / `params` / `snapshot` 是这次运行的来源：卡片里的按钮回传事件时要拿它们重跑脚本。
+pub fn apply_outcome(
+    app: &mut gpui::App,
+    ext: &Extension,
+    params: &BTreeMap<String, String>,
+    snapshot: &SelectionSnapshot,
+    outcome: &RunOutcome,
+) {
     use crate::hint;
     if !outcome.ok {
         let text = if crate::i18n::is_english() {
@@ -3266,6 +3409,11 @@ pub fn apply_outcome(app: &mut gpui::App, outcome: &RunOutcome) {
     // 老字段：显式 clipboard 永远直接写
     if let Some(text) = &outcome.clipboard {
         let _ = crate::win32::write_clipboard_text(text);
+    }
+    // 扩展自己画了卡片（showUI / showText / showImage）：优先显示它
+    if let Some(doc) = &outcome.ui {
+        crate::ext_ui::show_doc(app, ext, params, snapshot, doc.clone());
+        return;
     }
     let mut message = outcome.message.clone();
     match outcome.after {
@@ -3291,7 +3439,7 @@ pub fn apply_outcome(app: &mut gpui::App, outcome: &RunOutcome) {
                 } else {
                     Some(message.as_str())
                 };
-                hint::show_result(app, title, result);
+                crate::ext_ui::show_result(app, title, result);
                 return;
             }
         }

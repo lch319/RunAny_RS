@@ -4485,21 +4485,26 @@ dependencies = [
 
 [[package]]
 name = "runany_rs"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "async-channel",
+ "base64",
  "crc32fast",
  "embed-resource",
  "fancy-regex",
  "flate2",
+ "getrandom 0.2.17",
  "gpui-ce",
  "gpui_ce_platform",
+ "hex",
+ "hmac",
  "image",
  "raw-window-handle",
  "regex",
  "rquickjs",
  "serde",
  "serde_json",
+ "sha2",
  "unicode-segmentation",
  "windows 0.61.3",
  "windows-sys 0.59.0",

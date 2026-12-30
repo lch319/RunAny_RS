@@ -1,0 +1,3609 @@
+//! 扩展的「结果卡片 / 自绘面板」窗口（`runany.showUI` / `runany.showText` / `runany.showImage`）。
+//!
+//! 以前扩展只能弹一个纯文本小气泡（`hint::show_result`），行数、字数都被截断、不能点也不能输入。
+//! 这里用 GPUI 画一张真正的结果卡片：
+//!
+//! - 文档就是一个 JSON 对象（`{ title, icon, subtitle, accent, width, maxHeight, position,
+//!   closeOnBlur, blocks: [...], actions: {...} }`），`blocks` 里放块（heading / text / markdown /
+//!   code / kv / list / buttons / input / toggle / select / progress / badges / image /
+//!   table / divider / spacer / row / col / box）。
+//! - `actions` 里的动作分两类：**原生动作**（copy / paste / openUrl / openPath / close）由卡片直接做；
+//!   其余（或 `{kind:"event"}`）会把 `{action, values}` 回传给扩展脚本重新跑一遍（脚本里读
+//!   `runany.ui.event`），脚本再调 `runany.showUI(新文档)` 就能刷新卡片 —— 无状态、简单、
+//!   不会因为脚本结束而失效。
+//! - 不抢系统焦点时也能关闭：`closeOnBlur`（默认 true）失焦就收起；Esc 也收起。
+//! - 旧的结果气泡（`after: "preview-result"`）现在也走这张卡片（`show_result`），
+//!   自动识别 Markdown / JSON，并附带「复制 / 关闭」按钮。
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::prelude::*;
+use gpui::{
+    div, img, px, relative, AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent,
+    Context, CursorStyle, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, Hsla,
+    ImageSource, IntoElement, MouseButton, ObjectFit, Render, RenderImage, Rgba, ScrollHandle,
+    SharedString, StyledText, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowKind, WindowOptions,
+};
+
+use crate::theme;
+use crate::win32;
+
+const DEFAULT_WIDTH: f32 = 400.0;
+const MAX_WIDTH: f32 = 900.0;
+const MIN_WIDTH: f32 = 260.0;
+const DEFAULT_MAX_HEIGHT: f32 = 600.0;
+const MAX_HEIGHT_LIMIT: f32 = 1000.0;
+const HEADER_H: f32 = 52.0;
+const BODY_PAD: f32 = 16.0;
+const BODY_GAP: f32 = 10.0;
+const MIN_WINDOW_W: f32 = 300.0;
+const MIN_WINDOW_H: f32 = 180.0;
+
+// ---------------------------------------------------------------------------
+// 颜色：主题令牌 + 语义色
+// ---------------------------------------------------------------------------
+
+fn rgba(hex: u32) -> Rgba {
+    gpui::rgba(hex)
+}
+
+fn tone_rgba(tone: &str) -> Rgba {
+    match tone.trim().to_ascii_lowercase().as_str() {
+        "muted" | "secondary" | "dim" => theme::text_secondary(),
+        "faint" | "tertiary" => theme::ui_text_tertiary(),
+        "accent" | "primary" | "blue" | "info" => theme::accent(),
+        "success" | "ok" | "green" => rgba(0x12b886f0),
+        "warn" | "warning" | "amber" | "yellow" => rgba(0xe8a33df5),
+        "danger" | "error" | "red" => theme::danger(),
+        "purple" | "violet" => rgba(0x7c5cd6f5),
+        _ => theme::text_primary(),
+    }
+}
+
+fn tint(color: Rgba, alpha: f32) -> Rgba {
+    let mut tinted = color;
+    tinted.alpha = alpha.clamp(0.0, 1.0);
+    tinted
+}
+
+/// 读窗口/文档级布尔选项：优先 `window.<key>`，兼容顶层 `<key>`。
+fn window_flag(doc: &serde_json::Value, key: &str, default: bool) -> bool {
+    doc.get("window")
+        .and_then(|w| w.get(key))
+        .and_then(|v| v.as_bool())
+        .or_else(|| doc.get(key).and_then(|v| v.as_bool()))
+        .unwrap_or(default)
+}
+
+fn window_num(doc: &serde_json::Value, key: &str, default: f32) -> f32 {
+    doc.get("window")
+        .and_then(|w| w.get(key))
+        .and_then(|v| v.as_f64())
+        .or_else(|| doc.get(key).and_then(|v| v.as_f64()))
+        .map(|v| v as f32)
+        .unwrap_or(default)
+}
+
+fn collect_doc_text(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => {
+            if !text.trim().is_empty() {
+                out.push(text.clone());
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_doc_text(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for key in ["title", "subtitle", "text", "label", "description"] {
+                if let Some(text) = map.get(key).and_then(|v| v.as_str()) {
+                    if !text.trim().is_empty() {
+                        out.push(text.to_string());
+                    }
+                }
+            }
+            if let Some(value) = map.get("value") {
+                if !value.is_object() && !value.is_array() {
+                    let text = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+                    if !text.trim().is_empty() {
+                        out.push(text);
+                    }
+                }
+            }
+            for key in ["blocks", "items", "rows", "children", "content"] {
+                if let Some(child) = map.get(key) {
+                    collect_doc_text(child, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn doc_plain_text(doc: &serde_json::Value) -> String {
+    let mut lines = Vec::new();
+    if let Some(title) = doc.get("title").and_then(|v| v.as_str()) {
+        if !title.trim().is_empty() {
+            lines.push(title.trim().to_string());
+        }
+    }
+    if let Some(blocks) = doc.get("blocks") {
+        collect_doc_text(blocks, &mut lines);
+    }
+    if let Some(footer) = doc.get("footer").and_then(|v| v.as_str()) {
+        if !footer.trim().is_empty() {
+            lines.push(footer.trim().to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+fn window_state_file(ext_id: &str) -> Option<std::path::PathBuf> {
+    if ext_id.trim().is_empty() {
+        return None;
+    }
+    Some(crate::extensions::data_dir_of(ext_id).join("window-state.json"))
+}
+
+fn load_window_state(ext_id: &str) -> Option<((i32, i32, i32, i32), bool)> {
+    let path = window_state_file(ext_id)?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let x = value.get("x")?.as_i64()? as i32;
+    let y = value.get("y")?.as_i64()? as i32;
+    let w = value.get("w")?.as_i64()? as i32;
+    let h = value.get("h")?.as_i64()? as i32;
+    let pinned = value.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+    if w < 80 || h < 60 {
+        return None;
+    }
+    Some(((x, y, w, h), pinned))
+}
+
+fn save_window_state(ext_id: &str, rect: (i32, i32, i32, i32), pinned: bool, remember: bool) {
+    if !remember {
+        return;
+    }
+    let Some(path) = window_state_file(ext_id) else {
+        return;
+    };
+    let payload = serde_json::json!({
+        "x": rect.0,
+        "y": rect.1,
+        "w": rect.2,
+        "h": rect.3,
+        "pinned": pinned,
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&payload) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn accent_by_name(name: &str) -> Rgba {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "green" | "success" => rgba(0x12b886f0),
+        "amber" | "warn" | "orange" => rgba(0xe8a33df5),
+        "red" | "danger" => rgba(0xe5484df0),
+        "purple" => rgba(0x7c5cd6f5),
+        "pink" => rgba(0xe0628ff0),
+        "gray" | "grey" => theme::text_secondary(),
+        _ => theme::accent(),
+    }
+}
+
+fn mono_family() -> SharedString {
+    "Consolas".into()
+}
+
+fn short_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+
+// ---------------------------------------------------------------------------
+// 文档测量（GPUI 窗口大小要提前算好，渲染里按 SIZE 排版）
+// ---------------------------------------------------------------------------
+
+fn text_units(text: &str) -> f32 {
+    // 粗估宽度：CJK 字符记 2，其余记 1
+    text.chars()
+        .map(|ch| if (ch as u32) > 0x2E80 { 2.0 } else { 1.0 })
+        .sum()
+}
+
+fn wrap_lines(text: &str, width: f32, font_size: f32) -> usize {
+    let per_line = (width / (font_size * 0.52)).max(8.0);
+    let mut lines = 0usize;
+    for line in text.split('\n') {
+        let units = text_units(line);
+        lines += ((units / per_line).ceil() as usize).max(1);
+    }
+    lines.max(1)
+}
+
+fn doc_width(doc: &serde_json::Value) -> f32 {
+    doc.get("width")
+        .or_else(|| doc.get("window").and_then(|w| w.get("width")))
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .unwrap_or(DEFAULT_WIDTH)
+        .clamp(MIN_WIDTH, MAX_WIDTH)
+}
+
+fn doc_max_height(doc: &serde_json::Value) -> f32 {
+    doc.get("maxHeight")
+        .or_else(|| doc.get("window").and_then(|w| w.get("maxHeight")))
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .unwrap_or(DEFAULT_MAX_HEIGHT)
+        .clamp(120.0, MAX_HEIGHT_LIMIT)
+}
+
+fn est_block_height(block: &serde_json::Value, width: f32) -> f32 {
+    let inner = (width - BODY_PAD * 2.0).max(120.0);
+    let kind = block.get("type").and_then(|v| v.as_str()).unwrap_or("text");
+    match kind {
+        "heading" => match block.get("level").and_then(|v| v.as_u64()).unwrap_or(2) {
+            1 => 28.0,
+            3 => 20.0,
+            _ => 24.0,
+        },
+        "text" => {
+            let text = block.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let size = block
+                .get("size")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as f32)
+                .unwrap_or(12.5);
+            wrap_lines(text, inner, size) as f32 * (size * 1.6) + 2.0
+        }
+        "markdown" => {
+            let text = block.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            est_markdown_height(text, inner)
+        }
+        "code" => {
+            let text = block.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            (text.lines().count().max(1) as f32) * 17.5 + 46.0
+        }
+        "kv" => {
+            let count = block
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|list| list.len())
+                .or_else(|| {
+                    block
+                        .get("pairs")
+                        .and_then(|v| v.as_object())
+                        .map(|map| map.len())
+                })
+                .unwrap_or(1);
+            count as f32 * 25.0
+        }
+        "list" => block
+            .get("items")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        let has_sub = item
+                            .get("subtitle")
+                            .and_then(|v| v.as_str())
+                            .map(|text| !text.is_empty())
+                            .unwrap_or(false);
+                        if has_sub { 50.0 } else { 38.0 }
+                    })
+                    .sum()
+            })
+            .unwrap_or(38.0),
+        "buttons" => {
+            let count = block
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|items| items.len())
+                .unwrap_or(1)
+                .max(1);
+            let per_row = ((inner + 8.0) / 104.0).floor().max(1.0) as usize;
+            let rows = count.div_ceil(per_row);
+            rows as f32 * 42.0
+        }
+        "button" => 36.0,
+        "input" => {
+            if block.get("label").and_then(|v| v.as_str()).map(|t| !t.is_empty()).unwrap_or(false) {
+                52.0
+            } else {
+                36.0
+            }
+        }
+        "toggle" => {
+            let has_desc = block
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|t| !t.is_empty())
+                .unwrap_or(false);
+            if has_desc { 50.0 } else { 40.0 }
+        }
+        "select" | "tabs" => {
+            if block.get("label").and_then(|v| v.as_str()).map(|t| !t.is_empty()).unwrap_or(false) {
+                56.0
+            } else {
+                38.0
+            }
+        }
+        "progress" => {
+            if block.get("label").and_then(|v| v.as_str()).map(|t| !t.is_empty()).unwrap_or(false) {
+                42.0
+            } else {
+                26.0
+            }
+        }
+        "alert" | "callout" => {
+            let text = block.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let has_title = block
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(|t| !t.is_empty())
+                .unwrap_or(false);
+            wrap_lines(text, inner - 42.0, 11.5) as f32 * 18.0
+                + if has_title { 20.0 } else { 0.0 }
+                + 22.0
+        }
+        "stats" | "stat" => {
+            let count = block
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|items| items.len())
+                .unwrap_or(1)
+                .max(1);
+            let per_row = ((inner + 8.0) / 116.0).floor().max(1.0) as usize;
+            let rows = count.div_ceil(per_row);
+            rows as f32 * 76.0 + (rows.saturating_sub(1)) as f32 * 8.0
+        }
+        "grid" | "cards" => {
+            let count = block
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|items| items.len())
+                .unwrap_or(0)
+                .max(1);
+            let cols = block
+                .get("columns")
+                .or_else(|| block.get("cols"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(2)
+                .clamp(1, 6) as usize;
+            let rows = count.div_ceil(cols.max(1));
+            rows as f32 * 74.0 + (rows.saturating_sub(1)) as f32 * 8.0
+        }
+        "badges" => 26.0,
+        "image" => {
+            let fixed = block.get("height").and_then(|v| v.as_f64()).map(|v| v as f32);
+            let caption = block
+                .get("caption")
+                .and_then(|v| v.as_str())
+                .map(|t| !t.is_empty())
+                .unwrap_or(false) as i32 as f32
+                * 18.0;
+            fixed.unwrap_or(180.0) + caption + 4.0
+        }
+        "table" => {
+            let rows = block
+                .get("rows")
+                .and_then(|v| v.as_array())
+                .map(|list| list.len())
+                .unwrap_or(1);
+            // 实测：表头约 28，每行约 29（py 6 + 11.5px 文字行高），再加边框 2。
+            (rows as f32 + 1.0) * 29.0 + 2.0
+        }
+        "divider" => {
+            if block.get("label").and_then(|v| v.as_str()).map(|t| !t.trim().is_empty()).unwrap_or(false) {
+                18.0
+            } else {
+                9.0
+            }
+        }
+        "spacer" => block.get("height").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32,
+        "row" => block
+            .get("children")
+            .and_then(|v| v.as_array())
+            .map(|children| {
+                children
+                    .iter()
+                    .map(|child| est_block_height(child, inner / children.len().max(1) as f32))
+                    .fold(0.0f32, f32::max)
+            })
+            .unwrap_or(20.0),
+        "col" | "box" => {
+            let children = block
+                .get("children")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let gap = block.get("gap").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32;
+            let pad = if kind == "box" {
+                block
+                    .get("padding")
+                    .or_else(|| block.get("pad"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(10.0) as f32
+                    * 2.0
+                    + if block.get("title").and_then(|v| v.as_str()).map(|t| !t.is_empty()).unwrap_or(false) {
+                        20.0
+                    } else {
+                        0.0
+                    }
+            } else {
+                block
+                    .get("padding")
+                    .or_else(|| block.get("pad"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32
+                    * 2.0
+            };
+            children
+                .iter()
+                .map(|child| est_block_height(child, inner - pad))
+                .sum::<f32>()
+                + gap * children.len().saturating_sub(1) as f32
+                + pad
+        }
+        _ => 24.0,
+    }
+}
+
+fn est_markdown_height(text: &str, width: f32) -> f32 {
+    let mut height = 0.0f32;
+    let mut in_code = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            height += 8.0;
+            continue;
+        }
+        if in_code {
+            height += 17.5;
+            continue;
+        }
+        if trimmed.is_empty() {
+            height += 6.0;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("### ") {
+            height += 22.0 + wrap_lines(rest, width, 13.0) as f32 * 4.0;
+        } else if let Some(rest) = trimmed.strip_prefix("## ") {
+            height += 26.0 + wrap_lines(rest, width, 14.5) as f32 * 4.0;
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            height += 30.0 + wrap_lines(rest, width, 16.5) as f32 * 4.0;
+        } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("> ") {
+            height += wrap_lines(trimmed, width, 12.5) as f32 * 19.5 + 1.0;
+        } else {
+            height += wrap_lines(trimmed, width, 12.5) as f32 * 19.5 + 4.0;
+        }
+    }
+    height.max(19.5)
+}
+
+/// 卡片整体逻辑尺寸 `(宽, 高)`。
+fn measure_doc(doc: &serde_json::Value) -> (f32, f32) {
+    let width = doc_width(doc);
+    let max_h = doc_max_height(doc);
+    let header = if window_flag(doc, "showHeader", true) {
+        HEADER_H
+    } else if window_flag(doc, "movable", true) || window_flag(doc, "showPin", true) {
+        22.0
+    } else {
+        8.0
+    };
+    let blocks = doc
+        .get("blocks")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut content = 0.0f32;
+    for (index, block) in blocks.iter().enumerate() {
+        if index > 0 {
+            content += BODY_GAP;
+        }
+        content += est_block_height(block, width);
+    }
+    let footer = doc
+        .get("footer")
+        .and_then(|v| v.as_str())
+        .map(|t| !t.trim().is_empty())
+        .unwrap_or(false) as i32 as f32
+        * 22.0;
+    let min_h = window_num(doc, "minHeight", 0.0).max(72.0);
+    let max_h = max_h.max(min_h);
+    let height = (header + 12.0 + content + BODY_PAD + footer).max(min_h).min(max_h);
+    (width, height)
+}
+
+// ---------------------------------------------------------------------------
+// 宿主窗口状态
+// ---------------------------------------------------------------------------
+
+struct Host {
+    handle: AnyWindowHandle,
+    /// 强类型实体句柄：拿它才能在异步任务里读写 `ExtUiView` 的字段
+    entity: Entity<ExtUiView>,
+    hwnd: Option<isize>,
+    scale: f32,
+}
+
+thread_local! {
+    static HOST: RefCell<Option<Host>> = RefCell::new(None);
+    static SIZE: RefCell<(f32, f32)> = const { RefCell::new((DEFAULT_WIDTH, 300.0)) };
+}
+
+/// 是否已有扩展卡片窗口开着。
+pub fn is_open() -> bool {
+    HOST.with(|host| host.borrow().is_some())
+}
+
+/// 关掉扩展卡片窗口（如果有）。
+pub fn close(cx: &mut App) {
+    let handle = HOST.with(|host| host.borrow_mut().take().map(|host| host.handle));
+    if let Some(handle) = handle {
+        let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+    }
+}
+
+struct Anchor {
+    cursor: (f32, f32),
+    screen: (f32, f32, f32, f32),
+}
+
+fn current_anchor(cx: &mut App) -> Anchor {
+    let (cursor_pos, screen, _scale) = crate::cursor::anchor(cx);
+    Anchor {
+        cursor: (f32::from(cursor_pos.x), f32::from(cursor_pos.y)),
+        screen: (
+            f32::from(screen.origin.x),
+            f32::from(screen.origin.y),
+            f32::from(screen.size.width),
+            f32::from(screen.size.height),
+        ),
+    }
+}
+
+fn place_window(hwnd: isize, width: f32, height: f32, scale: f32, position: &str, anchor: &Anchor) {
+    let (base_x, base_y) = anchor.cursor;
+    let (screen_x, screen_y, screen_w, screen_h) = anchor.screen;
+    let (mut x, mut y) = if position.eq_ignore_ascii_case("center") {
+        (screen_x + (screen_w - width) / 2.0, screen_y + (screen_h - height) / 2.0)
+    } else {
+        // 贴在鼠标右下；靠右/靠下放不下就翻到左边/上边
+        let mut x = base_x + 12.0;
+        let mut y = base_y + 16.0;
+        if x + width > screen_x + screen_w - 8.0 {
+            x = base_x - width - 12.0;
+        }
+        if y + height > screen_y + screen_h - 8.0 {
+            y = base_y - height - 12.0;
+        }
+        (x, y)
+    };
+    let left = screen_x + 6.0;
+    let top = screen_y + 6.0;
+    let right = (screen_x + screen_w - width - 6.0).max(left);
+    let bottom = (screen_y + screen_h - height - 6.0).max(top);
+    x = x.clamp(left, right);
+    y = y.clamp(top, bottom);
+    win32::move_window(
+        hwnd,
+        win32::px_to_physical(x - crate::layout::FRAME_INSET, scale),
+        win32::px_to_physical(y, scale),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 视图
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+enum ResizeEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl ResizeEdge {
+    fn cursor(self) -> CursorStyle {
+        match self {
+            ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+            ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+            ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+            ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+        }
+    }
+
+    fn affects_left(self) -> bool {
+        matches!(
+            self,
+            ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft
+        )
+    }
+
+    fn affects_right(self) -> bool {
+        matches!(
+            self,
+            ResizeEdge::Right | ResizeEdge::TopRight | ResizeEdge::BottomRight
+        )
+    }
+
+    fn affects_top(self) -> bool {
+        matches!(
+            self,
+            ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight
+        )
+    }
+
+    fn affects_bottom(self) -> bool {
+        matches!(
+            self,
+            ResizeEdge::Bottom | ResizeEdge::BottomLeft | ResizeEdge::BottomRight
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum WindowGesture {
+    Move {
+        start_cursor: (i32, i32),
+        start_rect: (i32, i32, i32, i32),
+        hwnd: isize,
+    },
+    Resize {
+        edge: ResizeEdge,
+        start_cursor: (i32, i32),
+        start_rect: (i32, i32, i32, i32),
+        hwnd: isize,
+    },
+}
+
+struct ExtUiView {
+    ext_id: String,
+    ext_name: String,
+    params: BTreeMap<String, String>,
+    snapshot: crate::extensions::SelectionSnapshot,
+    doc: serde_json::Value,
+    values: HashMap<String, String>,
+    inputs: HashMap<String, Entity<crate::text_input::TextInput>>,
+    images: HashMap<String, Option<Arc<RenderImage>>>,
+    scroll: ScrollHandle,
+    focus_handle: gpui::FocusHandle,
+    busy: bool,
+    status: Option<(String, Instant)>,
+    close_on_blur: bool,
+    watched_blur: bool,
+    // 窗口行为与手动拖拽/缩放
+    gesture: Option<WindowGesture>,
+    pinned: bool,
+    movable: bool,
+    resizable: bool,
+    show_pin: bool,
+    show_copy: bool,
+    remember_position: bool,
+    min_width: f32,
+    min_height: f32,
+    user_resized: bool,
+}
+
+fn str_at<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
+    value.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+impl ExtUiView {
+    fn new(
+        ext_id: String,
+        ext_name: String,
+        params: BTreeMap<String, String>,
+        snapshot: crate::extensions::SelectionSnapshot,
+        doc: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let initial_pinned = window_flag(&doc, "alwaysOnTop", false);
+        let initial_remember = window_flag(&doc, "rememberPosition", false);
+        let mut view = Self {
+            ext_id,
+            ext_name,
+            params,
+            snapshot,
+            doc: serde_json::Value::Null,
+            values: HashMap::new(),
+            inputs: HashMap::new(),
+            images: HashMap::new(),
+            scroll: ScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            busy: false,
+            status: None,
+            close_on_blur: true,
+            watched_blur: false,
+            gesture: None,
+            pinned: false,
+            movable: true,
+            resizable: true,
+            show_pin: true,
+            show_copy: false,
+            remember_position: false,
+            min_width: MIN_WINDOW_W,
+            min_height: MIN_WINDOW_H,
+            user_resized: false,
+        };
+        view.apply_doc(doc, cx);
+        view.pinned = initial_pinned;
+        if initial_remember {
+            if let Some((_, saved_pinned)) = load_window_state(&view.ext_id) {
+                view.pinned = saved_pinned;
+                view.user_resized = true;
+            }
+        }
+        view
+    }
+
+    fn start_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.movable {
+            return;
+        }
+        let Some(hwnd) = win32::hwnd_of(window) else {
+            return;
+        };
+        let Some(start_rect) = win32::window_rect_exact(hwnd) else {
+            return;
+        };
+        let start_cursor = win32::cursor_position();
+        self.gesture = Some(WindowGesture::Move {
+            start_cursor,
+            start_rect,
+            hwnd,
+        });
+        cx.notify();
+    }
+
+    fn start_resize(&mut self, edge: ResizeEdge, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.resizable {
+            return;
+        }
+        let Some(hwnd) = win32::hwnd_of(window) else {
+            return;
+        };
+        let Some(start_rect) = win32::window_rect_exact(hwnd) else {
+            return;
+        };
+        let start_cursor = win32::cursor_position();
+        self.gesture = Some(WindowGesture::Resize {
+            edge,
+            start_cursor,
+            start_rect,
+            hwnd,
+        });
+        cx.notify();
+    }
+
+    fn update_gesture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gesture) = self.gesture else {
+            return;
+        };
+        if !win32::left_button_down() {
+            self.finish_gesture(window, cx);
+            return;
+        }
+        let (cursor_x, cursor_y) = win32::cursor_position();
+        match gesture {
+            WindowGesture::Move {
+                start_cursor,
+                start_rect,
+                hwnd,
+            } => {
+                let dx = cursor_x - start_cursor.0;
+                let dy = cursor_y - start_cursor.1;
+                let _ = start_rect;
+                win32::move_window_only(hwnd, start_rect.0 + dx, start_rect.1 + dy);
+            }
+            WindowGesture::Resize {
+                edge,
+                start_cursor,
+                start_rect,
+                hwnd,
+            } => {
+                let dx = cursor_x - start_cursor.0;
+                let dy = cursor_y - start_cursor.1;
+                let (l, t, w, h) = start_rect;
+                let scale = window.scale_factor();
+                let min_w = ((self.min_width * scale).round() as i32).max(180);
+                let min_h = ((self.min_height * scale).round() as i32).max(120);
+                let mut nl = l;
+                let mut nt = t;
+                let mut nw = w;
+                let mut nh = h;
+                if edge.affects_left() {
+                    nl = l + dx;
+                    nw = w - dx;
+                }
+                if edge.affects_right() {
+                    nw = w + dx;
+                }
+                if edge.affects_top() {
+                    nt = t + dy;
+                    nh = h - dy;
+                }
+                if edge.affects_bottom() {
+                    nh = h + dy;
+                }
+                let work = win32::window_work_area(hwnd)
+                    .unwrap_or((i32::MIN / 4, i32::MIN / 4, i32::MAX / 2, i32::MAX / 2));
+                let max_w = (work.2 - 16).max(min_w);
+                let max_h = (work.3 - 16).max(min_h);
+                nw = nw.clamp(min_w, max_w);
+                nh = nh.clamp(min_h, max_h);
+                if edge.affects_left() {
+                    nl = l + w - nw;
+                }
+                if edge.affects_top() {
+                    nt = t + h - nh;
+                }
+                let (wx, wy, ww, wh) = work;
+                nl = nl.max(wx + 4);
+                nt = nt.max(wy + 4);
+                if nl + nw > wx + ww - 4 {
+                    nw = (wx + ww - 4 - nl).max(min_w).min(max_w);
+                }
+                if nt + nh > wy + wh - 4 {
+                    nh = (wy + wh - 4 - nt).max(min_h).min(max_h);
+                }
+                win32::move_resize_window(hwnd, nl, nt, nw, nh);
+                self.user_resized = true;
+                cx.notify();
+            }
+        }
+    }
+
+    fn finish_gesture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gesture) = self.gesture.take() else {
+            return;
+        };
+        let hwnd = match gesture {
+            WindowGesture::Move { hwnd, .. } | WindowGesture::Resize { hwnd, .. } => hwnd,
+        };
+        if matches!(gesture, WindowGesture::Resize { .. }) {
+            self.user_resized = true;
+        }
+        if let Some(rect) = win32::window_rect_exact(hwnd) {
+            save_window_state(&self.ext_id, rect, self.pinned, self.remember_position);
+        }
+        let _ = window;
+        cx.notify();
+    }
+
+    fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pinned = !self.pinned;
+        if let Some(hwnd) = win32::hwnd_of(window) {
+            let mode = if self.pinned { "on" } else { "off" };
+            let _ = win32::set_topmost(hwnd, mode);
+            if self.pinned {
+                win32::raise_window(hwnd);
+            }
+            if let Some(rect) = win32::window_rect_exact(hwnd) {
+                save_window_state(&self.ext_id, rect, self.pinned, self.remember_position);
+            }
+        }
+        if self.pinned {
+            self.flash("已置顶，失焦不隐藏", cx);
+        } else {
+            self.flash("已取消置顶", cx);
+        }
+        cx.notify();
+    }
+
+    /// 换成新文档（保留还在的输入值 / 已创建的输入框实体）。
+    fn apply_doc(&mut self, doc: serde_json::Value, cx: &mut Context<Self>) {
+        if !doc.is_object() {
+            return;
+        }
+        self.doc = doc.clone();
+        self.busy = false;
+        self.close_on_blur = window_flag(&doc, "closeOnBlur", true);
+        self.movable = window_flag(&doc, "movable", true);
+        self.resizable = window_flag(&doc, "resizable", true);
+        self.show_pin = window_flag(&doc, "showPin", true);
+        self.show_copy = window_flag(&doc, "showCopy", false);
+        self.remember_position = window_flag(&doc, "rememberPosition", false);
+        self.min_width = window_num(&doc, "minWidth", MIN_WINDOW_W).max(180.0);
+        self.min_height = window_num(&doc, "minHeight", MIN_WINDOW_H).max(120.0);
+        let mut defaults: Vec<(String, String, String)> = Vec::new();
+        let mut fresh_values: HashMap<String, String> = HashMap::new();
+        collect_input_defaults(&doc, &mut defaults, &mut fresh_values);
+        for (id, initial, _placeholder) in &defaults {
+            let value = self
+                .values
+                .get(id)
+                .cloned()
+                .or_else(|| fresh_values.get(id).cloned())
+                .unwrap_or_else(|| initial.clone());
+            self.values.insert(id.clone(), value);
+            if !self.inputs.contains_key(id) {
+                let initial_text = self.values.get(id).cloned().unwrap_or_default();
+                let placeholder = doc_placeholder(&doc, id);
+                let entity = cx.new(|cx| {
+                    crate::text_input::TextInput::new(initial_text, placeholder, 12.5, cx)
+                });
+                self.inputs.insert(id.clone(), entity);
+            }
+        }
+        for (key, value) in fresh_values {
+            self.values.entry(key).or_insert(value);
+        }
+        // 没在文档里出现过的 id 清掉
+        let alive: Vec<String> = defaults.iter().map(|(id, _, _)| id.clone()).collect();
+        self.values.retain(|key, _| alive.contains(key) || doc_has_control(&doc, key));
+        cx.notify();
+    }
+
+    fn sync_values_from_inputs(&mut self, cx: &App) {
+        let pairs: Vec<(String, String)> = self
+            .inputs
+            .iter()
+            .map(|(id, entity)| (id.clone(), entity.read(cx).text()))
+            .collect();
+        for (id, text) in pairs {
+            self.values.insert(id, text);
+        }
+    }
+
+    fn flash(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.status = Some((message.to_string(), Instant::now()));
+        cx.notify();
+        cx.spawn(async move |_weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+            let _ = cx.update(|app| {
+                let entity = HOST.with(|host| host.borrow().as_ref().map(|host| host.entity.clone()));
+                if let Some(entity) = entity {
+                    let _ = entity.update(app, |view, cx| {
+                        view.status = None;
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_value_and_maybe_dispatch(
+        &mut self,
+        id: String,
+        value: String,
+        action: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.values.insert(id, value);
+        cx.notify();
+        if let Some(action) = action.filter(|a| !a.trim().is_empty()) {
+            self.dispatch_action(action, window, cx);
+        }
+    }
+
+    /// 点击按钮 / 列表项 / 切换等：先看 `actions` 里有没有原生动作，没有就回传给脚本。
+    fn dispatch_action(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.sync_values_from_inputs(cx);
+        let spec = self
+            .doc
+            .get("actions")
+            .and_then(|actions| actions.get(&id))
+            .cloned();
+        if let Some(spec) = spec {
+            let kind = str_at(&spec, "kind");
+            match kind {
+                "close" => {
+                    close_window_and_host(window, cx);
+                    return;
+                }
+                "copy" => {
+                    let text = interpolate(str_at(&spec, "text"), &self.values);
+                    let _ = win32::write_clipboard_text(&text);
+                    self.flash(crate::i18n::t("已复制"), cx);
+                    return;
+                }
+                "paste" => {
+                    let text = interpolate(str_at(&spec, "text"), &self.values);
+                    close_window_and_host(window, cx);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(140));
+                        let _ = win32::paste_text(&text, 220);
+                    });
+                    return;
+                }
+                "openUrl" => {
+                    let url = interpolate(str_at(&spec, "url"), &self.values);
+                    if !url.trim().is_empty() {
+                        win32::open_url(url.trim());
+                    }
+                    return;
+                }
+                "openPath" => {
+                    let raw = interpolate(str_at(&spec, "path"), &self.values);
+                    if raw.trim().is_empty() {
+                        return;
+                    }
+                    let reveal = spec.get("reveal").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let path = std::path::PathBuf::from(&raw);
+                    let text = path.display().to_string();
+                    if reveal {
+                        let _ = win32::open_file_location(&text);
+                    } else if path.is_dir() {
+                        win32::open_folder(&text);
+                    } else if let Err(err) = win32::shell_execute(&text, "") {
+                        self.flash(&err, cx);
+                    }
+                    return;
+                }
+                "set" => {
+                    let target = str_at(&spec, "id").to_string();
+                    let value = interpolate(str_at(&spec, "value"), &self.values);
+                    if !target.is_empty() {
+                        self.values.insert(target, value);
+                    }
+                    cx.notify();
+                    return;
+                }
+                "pin" => {
+                    self.toggle_pin(window, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // 事件回传：重新跑扩展脚本
+        if self.ext_id.is_empty() {
+            return;
+        }
+        let Some(ext) = crate::extensions::enabled_cached(&self.ext_id) else {
+            self.flash("扩展已不可用", cx);
+            return;
+        };
+        let event = serde_json::json!({
+            "action": id,
+            "values": self.values,
+        });
+        let params = self.params.clone();
+        let snapshot = self.snapshot.clone();
+        self.busy = true;
+        self.status = None;
+        cx.notify();
+        cx.spawn(async move |_weak, cx| {
+            let ext_bg = ext.clone();
+            let params_bg = params.clone();
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::extensions::run_script_with_event(&ext_bg, &params_bg, Some(snapshot), event)
+                })
+                .await;
+            let _ = cx.update(|app| {
+                crate::extensions::apply_outcome(app, &ext, &params, &outcome.event_snapshot, &outcome.outcome);
+                let entity = HOST.with(|host| host.borrow().as_ref().map(|host| host.entity.clone()));
+                if let Some(entity) = entity {
+                    let _ = entity.update(app, |view, cx| {
+                        view.busy = false;
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .detach();
+        let _ = self.status.take();
+    }
+
+    fn watch_blur(&mut self, cx: &mut Context<Self>) {
+        if self.watched_blur {
+            return;
+        }
+        self.watched_blur = true;
+        cx.spawn(async move |_weak, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(140))
+                .await;
+            let alive = cx.update(|app| {
+                let info = HOST.with(|host| {
+                    host.borrow()
+                        .as_ref()
+                        .map(|host| (host.entity.clone(), host.handle))
+                });
+                let Some((entity, handle)) = info else {
+                    return false;
+                };
+                let close_on_blur =
+                    entity.update(app, |view, _cx| view.close_on_blur && !view.busy && !view.pinned);
+                if !close_on_blur {
+                    return true;
+                }
+                let active = handle
+                    .update(app, |_view, window, _cx| window.is_window_active())
+                    .unwrap_or(false);
+                if !active {
+                    let _ = handle.update(app, |_view, window, _cx| window.remove_window());
+                    HOST.with(|host| *host.borrow_mut() = None);
+                }
+                true
+            });
+            if !alive {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    // ---------------- 渲染 ----------------
+
+    fn render_block(&mut self, block: &serde_json::Value, cx: &mut Context<Self>) -> AnyElement {
+        let kind = str_at(block, "type");
+        match kind {
+            "heading" => {
+                let text = str_at(block, "text").to_string();
+                let size = match block.get("level").and_then(|v| v.as_u64()).unwrap_or(2) {
+                    1 => 18.0,
+                    3 => 13.5,
+                    _ => 15.0,
+                };
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(size))
+                    .line_height(px(size * 1.45))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_primary())
+                    .child(text)
+                    .into_any_element()
+            }
+            "text" => {
+                let text = str_at(block, "text").to_string();
+                let tone = str_at(block, "tone");
+                let mono = block.get("mono").and_then(|v| v.as_bool()).unwrap_or(false);
+                let size = block
+                    .get("size")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32)
+                    .unwrap_or(12.5);
+                let mut el = div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(size))
+                    .line_height(px(size * 1.6))
+                    .text_color(tone_rgba(tone))
+                    .child(text);
+                if mono {
+                    el = el.font_family(mono_family());
+                }
+                el.into_any_element()
+            }
+            "markdown" => self.render_markdown(str_at(block, "text")),
+            "code" => {
+                let text = str_at(block, "text").to_string();
+                let lang = {
+                    let value = str_at(block, "lang");
+                    if value.is_empty() {
+                        str_at(block, "language")
+                    } else {
+                        value
+                    }
+                };
+                let lang_label = if lang.trim().is_empty() {
+                    "CODE".to_string()
+                } else {
+                    lang.trim().to_uppercase()
+                };
+                let copy_id = ElementId::Name(
+                    format!("ext-ui-code-copy-{:x}", short_hash(&text)).into(),
+                );
+                let box_id = ElementId::Name(
+                    format!("ext-ui-code-{:x}", short_hash(&text)).into(),
+                );
+                let copy_text = text.clone();
+                let mut boxed = div()
+                    .id(box_id)
+                    .w_full()
+                    .min_w_0()
+                    .rounded(px(10.))
+                    .bg(theme::surface_sunken())
+                    .border_1()
+                    .border_color(theme::border())
+                    .overflow_hidden();
+                let bar = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(11.))
+                    .py(px(5.))
+                    .bg(tint(theme::surface_elevated(), 0.55))
+                    .border_b_1()
+                    .border_color(theme::separator())
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_family(mono_family())
+                            .text_color(theme::ui_text_tertiary())
+                            .child(lang_label),
+                    )
+                    .child(
+                        div()
+                            .id(copy_id)
+                            .occlude()
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_tertiary())
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme::surface_hover()))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                let _ = win32::write_clipboard_text(&copy_text);
+                                this.flash(crate::i18n::t("已复制"), cx);
+                            }))
+                            .child("复制"),
+                    );
+                let mut lines = div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .flex()
+                    .flex_col()
+                    .font_family(mono_family())
+                    .text_size(px(11.5))
+                    .line_height(px(17.5))
+                    .text_color(theme::text_primary());
+                for line in text.lines() {
+                    lines = lines.child(div().w_full().min_w_0().child(line.to_string()));
+                }
+                boxed = boxed.child(bar).child(lines);
+                boxed.into_any_element()
+            }
+            "kv" => {
+                let mut items: Vec<(String, String)> = Vec::new();
+                if let Some(list) = block.get("items").and_then(|v| v.as_array()) {
+                    for item in list {
+                        let label = str_at(item, "label").to_string();
+                        let value = match item.get("value") {
+                            Some(serde_json::Value::String(text)) => text.clone(),
+                            Some(other) if !other.is_null() => other.to_string(),
+                            _ => String::new(),
+                        };
+                        items.push((label, value));
+                    }
+                } else if let Some(map) = block.get("pairs").and_then(|v| v.as_object()) {
+                    for (key, value) in map {
+                        let value = match value {
+                            serde_json::Value::String(text) => text.clone(),
+                            other => other.to_string(),
+                        };
+                        items.push((key.clone(), value));
+                    }
+                }
+                let mut col = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(10.))
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(theme::border());
+                for (index, (label, value)) in items.into_iter().enumerate() {
+                    let mut line = div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap(px(12.))
+                        .py(px(6.));
+                    if index > 0 {
+                        line = line.border_t_1().border_color(theme::separator());
+                    }
+                    line = line
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(190.))
+                                .text_size(px(11.5))
+                                .line_height(px(17.))
+                                .text_color(theme::text_secondary())
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .justify_end()
+                                .text_right()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text_primary())
+                                .child(value),
+                        );
+                    col = col.child(line);
+                }
+                col.into_any_element()
+            }
+            "list" => {
+                let items = block
+                    .get("items")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut col = div().w_full().flex().flex_col().gap(px(5.));
+                for (index, item) in items.iter().enumerate() {
+                    let title = str_at(item, "title").to_string();
+                    let mut subtitle = str_at(item, "subtitle").to_string();
+                    if subtitle.is_empty() {
+                        subtitle = str_at(item, "description").to_string();
+                    }
+                    let icon = str_at(item, "icon").to_string();
+                    let trailing = str_at(item, "trailing").to_string();
+                    let badge = str_at(item, "badge").to_string();
+                    let tone = str_at(item, "tone").to_string();
+                    let action = str_at(item, "action").to_string();
+                    let selected = item.get("selected").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let disabled = item.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let clickable = !action.is_empty() && !disabled;
+                    let mut row = div()
+                        .id(ElementId::Name(format!("ext-ui-list-{index}-{}", short_hash(&title)).into()))
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(10.))
+                        .bg(if selected { tint(theme::accent(), 0.10) } else { theme::surface() })
+                        .border_1()
+                        .border_color(if selected { tint(theme::accent(), 0.45) } else { theme::border() });
+                    if !icon.is_empty() {
+                        row = row.child(
+                            div()
+                                .flex_none()
+                                .w(px(28.))
+                                .h(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(8.))
+                                .bg(tint(theme::accent(), 0.12))
+                                .border_1()
+                                .border_color(tint(theme::accent(), 0.18))
+                                .text_size(px(14.))
+                                .text_color(theme::accent())
+                                .child(icon),
+                        );
+                    }
+                    let mut texts = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
+                    texts = texts.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if !tone.is_empty() {
+                                tone_rgba(&tone)
+                            } else if selected {
+                                theme::accent()
+                            } else {
+                                theme::text_primary()
+                            })
+                            .child(title),
+                    );
+                    if !subtitle.is_empty() {
+                        texts = texts.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .text_color(theme::text_secondary())
+                                .child(subtitle),
+                        );
+                    }
+                    row = row.child(texts);
+                    if !badge.is_empty() {
+                        row = row.child(
+                            div()
+                                .flex_none()
+                                .px(px(7.))
+                                .py(px(2.))
+                                .rounded(px(999.))
+                                .bg(theme::accent_soft())
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::accent())
+                                .child(badge),
+                        );
+                    }
+                    if !trailing.is_empty() {
+                        row = row.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(theme::ui_text_tertiary())
+                                .child(trailing),
+                        );
+                    } else if clickable {
+                        row = row.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(14.))
+                                .text_color(if selected {
+                                    theme::accent()
+                                } else {
+                                    theme::ui_text_tertiary()
+                                })
+                                .child("›"),
+                        );
+                    }
+                    if disabled {
+                        row = row.opacity(0.5);
+                    } else if clickable {
+                        row = row.cursor_pointer().hover(|style| {
+                            style
+                                .bg(theme::surface_hover())
+                                .border_color(tint(theme::accent(), 0.55))
+                        });
+                        let action = action.clone();
+                        row = row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.dispatch_action(action.clone(), window, cx);
+                        }));
+                    }
+                    col = col.child(row);
+                }
+                col.into_any_element()
+            }
+            "buttons" => {
+                let items = block
+                    .get("items")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let gap = block.get("gap").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32;
+                let align = str_at(block, "align");
+                let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(gap));
+                row = match align {
+                    "center" => row.justify_center(),
+                    "end" | "right" => row.justify_end(),
+                    "between" => row.justify_between(),
+                    _ => row,
+                };
+                for (index, item) in items.iter().enumerate() {
+                    row = row.child(self.render_button(item, format!("ext-ui-btn-{index}"), cx));
+                }
+                row.into_any_element()
+            }
+            "button" => self.render_button(block, "ext-ui-btn".into(), cx),
+            "input" => {
+                let id = str_at(block, "id").to_string();
+                let label = str_at(block, "label").to_string();
+                let entity = self.inputs.get(&id).cloned();
+                let mut col = div().w_full().flex().flex_col().gap(px(5.));
+                if !label.is_empty() {
+                    col = col.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme::text_secondary())
+                            .child(label),
+                    );
+                }
+                let field = match entity {
+                    Some(entity) => div()
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(theme::surface_sunken())
+                        .border_1()
+                        .border_color(theme::border())
+                        .child(entity)
+                        .into_any_element(),
+                    None => div()
+                        .text_size(px(11.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(format!("（输入框 {id} 未初始化）"))
+                        .into_any_element(),
+                };
+                col.child(field).into_any_element()
+            }
+            "toggle" => {
+                let id = str_at(block, "id").to_string();
+                let label = str_at(block, "label").to_string();
+                let mut description = str_at(block, "description").to_string();
+                if description.is_empty() {
+                    description = str_at(block, "hint").to_string();
+                }
+                let disabled = block.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                let on = self
+                    .values
+                    .get(&id)
+                    .map(|value| value == "true" || value == "1")
+                    .unwrap_or_else(|| block.get("value").and_then(|v| v.as_bool()).unwrap_or(false));
+                let action = block.get("onChange").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let next = if on { "false" } else { "true" };
+                let switch = div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .w(px(38.))
+                    .h(px(22.))
+                    .px(px(3.))
+                    .rounded(px(999.))
+                    .bg(if on { theme::accent() } else { theme::track() })
+                    .when(!on, |el| el.justify_start())
+                    .when(on, |el| el.justify_end())
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .rounded(px(999.))
+                            .bg(rgba(0xffffffff)),
+                    );
+                let mut texts = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
+                texts = texts.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text_primary())
+                        .child(label),
+                );
+                if !description.is_empty() {
+                    texts = texts.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(theme::text_secondary())
+                            .child(description),
+                    );
+                }
+                let mut row = div()
+                    .id(ElementId::Name(format!("ext-ui-toggle-{id}").into()))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(6.))
+                    .py(px(7.))
+                    .rounded(px(9.))
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .child(texts)
+                    .child(switch);
+                if disabled {
+                    row = row.opacity(0.5);
+                } else {
+                    row = row.cursor_pointer().on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.set_value_and_maybe_dispatch(
+                                id.clone(),
+                                next.to_string(),
+                                action.clone(),
+                                window,
+                                cx,
+                            );
+                        },
+                    ));
+                }
+                row.into_any_element()
+            }
+            "select" | "tabs" => {
+                let id = str_at(block, "id").to_string();
+                let label = str_at(block, "label").to_string();
+                let action = block.get("onChange").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let is_tabs = kind == "tabs";
+                let underline = is_tabs && str_at(block, "variant").eq_ignore_ascii_case("underline");
+                let current = self.values.get(&id).cloned().unwrap_or_else(|| {
+                    block
+                        .get("value")
+                        .map(|v| match v {
+                            serde_json::Value::String(text) => text.clone(),
+                            other => other.to_string(),
+                        })
+                        .unwrap_or_default()
+                });
+                let options: Vec<(String, String, String)> = block
+                    .get("options")
+                    .and_then(|v| v.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .map(|item| match item {
+                                serde_json::Value::String(text) => {
+                                    (text.clone(), text.clone(), String::new())
+                                }
+                                other => {
+                                    let value = other
+                                        .get("value")
+                                        .map(|v| match v {
+                                            serde_json::Value::String(text) => text.clone(),
+                                            other => other.to_string(),
+                                        })
+                                        .unwrap_or_default();
+                                    let mut label = str_at(other, "label").to_string();
+                                    if label.is_empty() {
+                                        label = value.clone();
+                                    }
+                                    let icon = str_at(other, "icon").to_string();
+                                    (label, value, icon)
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut col = div().w_full().flex().flex_col().gap(px(5.));
+                if !label.is_empty() {
+                    col = col.child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text_secondary())
+                            .child(label),
+                    );
+                }
+                let mut group = if is_tabs {
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(if underline { 14.0 } else { 2.0 }))
+                        .when(!underline, |el| {
+                            el.p(px(3.))
+                                .rounded(px(10.))
+                                .bg(theme::surface_sunken())
+                                .border_1()
+                                .border_color(theme::border())
+                        })
+                } else {
+                    div().w_full().flex().flex_wrap().gap(px(6.))
+                };
+                for (index, (option_label, option_value, option_icon)) in
+                    options.into_iter().enumerate()
+                {
+                    let selected = option_value == current;
+                    let text = if option_icon.is_empty() {
+                        option_label
+                    } else {
+                        format!("{option_icon} {option_label}")
+                    };
+                    let mut pill = div()
+                        .id(ElementId::Name(
+                            format!("ext-ui-select-{}-{index}", short_hash(&id)).into(),
+                        ))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .flex_none()
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .child(text);
+                    if is_tabs {
+                        if underline {
+                            pill = pill
+                                .px(px(4.))
+                                .py(px(5.))
+                                .border_b_2()
+                                .border_color(if selected {
+                                    theme::accent()
+                                } else {
+                                    tint(theme::border(), 0.0)
+                                })
+                                .text_color(if selected {
+                                    theme::accent()
+                                } else {
+                                    theme::text_secondary()
+                                })
+                                .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                .hover(|style| style.text_color(theme::accent()));
+                        } else {
+                            pill = pill.px(px(10.)).py(px(5.)).rounded(px(8.));
+                            if selected {
+                                pill = pill
+                                    .bg(theme::surface_elevated())
+                                    .border_1()
+                                    .border_color(tint(theme::accent(), 0.28))
+                                    .text_color(theme::accent())
+                                    .font_weight(FontWeight::SEMIBOLD);
+                            } else {
+                                pill = pill
+                                    .text_color(theme::text_secondary())
+                                    .hover(|style| style.bg(theme::surface_hover()));
+                            }
+                        }
+                    } else {
+                        pill = pill.px(px(10.)).py(px(5.)).rounded(px(8.)).border_1();
+                        if selected {
+                            pill = pill
+                                .bg(theme::accent())
+                                .border_color(theme::accent())
+                                .text_color(theme::text_on_accent())
+                                .font_weight(FontWeight::MEDIUM);
+                        } else {
+                            pill = pill
+                                .bg(theme::surface_sunken())
+                                .border_color(theme::border())
+                                .text_color(theme::text_primary())
+                                .hover(|style| style.bg(theme::surface_hover()));
+                        }
+                    }
+                    let id = id.clone();
+                    let action = action.clone();
+                    let option_value = option_value.clone();
+                    pill = pill.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_value_and_maybe_dispatch(
+                            id.clone(),
+                            option_value.clone(),
+                            action.clone(),
+                            window,
+                            cx,
+                        );
+                    }));
+                    group = group.child(pill);
+                }
+                col.child(group).into_any_element()
+            }
+            "progress" => {
+                let raw = block.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let frac = if raw > 1.0 { (raw / 100.0) as f32 } else { raw as f32 }.clamp(0.0, 1.0);
+                let label = str_at(block, "label").to_string();
+                let tone = str_at(block, "tone");
+                let color = if tone.is_empty() {
+                    theme::accent()
+                } else {
+                    tone_rgba(tone)
+                };
+                let show_percent = block.get("showValue").and_then(|v| v.as_bool()).unwrap_or(true);
+                let mut col = div().w_full().flex().flex_col().gap(px(5.));
+                if !label.is_empty() || show_percent {
+                    let mut head = div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(11.5))
+                        .text_color(theme::text_secondary());
+                    if !label.is_empty() {
+                        head = head.child(div().font_weight(FontWeight::MEDIUM).child(label));
+                    }
+                    if show_percent {
+                        head = head.child(
+                            div()
+                                .text_color(color)
+                                .font_family(mono_family())
+                                .child(format!("{:.0}%", frac * 100.0)),
+                        );
+                    }
+                    col = col.child(head);
+                }
+                col.child(
+                    div()
+                        .w_full()
+                        .h(px(6.))
+                        .rounded(px(999.))
+                        .bg(theme::track())
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w(relative(frac))
+                                .h_full()
+                                .rounded(px(999.))
+                                .bg(color),
+                        ),
+                )
+                .into_any_element()
+            }
+            "badges" => {
+                let items = block
+                    .get("items")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut row = div().flex().flex_wrap().gap(px(6.));
+                for item in items {
+                    let (text, tone) = match &item {
+                        serde_json::Value::String(text) => (text.clone(), String::new()),
+                        other => (str_at(other, "text").to_string(), str_at(other, "tone").to_string()),
+                    };
+                    let color = tone_rgba(if tone.is_empty() { "accent" } else { &tone });
+                    row = row.child(
+                        div()
+                            .px(px(9.))
+                            .py(px(3.))
+                            .rounded(px(999.))
+                            .bg(tint(color, 0.13))
+                            .border_1()
+                            .border_color(tint(color, 0.26))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(color)
+                            .child(text),
+                    );
+                }
+                row.into_any_element()
+            }
+            "image" => {
+                let src = str_at(block, "src").to_string();
+                let caption = str_at(block, "caption").to_string();
+                let height = block.get("height").and_then(|v| v.as_f64()).map(|v| v as f32);
+                let fit = match str_at(block, "fit") {
+                    "cover" => ObjectFit::Cover,
+                    _ => ObjectFit::Contain,
+                };
+                let loaded = self.load_image(&src);
+                let mut col = div().w_full().flex().flex_col().gap(px(5.));
+                match loaded {
+                    Some((image, dims)) => {
+                        let max_w = doc_width(&self.doc) - BODY_PAD * 2.0;
+                        let h = height.unwrap_or_else(|| {
+                            let (iw, ih) = dims;
+                            if iw > 0 && ih > 0 {
+                                (max_w * ih as f32 / iw as f32).clamp(60.0, 420.0)
+                            } else {
+                                180.0
+                            }
+                        });
+                        let h = h.min(doc_max_height(&self.doc) - 120.0).max(40.0);
+                        col = col.child(
+                            div()
+                                .w_full()
+                                .h(px(h))
+                                .rounded(px(9.))
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(theme::border())
+                                .bg(theme::surface_sunken())
+                                .child(
+                                    img(ImageSource::Render(image))
+                                        .w_full()
+                                        .h_full()
+                                        .object_fit(fit),
+                                ),
+                        );
+                    }
+                    None => {
+                        col = col.child(
+                            div()
+                                .w_full()
+                                .px(px(10.))
+                                .py(px(12.))
+                                .rounded(px(8.))
+                                .bg(theme::surface_sunken())
+                                .text_size(px(11.5))
+                                .text_color(theme::ui_text_tertiary())
+                                .child(crate::i18n::t("图片无法加载（支持 data:image/...;base64 或本地路径）")),
+                        );
+                    }
+                }
+                if !caption.is_empty() {
+                    col = col.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme::text_secondary())
+                            .child(caption),
+                    );
+                }
+                col.into_any_element()
+            }
+            "table" => {
+                let headers: Vec<String> = block
+                    .get("headers")
+                    .and_then(|v| v.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .map(|item| item.as_str().map(str::to_string).unwrap_or_else(|| item.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let rows: Vec<Vec<String>> = block
+                    .get("rows")
+                    .and_then(|v| v.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .map(|row| {
+                                row.as_array()
+                                    .map(|cells| {
+                                        cells
+                                            .iter()
+                                            .map(|cell| {
+                                                cell.as_str()
+                                                    .map(str::to_string)
+                                                    .unwrap_or_else(|| cell.to_string())
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut tbl = div().w_full().flex().flex_col().rounded(px(8.)).border_1().border_color(theme::border()).overflow_hidden();
+                if !headers.is_empty() {
+                    let mut head = div().w_full().flex().bg(theme::surface_sunken()).px(px(10.)).py(px(6.));
+                    for cell in headers {
+                        head = head.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text_secondary())
+                                .child(cell),
+                        );
+                    }
+                    tbl = tbl.child(head);
+                }
+                for (index, row) in rows.into_iter().enumerate() {
+                    let mut line = div()
+                        .w_full()
+                        .flex()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .when(index > 0, |el| el.border_t_1().border_color(theme::border()));
+                    for cell in row {
+                        line = line.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(11.5))
+                                .text_color(theme::text_primary())
+                                .child(cell),
+                        );
+                    }
+                    tbl = tbl.child(line);
+                }
+                tbl.into_any_element()
+            }
+            "divider" => {
+                let label = str_at(block, "label").trim().to_string();
+                if label.is_empty() {
+                    div()
+                        .w_full()
+                        .h(px(1.))
+                        .my(px(3.))
+                        .bg(theme::separator())
+                        .into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .my(px(2.))
+                        .child(div().flex_1().h(px(1.)).bg(theme::separator()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.5))
+                                .text_color(theme::ui_text_tertiary())
+                                .child(label),
+                        )
+                        .child(div().flex_1().h(px(1.)).bg(theme::separator()))
+                        .into_any_element()
+                }
+            }
+            "spacer" => {
+                let flex_space = block.get("flex").and_then(|v| v.as_bool()).unwrap_or(false);
+                if flex_space {
+                    div().flex_1().min_h(px(4.)).into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .h(px(block
+                            .get("height")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(8.0) as f32))
+                        .into_any_element()
+                }
+            }
+            "alert" | "callout" => {
+                let tone = str_at(block, "tone");
+                let tone_key = if tone.is_empty() { "info" } else { tone };
+                let color = tone_rgba(tone_key);
+                let icon = str_at(block, "icon");
+                let icon_glyph = if !icon.is_empty() {
+                    icon.to_string()
+                } else {
+                    match tone_key.to_ascii_lowercase().as_str() {
+                        "danger" | "error" | "red" => "!".to_string(),
+                        "warn" | "warning" | "amber" | "yellow" => "▲".to_string(),
+                        "success" | "ok" | "green" => "✓".to_string(),
+                        _ => "i".to_string(),
+                    }
+                };
+                let title = str_at(block, "title").to_string();
+                let mut text = str_at(block, "text").to_string();
+                if text.is_empty() {
+                    text = str_at(block, "message").to_string();
+                }
+                let mut col = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
+                if !title.is_empty() {
+                    col = col.child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(title),
+                    );
+                }
+                if !text.is_empty() {
+                    col = col.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .line_height(px(18.))
+                            .text_color(theme::text_primary())
+                            .child(text),
+                    );
+                }
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap(px(9.))
+                    .px(px(11.))
+                    .py(px(9.))
+                    .rounded(px(10.))
+                    .bg(tint(color, 0.10))
+                    .border_1()
+                    .border_color(tint(color, 0.28))
+                    .child(
+                        div()
+                            .flex_none()
+                            .mt(px(1.))
+                            .w(px(18.))
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(999.))
+                            .bg(tint(color, 0.20))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(icon_glyph),
+                    )
+                    .child(col)
+                    .into_any_element()
+            }
+            "stats" | "stat" => {
+                let items: Vec<serde_json::Value> = if let Some(list) =
+                    block.get("items").and_then(|v| v.as_array())
+                {
+                    list.clone()
+                } else {
+                    vec![block.clone()]
+                };
+                let mut row = div().w_full().flex().flex_wrap().gap(px(8.));
+                for item in &items {
+                    let label = str_at(item, "label").to_string();
+                    let mut value = str_at(item, "value").to_string();
+                    if value.is_empty() {
+                        if let Some(v) = item.get("value") {
+                            if !v.is_null() {
+                                value = match v {
+                                    serde_json::Value::String(text) => text.clone(),
+                                    other => other.to_string(),
+                                };
+                            }
+                        }
+                    }
+                    let hint = str_at(item, "hint").to_string();
+                    let icon = str_at(item, "icon").to_string();
+                    let tone = str_at(item, "tone");
+                    let color = if tone.is_empty() {
+                        theme::text_primary()
+                    } else {
+                        tone_rgba(tone)
+                    };
+                    let mut card = div()
+                        .flex_1()
+                        .min_w(px(112.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .px(px(11.))
+                        .py(px(9.))
+                        .rounded(px(10.))
+                        .bg(theme::surface())
+                        .border_1()
+                        .border_color(theme::border());
+                    let mut top = div().w_full().flex().items_center().gap(px(5.));
+                    if !icon.is_empty() {
+                        top = top.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(color)
+                                .child(icon),
+                        );
+                    }
+                    top = top.child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(value),
+                    );
+                    card = card.child(top);
+                    if !label.is_empty() {
+                        card = card.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme::text_secondary())
+                                .child(label),
+                        );
+                    }
+                    if !hint.is_empty() {
+                        card = card.child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(theme::ui_text_tertiary())
+                                .child(hint),
+                        );
+                    }
+                    row = row.child(card);
+                }
+                row.into_any_element()
+            }
+            "grid" | "cards" => {
+                let items = block
+                    .get("items")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let cols = block
+                    .get("columns")
+                    .or_else(|| block.get("cols"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(2)
+                    .clamp(1, 6) as usize;
+                let gap = block.get("gap").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32;
+                let inner = doc_width(&self.doc) - BODY_PAD * 2.0;
+                let card_w = ((inner - gap * cols.saturating_sub(1) as f32 - 2.0) / cols as f32)
+                    .max(96.0);
+                let mut grid = div().w_full().flex().flex_wrap().gap(px(gap));
+                for (index, item) in items.into_iter().enumerate() {
+                    let title = str_at(&item, "title").to_string();
+                    let mut text = str_at(&item, "text").to_string();
+                    if text.is_empty() {
+                        text = str_at(&item, "description").to_string();
+                    }
+                    if text.is_empty() {
+                        text = str_at(&item, "subtitle").to_string();
+                    }
+                    let label = str_at(&item, "label").to_string();
+                    let icon = str_at(&item, "icon").to_string();
+                    let badge = str_at(&item, "badge").to_string();
+                    let tone = str_at(&item, "tone");
+                    let color = if tone.is_empty() {
+                        theme::accent()
+                    } else {
+                        tone_rgba(tone)
+                    };
+                    let action = str_at(&item, "action").to_string();
+                    let mut card = div()
+                        .id(ElementId::Name(format!("ext-ui-card-{index}").into()))
+                        .w(px(card_w))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .px(px(10.))
+                        .py(px(9.))
+                        .rounded(px(10.))
+                        .bg(theme::surface())
+                        .border_1()
+                        .border_color(theme::border());
+                    if !icon.is_empty() || !title.is_empty() || !label.is_empty() {
+                        let mut head = div().w_full().flex().items_center().gap(px(6.));
+                        if !icon.is_empty() {
+                            head = head.child(
+                                div()
+                                    .flex_none()
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(7.))
+                                    .bg(tint(color, 0.13))
+                                    .text_size(px(13.))
+                                    .text_color(color)
+                                    .child(icon),
+                            );
+                        }
+                        let display_title = if !title.is_empty() { title } else { label };
+                        if !display_title.is_empty() {
+                            head = head.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text_primary())
+                                    .child(display_title),
+                            );
+                        }
+                        if !badge.is_empty() {
+                            head = head.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(999.))
+                                    .bg(tint(color, 0.13))
+                                    .text_size(px(9.5))
+                                    .text_color(color)
+                                    .child(badge),
+                            );
+                        }
+                        card = card.child(head);
+                    }
+                    if !text.is_empty() {
+                        card = card.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_size(px(11.))
+                                .line_height(px(16.5))
+                                .text_color(theme::text_secondary())
+                                .child(text),
+                        );
+                    }
+                    if !action.is_empty() {
+                        card = card
+                            .cursor_pointer()
+                            .hover(|style| {
+                                style
+                                    .bg(theme::surface_hover())
+                                    .border_color(tint(theme::accent(), 0.5))
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.dispatch_action(action.clone(), window, cx);
+                            }));
+                    }
+                    grid = grid.child(card);
+                }
+                grid.into_any_element()
+            }
+            "row" => {
+                let children = block
+                    .get("children")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let gap = block.get("gap").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32;
+                let align = str_at(block, "align");
+                let justify = str_at(block, "justify");
+                let wrap = block.get("wrap").and_then(|v| v.as_bool()).unwrap_or(false);
+                let mut row = div().w_full().flex().items_center().gap(px(gap));
+                if wrap {
+                    row = row.flex_wrap();
+                }
+                row = match align {
+                    "start" => row.items_start(),
+                    "end" => row.items_end(),
+                    "stretch" => row.items_stretch(),
+                    _ => row,
+                };
+                row = match justify {
+                    "center" => row.justify_center(),
+                    "end" | "right" => row.justify_end(),
+                    "between" => row.justify_between(),
+                    "around" => row.justify_around(),
+                    _ => row,
+                };
+                for child in &children {
+                    let rendered = self.render_block(child, cx);
+                    let width = child.get("width").and_then(|v| v.as_f64());
+                    let flex_val = child.get("flex");
+                    let flex_none = match flex_val {
+                        Some(v) if v.is_boolean() => v.as_bool() == Some(false),
+                        Some(v) => v.as_f64().map(|n| n <= 0.0).unwrap_or(false),
+                        None => false,
+                    };
+                    let mut cell = div().min_w_0();
+                    if let Some(width) = width {
+                        cell = cell.flex_none().w(px(width as f32));
+                    } else if flex_none {
+                        cell = cell.flex_none();
+                    } else {
+                        cell = cell.flex_1();
+                    }
+                    row = row.child(cell.child(rendered));
+                }
+                row.into_any_element()
+            }
+            "col" | "box" => {
+                let children = block
+                    .get("children")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let gap = block.get("gap").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32;
+                let pad = block
+                    .get("padding")
+                    .or_else(|| block.get("pad"))
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32)
+                    .unwrap_or(if kind == "box" { 10.0 } else { 0.0 });
+                let radius = block
+                    .get("radius")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32)
+                    .unwrap_or(if kind == "box" { 10.0 } else { 0.0 });
+                let tone = str_at(block, "tone");
+                let mut col = div().w_full().flex().flex_col().gap(px(gap));
+                if pad > 0.0 {
+                    col = col.px(px(pad)).py(px(pad));
+                }
+                if kind == "box" || !tone.is_empty() {
+                    col = col
+                        .rounded(px(radius.max(6.)))
+                        .bg(if tone.is_empty() {
+                            theme::surface_sunken()
+                        } else {
+                            tint(tone_rgba(tone), 0.09)
+                        })
+                        .border_1()
+                        .border_color(if tone.is_empty() {
+                            theme::border()
+                        } else {
+                            tint(tone_rgba(tone), 0.25)
+                        });
+                }
+                let title = str_at(block, "title").to_string();
+                let subtitle = str_at(block, "subtitle").to_string();
+                if !title.is_empty() || !subtitle.is_empty() {
+                    let mut head = div().w_full().flex().flex_col().gap(px(1.));
+                    if !title.is_empty() {
+                        head = head.child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text_secondary())
+                                .child(title),
+                        );
+                    }
+                    if !subtitle.is_empty() {
+                        head = head.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme::ui_text_tertiary())
+                                .child(subtitle),
+                        );
+                    }
+                    col = col.child(head);
+                }
+                if kind == "box" && block.get("divider").and_then(|v| v.as_bool()).unwrap_or(false)
+                {
+                    col = col.child(div().w_full().h(px(1.)).bg(theme::separator()));
+                }
+                for child in &children {
+                    col = col.child(self.render_block(child, cx));
+                }
+                col.into_any_element()
+            }
+            _ => {
+                let text = str_at(block, "text").to_string();
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(12.5))
+                    .line_height(px(20.))
+                    .text_color(theme::text_primary())
+                    .child(text)
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_button(
+        &self,
+        spec: &serde_json::Value,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = str_at(spec, "label").to_string();
+        let action = str_at(spec, "action").to_string();
+        let variant = str_at(spec, "variant").trim().to_ascii_lowercase();
+        let icon = str_at(spec, "icon").to_string();
+        let full = spec.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
+        let disabled = spec.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false)
+            || action.is_empty()
+            || self.busy;
+        let (pad_x, pad_y, font_size) = match str_at(spec, "size").to_ascii_lowercase().as_str() {
+            "sm" | "small" => (10.0, 4.0, 11.5),
+            "lg" | "large" => (17.0, 8.0, 13.5),
+            _ => (13.0, 6.0, 12.5),
+        };
+        let text = if icon.is_empty() {
+            label.clone()
+        } else {
+            format!("{icon} {label}")
+        };
+        let mut button = div()
+            .id(ElementId::Name(format!("{id}-{}", short_hash(&label)).into()))
+            .px(px(pad_x))
+            .py(px(pad_y))
+            .rounded(px(9.))
+            .border_1()
+            .text_size(px(font_size))
+            .font_weight(FontWeight::MEDIUM)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(5.))
+            .child(text);
+        if full {
+            button = button.w_full();
+        }
+        button = match variant.as_str() {
+            "primary" | "" | "accent" => button
+                .bg(theme::accent())
+                .border_color(theme::accent())
+                .text_color(theme::text_on_accent())
+                .when(!disabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|style| style.bg(theme::accent_glow()))
+                }),
+            "soft" => button
+                .bg(tint(theme::accent(), 0.14))
+                .border_color(tint(theme::accent(), 0.28))
+                .text_color(theme::accent())
+                .when(!disabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|style| style.bg(tint(theme::accent(), 0.22)))
+                }),
+            "outline" => button
+                .bg(theme::surface())
+                .border_color(tint(theme::accent(), 0.75))
+                .text_color(theme::accent())
+                .when(!disabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|style| style.bg(tint(theme::accent(), 0.10)))
+                }),
+            "ghost" | "link" => button
+                .bg(tint(theme::surface(), 0.0))
+                .border_color(tint(theme::border(), 0.0))
+                .text_color(theme::accent())
+                .when(!disabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|style| style.bg(tint(theme::accent(), 0.10)))
+                }),
+            "danger" => button
+                .bg(tint(theme::danger(), 0.13))
+                .border_color(tint(theme::danger(), 0.55))
+                .text_color(theme::danger())
+                .when(!disabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|style| style.bg(tint(theme::danger(), 0.22)))
+                }),
+            "success" => {
+                let color = tone_rgba("success");
+                button
+                    .bg(tint(color, 0.14))
+                    .border_color(tint(color, 0.45))
+                    .text_color(color)
+                    .when(!disabled, |el| {
+                        el.cursor_pointer()
+                            .hover(|style| style.bg(tint(color, 0.22)))
+                    })
+            }
+            "warning" | "warn" => {
+                let color = tone_rgba("warning");
+                button
+                    .bg(tint(color, 0.14))
+                    .border_color(tint(color, 0.45))
+                    .text_color(color)
+                    .when(!disabled, |el| {
+                        el.cursor_pointer()
+                            .hover(|style| style.bg(tint(color, 0.22)))
+                    })
+            }
+            _ => button
+                .bg(theme::surface_sunken())
+                .border_color(theme::border())
+                .text_color(theme::text_primary())
+                .when(!disabled, |el| {
+                    el.cursor_pointer().hover(|style| style.bg(theme::surface_hover()))
+                }),
+        };
+        if disabled {
+            button = button.opacity(0.45);
+        } else {
+            button = button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.dispatch_action(action.clone(), window, cx);
+            }));
+        }
+        button.into_any_element()
+    }
+
+    /// 小型 Markdown：标题 / 列表 / 引用 / 代码块 / 分隔线 / 段落，行内支持 **粗体**、*斜体*、`代码`。
+    fn render_markdown(&mut self, text: &str) -> AnyElement {
+        let mut col = div().w_full().flex().flex_col().gap(px(5.));
+        let lines: Vec<&str> = text.lines().collect();
+        let mut index = 0usize;
+        while index < lines.len() {
+            let line = lines[index];
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") {
+                // 收集到下一个 ``` 为止
+                let mut code_lines: Vec<&str> = Vec::new();
+                index += 1;
+                while index < lines.len() && !lines[index].trim_start().starts_with("```") {
+                    code_lines.push(lines[index]);
+                    index += 1;
+                }
+                index += 1; // 跳过结束围栏
+                let mut boxed = div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(8.))
+                    .bg(theme::surface_sunken())
+                    .border_1()
+                    .border_color(theme::border())
+                    .font_family(mono_family())
+                    .text_size(px(11.5))
+                    .line_height(px(17.5))
+                    .text_color(theme::text_primary());
+                for code in &code_lines {
+                    boxed = boxed.child(div().w_full().min_w_0().child(code.to_string()));
+                }
+                col = col.child(boxed);
+                continue;
+            }
+            index += 1;
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed == "---" || trimmed == "***" {
+                col = col.child(div().w_full().h(px(1.)).my(px(2.)).bg(theme::separator()));
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("# ") {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(16.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text_primary())
+                        .child(rest.to_string()),
+                );
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("## ") {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(14.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text_primary())
+                        .child(rest.to_string()),
+                );
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("### ") {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text_primary())
+                        .child(rest.to_string()),
+                );
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .mt(px(7.))
+                                .w(px(4.))
+                                .h(px(4.))
+                                .rounded(px(999.))
+                                .bg(theme::accent()),
+                        )
+                        .child(div().flex_1().min_w_0().child(self.inline_text(rest))),
+                );
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("> ") {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .border_l_2()
+                        .border_color(theme::accent())
+                        .pl(px(9.))
+                        .py(px(1.))
+                        .text_color(theme::text_secondary())
+                        .child(self.inline_text(rest)),
+                );
+                continue;
+            }
+            col = col.child(div().w_full().min_w_0().child(self.inline_text(line)));
+        }
+        col.into_any_element()
+    }
+
+    /// 行内样式：用 `StyledText::with_highlights` 做粗体 / 斜体 / 行内代码。
+    fn inline_text(&self, text: &str) -> AnyElement {
+        let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+        let mut out = String::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            if chars[i] == '`' {
+                if let Some(end) = (i + 1..chars.len()).find(|&j| chars[j] == '`') {
+                    let start = out.len();
+                    for ch in &chars[i + 1..end] {
+                        out.push(*ch);
+                    }
+                    let style = HighlightStyle {
+                        color: Some(gpui::rgb_to_hsla(theme::accent())),
+                        background_color: Some(gpui::rgb_to_hsla(theme::accent_soft())),
+                        ..Default::default()
+                    };
+                    highlights.push((start..out.len(), style));
+                    i = end + 1;
+                    continue;
+                }
+            }
+            if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                if let Some(end) = (i + 2..chars.len().saturating_sub(1))
+                    .find(|&j| chars[j] == '*' && chars[j + 1] == '*')
+                {
+                    let start = out.len();
+                    for ch in &chars[i + 2..end] {
+                        out.push(*ch);
+                    }
+                    let style = HighlightStyle {
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    };
+                    highlights.push((start..out.len(), style));
+                    i = end + 2;
+                    continue;
+                }
+            }
+            if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] != ' ' {
+                if let Some(end) = (i + 1..chars.len()).find(|&j| chars[j] == '*' && chars[j - 1] != ' ') {
+                    let start = out.len();
+                    for ch in &chars[i + 1..end] {
+                        out.push(*ch);
+                    }
+                    let style = HighlightStyle {
+                        font_style: Some(FontStyle::Italic),
+                        ..Default::default()
+                    };
+                    highlights.push((start..out.len(), style));
+                    i = end + 1;
+                    continue;
+                }
+            }
+            // 链接语法 [文字](地址) → 只显示文字（强调色）；可点击的交互请用 list / buttons
+            if chars[i] == '[' {
+                let mut j = i + 1;
+                let mut label = String::new();
+                while j < chars.len() && chars[j] != ']' {
+                    label.push(chars[j]);
+                    j += 1;
+                }
+                if j + 1 < chars.len() && chars[j] == ']' && chars[j + 1] == '(' {
+                    let mut k = j + 2;
+                    let mut url = String::new();
+                    while k < chars.len() && chars[k] != ')' {
+                        url.push(chars[k]);
+                        k += 1;
+                    }
+                    if k < chars.len() && chars[k] == ')' {
+                        let start = out.len();
+                        let shown = if url.is_empty() { label.clone() } else { label.clone() };
+                        out.push_str(&shown);
+                        let style = HighlightStyle {
+                            color: Some(gpui::rgb_to_hsla(theme::accent())),
+                            ..Default::default()
+                        };
+                        highlights.push((start..out.len(), style));
+                        i = k + 1;
+                        continue;
+                    }
+                }
+            }
+            out.push(chars[i]);
+            i += 1;
+        }
+        if highlights.is_empty() {
+            return div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(12.5))
+                .line_height(px(19.5))
+                .text_color(theme::text_primary())
+                .child(out)
+                .into_any_element();
+        }
+        // 合并相邻 / 重叠区间，保证 run 覆盖整段文字
+        highlights.sort_by_key(|(range, _)| range.start);
+        let mut merged: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+        for (range, style) in highlights {
+            if range.is_empty() || range.end > out.len() {
+                continue;
+            }
+            if let Some((last_range, last_style)) = merged.last_mut() {
+                if range.start < last_range.end {
+                    let overlap_end = range.end.max(last_range.end);
+                    last_range.end = overlap_end;
+                    if last_style.color.is_none() {
+                        last_style.color = style.color;
+                    }
+                    continue;
+                }
+            }
+            merged.push((range, style));
+        }
+        div()
+            .w_full()
+            .min_w_0()
+            .text_size(px(12.5))
+            .line_height(px(19.5))
+            .text_color(theme::text_primary())
+            .child(StyledText::new(out).with_highlights(merged))
+            .into_any_element()
+    }
+
+    fn load_image(&mut self, src: &str) -> Option<(Arc<RenderImage>, (u32, u32))> {
+        if let Some(cached) = self.images.get(src) {
+            return cached.clone().map(|image| (image, (0, 0)));
+        }
+        let bytes: Option<Vec<u8>> = if let Some(rest) = src.strip_prefix("data:") {
+            rest.split_once(",")
+                .and_then(|(_, data)| crate::ext_sys::base64_decode(data).ok())
+        } else if !src.trim().is_empty() {
+            let path = std::path::Path::new(src.trim());
+            if path.is_file() && path.metadata().map(|m| m.len() <= 24 * 1024 * 1024).unwrap_or(false) {
+                std::fs::read(path).ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let decoded = bytes.and_then(|bytes| {
+            let image = image::load_from_memory(&bytes).ok()?;
+            let (w, h) = (image.width(), image.height());
+            let mut rgba = image.to_rgba8();
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            let render = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
+            Some((render, (w, h)))
+        });
+        self.images.insert(src.to_string(), decoded.as_ref().map(|(img, _)| img.clone()));
+        decoded
+    }
+}
+
+fn doc_placeholder(doc: &serde_json::Value, id: &str) -> String {
+    fn walk(doc: &serde_json::Value, id: &str) -> Option<String> {
+        for block in doc.get("blocks").and_then(|v| v.as_array())? {
+            if str_at(block, "type") == "input" && str_at(block, "id") == id {
+                return Some(str_at(block, "placeholder").to_string());
+            }
+            if let Some(children) = block.get("children").and_then(|v| v.as_array()) {
+                let nested = serde_json::json!({"blocks": children});
+                if let Some(found) = walk(&nested, id) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    walk(doc, id).unwrap_or_default()
+}
+
+fn doc_has_control(doc: &serde_json::Value, id: &str) -> bool {
+    fn walk(doc: &serde_json::Value, id: &str) -> bool {
+        let Some(blocks) = doc.get("blocks").and_then(|v| v.as_array()) else {
+            return false;
+        };
+        for block in blocks {
+            let kind = str_at(block, "type");
+            if matches!(kind, "input" | "toggle" | "select" | "tabs") && str_at(block, "id") == id {
+                return true;
+            }
+            if let Some(children) = block.get("children").and_then(|v| v.as_array()) {
+                let nested = serde_json::json!({"blocks": children});
+                if walk(&nested, id) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    walk(doc, id)
+}
+
+/// 收集 `input` 控件的 `(id, 初始值, 占位符)` 以及 toggle/select 的初始值。
+fn collect_input_defaults(
+    doc: &serde_json::Value,
+    inputs: &mut Vec<(String, String, String)>,
+    values: &mut HashMap<String, String>,
+) {
+    let Some(blocks) = doc.get("blocks").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for block in blocks {
+        let kind = str_at(block, "type");
+        match kind {
+            "input" => {
+                let id = str_at(block, "id").to_string();
+                if !id.is_empty() {
+                    let initial = str_at(block, "value").to_string();
+                    let placeholder = str_at(block, "placeholder").to_string();
+                    if !inputs.iter().any(|(existing, _, _)| existing == &id) {
+                        inputs.push((id.clone(), initial.clone(), placeholder));
+                    }
+                    values.entry(id).or_insert(initial);
+                }
+            }
+            "toggle" => {
+                let id = str_at(block, "id").to_string();
+                if !id.is_empty() {
+                    let value = block.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                    values.entry(id).or_insert_with(|| value.to_string());
+                }
+            }
+            "select" | "tabs" => {
+                let id = str_at(block, "id").to_string();
+                if !id.is_empty() {
+                    let value = match block.get("value") {
+                        Some(serde_json::Value::String(text)) => text.clone(),
+                        Some(other) if !other.is_null() => other.to_string(),
+                        _ => String::new(),
+                    };
+                    values.entry(id).or_insert(value);
+                }
+            }
+            _ => {}
+        }
+        if let Some(children) = block.get("children").and_then(|v| v.as_array()) {
+            let nested = serde_json::json!({"blocks": children});
+            collect_input_defaults(&nested, inputs, values);
+        }
+    }
+}
+
+/// 把 `{{id}}` / `{{values.id}}` 替换成控件当前值（支持在 copy/paste/openUrl 的文本里用）。
+fn interpolate(text: &str, values: &HashMap<String, String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let key = after[..end].trim();
+        let key = key.strip_prefix("values.").unwrap_or(key);
+        match values.get(key) {
+            Some(value) => out.push_str(value),
+            None => {
+                out.push_str("{{");
+                out.push_str(&after[..end]);
+                out.push_str("}}");
+            }
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+impl Render for ExtUiView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.close_on_blur {
+            self.watch_blur(cx);
+        }
+        let doc = self.doc.clone();
+        let title = str_at(&doc, "title").trim().to_string();
+        let subtitle = str_at(&doc, "subtitle").trim().to_string();
+        let icon = str_at(&doc, "icon").trim().to_string();
+        let accent = accent_by_name(str_at(&doc, "accent"));
+        let title_text = if title.is_empty() {
+            self.ext_name.clone()
+        } else {
+            title
+        };
+        let show_header_pref = window_flag(&doc, "showHeader", true);
+        let has_header = show_header_pref;
+        let gesture_view = cx.entity().downgrade();
+        let move_view = gesture_view.clone();
+        let up_view = gesture_view;
+        let mut root = div()
+            .id("ext-ui-root")
+            .relative()
+            .w(relative(1.))
+            .h(relative(1.))
+            .flex()
+            .flex_col()
+            .rounded(px(14.))
+            .bg(theme::surface_elevated())
+            .border_1()
+            .border_color(tint(theme::border(), 0.9))
+            .overflow_hidden()
+            .font_family(theme::font_family())
+            .text_color(theme::text_primary())
+            .track_focus(&self.focus_handle)
+            .on_mouse_move_all(move |_event, phase, _hitbox, window, cx| {
+                if phase != gpui::DispatchPhase::Bubble {
+                    return;
+                }
+                move_view
+                    .update(cx, |this, cx| this.update_gesture(window, cx))
+                    .ok();
+            })
+            .on_mouse_up_all(move |_event, phase, _hitbox, window, cx| {
+                if phase != gpui::DispatchPhase::Bubble {
+                    return;
+                }
+                up_view
+                    .update(cx, |this, cx| this.finish_gesture(window, cx))
+                    .ok();
+            })
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
+                let key = event.keystroke.key.as_str();
+                if key.eq_ignore_ascii_case("escape") {
+                    this.close_on_escape(cx);
+                }
+            }));
+
+        let pin_color = if self.pinned {
+            accent
+        } else {
+            theme::ui_text_tertiary()
+        };
+
+        if has_header {
+            let mut header = div()
+                .id("ext-ui-header")
+                .w_full()
+                .h(px(HEADER_H))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .pl(px(BODY_PAD))
+                .pr(px(10.))
+                .bg(tint(accent, 0.055))
+                .border_b_1()
+                .border_color(theme::separator());
+            if self.movable {
+                header = header.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                        this.start_move(window, cx);
+                    }),
+                );
+            }
+            let icon_glyph = if icon.is_empty() {
+                "✦".to_string()
+            } else {
+                icon
+            };
+            header = header.child(
+                div()
+                    .flex_none()
+                    .w(px(32.))
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(9.))
+                    .bg(tint(accent, 0.13))
+                    .border_1()
+                    .border_color(tint(accent, 0.22))
+                    .text_size(px(16.))
+                    .text_color(accent)
+                    .child(icon_glyph),
+            );
+            let mut titles = div().flex_1().min_w_0().flex().flex_col().gap(px(1.));
+            titles = titles.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_primary())
+                    .child(title_text),
+            );
+            if !subtitle.is_empty() {
+                titles = titles.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(subtitle),
+                );
+            }
+            header = header.child(titles);
+            if self.busy {
+                header = header.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(theme::ui_text_tertiary())
+                        .child("…"),
+                );
+            }
+            if self.show_copy {
+                header = header.child(
+                    div()
+                        .id("ext-ui-copy")
+                        .occlude()
+                        .flex_none()
+                        .w(px(26.))
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.))
+                        .text_size(px(13.))
+                        .text_color(theme::ui_text_tertiary())
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::surface_hover()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            let text = doc_plain_text(&this.doc);
+                            let _ = win32::write_clipboard_text(&text);
+                            this.flash(crate::i18n::t("已复制"), cx);
+                        }))
+                        .child("⧉"),
+                );
+            }
+            if self.show_pin {
+                let mut pin_btn = div()
+                    .id("ext-ui-pin")
+                    .occlude()
+                    .flex_none()
+                    .w(px(26.))
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .text_size(px(12.))
+                    .text_color(pin_color);
+                if self.pinned {
+                    pin_btn = pin_btn
+                        .bg(tint(accent, 0.16))
+                        .border_1()
+                        .border_color(tint(accent, 0.35));
+                } else {
+                    pin_btn = pin_btn.hover(|style| style.bg(theme::surface_hover()));
+                }
+                header = header.child(
+                    pin_btn
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.toggle_pin(window, cx);
+                        }))
+                        .child("📌"),
+                );
+            }
+            header = header.child(
+                div()
+                    .id("ext-ui-close")
+                    .occlude()
+                    .flex_none()
+                    .w(px(26.))
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .text_size(px(12.))
+                    .text_color(theme::ui_text_tertiary())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child("✕")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_window(window, cx);
+                    })),
+            );
+            root = root.child(header);
+        } else if self.movable || self.show_pin {
+            let mut strip = div()
+                .id("ext-ui-drag-strip")
+                .w_full()
+                .h(px(22.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_end()
+                .px(px(8.))
+                .gap(px(2.));
+            if self.movable {
+                strip = strip.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                        this.start_move(window, cx);
+                    }),
+                );
+            }
+            if self.show_pin {
+                strip = strip.child(
+                    div()
+                        .id("ext-ui-pin-strip")
+                        .occlude()
+                        .w(px(24.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .text_size(px(11.))
+                        .text_color(pin_color)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::surface_hover()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.toggle_pin(window, cx);
+                        }))
+                        .child("📌"),
+                );
+            }
+            strip = strip.child(
+                div()
+                    .id("ext-ui-close-strip")
+                    .occlude()
+                    .w(px(24.))
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .text_size(px(11.))
+                    .text_color(theme::ui_text_tertiary())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_window(window, cx);
+                    }))
+                    .child("✕"),
+            );
+            root = root.child(strip);
+        } else {
+            root = root.child(div().h(px(8.)).flex_none());
+        }
+
+        if let Some((message, _)) = &self.status {
+            root = root.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .px(px(BODY_PAD))
+                    .py(px(5.))
+                    .bg(tint(accent, 0.12))
+                    .border_b_1()
+                    .border_color(tint(accent, 0.18))
+                    .text_size(px(11.5))
+                    .text_color(accent)
+                    .child(message.clone()),
+            );
+        }
+
+        let blocks = doc
+            .get("blocks")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut body = div()
+            .id("ext-ui-body")
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .px(px(BODY_PAD))
+            .pt(px(12.))
+            .pb(px(BODY_PAD))
+            .flex()
+            .flex_col()
+            .gap(px(BODY_GAP));
+        for block in &blocks {
+            let rendered = self.render_block(block, cx);
+            body = body.child(div().flex_none().w_full().child(rendered));
+        }
+        root = root.child(body);
+
+        let footer = str_at(&doc, "footer").trim().to_string();
+        if !footer.is_empty() {
+            root = root.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .px(px(BODY_PAD))
+                    .pb(px(10.))
+                    .text_size(px(10.5))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(footer),
+            );
+        }
+
+        if self.resizable {
+            let edges: [(&'static str, ResizeEdge); 8] = [
+                ("ext-ui-resize-l", ResizeEdge::Left),
+                ("ext-ui-resize-r", ResizeEdge::Right),
+                ("ext-ui-resize-t", ResizeEdge::Top),
+                ("ext-ui-resize-b", ResizeEdge::Bottom),
+                ("ext-ui-resize-tl", ResizeEdge::TopLeft),
+                ("ext-ui-resize-tr", ResizeEdge::TopRight),
+                ("ext-ui-resize-bl", ResizeEdge::BottomLeft),
+                ("ext-ui-resize-br", ResizeEdge::BottomRight),
+            ];
+            for (id, edge) in edges {
+                let mut handle = div().id(id).occlude().absolute().cursor(edge.cursor());
+                handle = match edge {
+                    ResizeEdge::Left => handle.left(px(0.)).top(px(10.)).bottom(px(10.)).w(px(6.)),
+                    ResizeEdge::Right => {
+                        handle.right(px(0.)).top(px(10.)).bottom(px(10.)).w(px(6.))
+                    }
+                    ResizeEdge::Top => handle.top(px(0.)).left(px(10.)).right(px(10.)).h(px(6.)),
+                    ResizeEdge::Bottom => {
+                        handle.bottom(px(0.)).left(px(10.)).right(px(10.)).h(px(6.))
+                    }
+                    ResizeEdge::TopLeft => handle.top(px(0.)).left(px(0.)).w(px(12.)).h(px(12.)),
+                    ResizeEdge::TopRight => {
+                        handle.top(px(0.)).right(px(0.)).w(px(12.)).h(px(12.))
+                    }
+                    ResizeEdge::BottomLeft => {
+                        handle.bottom(px(0.)).left(px(0.)).w(px(12.)).h(px(12.))
+                    }
+                    ResizeEdge::BottomRight => {
+                        handle.bottom(px(0.)).right(px(0.)).w(px(12.)).h(px(12.))
+                    }
+                };
+                root = root.child(handle.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.start_resize(edge, window, cx);
+                    }),
+                ));
+            }
+        }
+
+        root
+    }
+}
+
+fn close_window_and_host(window: &mut Window, _cx: &mut Context<ExtUiView>) {
+    window.remove_window();
+    HOST.with(|host| *host.borrow_mut() = None);
+}
+
+impl ExtUiView {
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        close_window_and_host(window, cx);
+    }
+
+    fn close_on_escape(&mut self, cx: &mut Context<Self>) {
+        let handle = HOST.with(|host| host.borrow().as_ref().map(|host| host.handle));
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+        }
+        HOST.with(|host| *host.borrow_mut() = None);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 对外入口
+// ---------------------------------------------------------------------------
+
+/// 显示（或刷新）一张扩展 UI 卡片。已有卡片开着就复用它（换文档 / 保留输入值）。
+pub fn show_doc(
+    cx: &mut App,
+    ext: &crate::extensions::Extension,
+    params: &BTreeMap<String, String>,
+    snapshot: &crate::extensions::SelectionSnapshot,
+    doc: serde_json::Value,
+) {
+    if !doc.is_object() {
+        return;
+    }
+    let (width, height) = measure_doc(&doc);
+    SIZE.with(|size| *size.borrow_mut() = (width, height));
+    let anchor = current_anchor(cx);
+
+    // 已有窗口：复用
+    let existing = HOST.with(|host| {
+        host.borrow()
+            .as_ref()
+            .map(|host| (host.entity.clone(), host.handle, host.hwnd, host.scale))
+    });
+    if let Some((entity, handle, hwnd, scale)) = existing {
+        let doc_for_view = doc.clone();
+        let (user_resized, pinned) = entity.update(cx, |view, cx| {
+            view.apply_doc(doc_for_view, cx);
+            (view.user_resized, view.pinned)
+        });
+        let updated = handle.update(cx, |_view, window, _cx| window.refresh());
+        if updated.is_ok() {
+            if let Some(hwnd) = hwnd {
+                if !user_resized {
+                    win32::fit_client_size(hwnd, width, height, scale);
+                }
+                win32::show_window(hwnd);
+                win32::raise_window(hwnd);
+                if pinned {
+                    let _ = win32::set_topmost(hwnd, "on");
+                } else {
+                    let _ = win32::set_topmost(hwnd, "off");
+                }
+                win32::set_foreground(hwnd);
+            }
+            return;
+        }
+        HOST.with(|host| *host.borrow_mut() = None);
+    }
+
+    let scale = crate::cursor::scale_factor(cx);
+    let bounds = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(width), px(height)));
+    let before = win32::zed_window_handles();
+    let ext_id = ext.id().to_string();
+    let ext_key = ext_id.clone();
+    let ext_name = ext.name().to_string();
+    let params = params.clone();
+    let snapshot = snapshot.clone();
+    let doc_for_view = doc.clone();
+    let remember_position = window_flag(&doc, "rememberPosition", false);
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            window_decorations: Some(WindowDecorations::Client),
+            kind: WindowKind::PopUp,
+            focus: true,
+            show: false,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Opaque,
+            ..Default::default()
+        },
+        move |_window, cx| {
+            cx.new(|cx| ExtUiView::new(ext_id, ext_name, params, snapshot, doc_for_view, cx))
+        },
+    );
+    let Ok(handle) = opened else {
+        return;
+    };
+    let Ok(entity) = handle.entity(cx) else {
+        return;
+    };
+    let any: AnyWindowHandle = handle.into();
+    let hwnd = win32::zed_window_handles()
+        .into_iter()
+        .find(|candidate| !before.contains(candidate));
+    if let Some(hwnd) = hwnd {
+        let pinned_now = entity.read(cx).pinned;
+        win32::set_rounded_corners(hwnd, scale);
+        win32::set_window_border(hwnd, None, 0);
+        let mut restored = false;
+        if remember_position {
+            if let Some((rect, _)) = load_window_state(&ext_key) {
+                let min_w = (MIN_WINDOW_W * scale).round() as i32;
+                let min_h = (MIN_WINDOW_H * scale).round() as i32;
+                let work = win32::window_work_area(hwnd)
+                    .unwrap_or((0, 0, 1920, 1080));
+                let visible = rect.0 < work.0 + work.2
+                    && rect.0 + rect.2 > work.0
+                    && rect.1 < work.1 + work.3
+                    && rect.1 + rect.3 > work.1;
+                if rect.2 >= min_w && rect.3 >= min_h && visible {
+                    win32::move_resize_window(hwnd, rect.0, rect.1, rect.2, rect.3);
+                    restored = true;
+                }
+            }
+        }
+        entity.update(cx, |view, _cx| {
+            view.user_resized = restored;
+        });
+        if !restored {
+            win32::fit_client_size(hwnd, width, height, scale);
+            place_window(hwnd, width, height, scale, str_at(&doc, "position"), &anchor);
+        }
+        // 先透明着画一帧把渲染器点着，再亮出来（避免第一帧白闪）
+        win32::set_window_opacity(hwnd, 0.0);
+        win32::show_window(hwnd);
+        let focus_handle = entity.read(cx).focus_handle.clone();
+        let _ = any.update(cx, |_view, window, cx| {
+            window.focus(&focus_handle, cx);
+            window.refresh();
+        });
+        win32::set_window_opacity(hwnd, 1.0);
+        win32::raise_window(hwnd);
+        if pinned_now {
+            let _ = win32::set_topmost(hwnd, "on");
+            win32::raise_window(hwnd);
+        } else {
+            let _ = win32::set_topmost(hwnd, "off");
+        }
+        win32::set_foreground(hwnd);
+        win32::show_window(hwnd);
+    }
+    HOST.with(|host| {
+        *host.borrow_mut() = Some(Host {
+            handle: any,
+            entity,
+            hwnd,
+            scale,
+        })
+    });
+}
+
+/// 旧结果气泡的替代：纯文本 / Markdown / JSON 都用这张卡片显示（带「复制」「关闭」按钮）。
+pub fn show_result(cx: &mut App, title: Option<&str>, body: &str) {
+    let trimmed = body.trim();
+    let looks_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'));
+    let json_pretty: Option<String> = if looks_json {
+        serde_json::from_str::<serde_json::Value>(trimmed)
+            .ok()
+            .and_then(|value| serde_json::to_string_pretty(&value).ok())
+    } else {
+        None
+    };
+    let (content_block, copy_text) = match &json_pretty {
+        Some(pretty) => (
+            serde_json::json!({"type": "code", "text": pretty}),
+            pretty.clone(),
+        ),
+        None => (
+            serde_json::json!({"type": "markdown", "text": body}),
+            body.to_string(),
+        ),
+    };
+    let title_text = title
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::i18n::t("结果").to_string());
+    let doc = serde_json::json!({
+        "title": title_text,
+        "icon": "✨",
+        "width": 440,
+        "maxHeight": 560,
+        "position": "cursor",
+        "closeOnBlur": true,
+        "blocks": [
+            content_block,
+            {"type": "buttons", "items": [
+                {"label": crate::i18n::t("复制"), "action": "copy", "variant": "primary"},
+                {"label": crate::i18n::t("关闭"), "action": "close", "variant": "default"}
+            ]}
+        ],
+        "actions": {
+            "copy": {"kind": "copy", "text": copy_text},
+            "close": {"kind": "close"}
+        }
+    });
+    let host_pseudo = crate::extensions::Extension {
+        dir: std::path::PathBuf::new(),
+        dir_name: String::new(),
+        manifest: crate::extensions::Manifest::default(),
+        enabled: true,
+        consented: Vec::new(),
+        source: String::new(),
+        error: None,
+        icon_path: None,
+    };
+    show_doc(
+        cx,
+        &host_pseudo,
+        &BTreeMap::new(),
+        &crate::extensions::SelectionSnapshot::default(),
+        doc,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupt_placeholder_test() {
+        let _ = interpolate("{{x}}-{{values.y}}", &HashMap::new());
+    }
+
+    #[test]
+    fn measure_and_interpolate() {
+        let doc = serde_json::json!({
+            "title": "测试",
+            "blocks": [
+                {"type": "text", "text": "你好\n世界"},
+                {"type": "list", "items": [{"title": "a"}, {"title": "b", "subtitle": "c"}]}
+            ]
+        });
+        let (w, h) = measure_doc(&doc);
+        assert!((w - DEFAULT_WIDTH).abs() < 0.01);
+        assert!(h > 120.0 && h < 600.0, "h={h}");
+
+        let mut values = HashMap::new();
+        values.insert("name".to_string(), "世界".to_string());
+        assert_eq!(interpolate("你好，{{name}}！{{values.name}}", &values), "你好，世界！世界");
+        assert_eq!(interpolate("{{missing}}", &values), "{{missing}}");
+    }
+
+    #[test]
+    fn input_defaults_collect_nested() {
+        let doc = serde_json::json!({
+            "blocks": [
+                {"type": "input", "id": "q", "value": "abc", "placeholder": "搜"},
+                {"type": "row", "children": [
+                    {"type": "toggle", "id": "t", "value": true},
+                    {"type": "select", "id": "s", "value": "b"}
+                ]}
+            ]
+        });
+        let mut inputs = Vec::new();
+        let mut values = HashMap::new();
+        collect_input_defaults(&doc, &mut inputs, &mut values);
+        assert_eq!(inputs, vec![("q".to_string(), "abc".to_string(), "搜".to_string())]);
+        assert_eq!(values.get("t").map(String::as_str), Some("true"));
+        assert_eq!(values.get("s").map(String::as_str), Some("b"));
+    }
+}

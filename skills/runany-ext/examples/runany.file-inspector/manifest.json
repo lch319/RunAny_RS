@@ -1,0 +1,18 @@
+{
+  "id": "runany.file-inspector",
+  "name": "文件信息面板",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "RunAny",
+  "description": "弹对话框选一个或多个文件，用表格卡片显示每个文件的大小、修改时间和总大小，可一键复制全部路径",
+  "icon": "text:件",
+  "tags": ["文件", "示例"],
+  "permissions": ["dialog", "files"],
+  "after": "auto",
+  "params": [],
+  "script": {
+    "runtime": "js",
+    "main": "main.js",
+    "timeout_ms": 15000
+  }
+}
