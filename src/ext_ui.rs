@@ -23,10 +23,10 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    div, img, px, relative, AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent,
-    Context, CursorStyle, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, Hsla,
-    ImageSource, IntoElement, MouseButton, ObjectFit, Render, RenderImage, Rgba, ScrollHandle,
-    SharedString, StyledText, Window, WindowBackgroundAppearance, WindowBounds,
+    div, img, point, px, relative, AnyElement, AnyWindowHandle, App, AppContext, Bounds,
+    ClickEvent, Context, CursorStyle, ElementId, Entity, FontStyle, FontWeight, HighlightStyle,
+    Hsla, ImageSource, IntoElement, MouseButton, ObjectFit, Render, RenderImage, Rgba,
+    ScrollHandle, SharedString, StyledText, Window, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowKind, WindowOptions,
 };
 
@@ -39,10 +39,32 @@ const MIN_WIDTH: f32 = 260.0;
 const DEFAULT_MAX_HEIGHT: f32 = 600.0;
 const MAX_HEIGHT_LIMIT: f32 = 1000.0;
 const HEADER_H: f32 = 52.0;
+/// 没有副标题的单行标题栏高度，比双行标题栏更紧凑。
+const HEADER_H_COMPACT: f32 = 40.0;
 const BODY_PAD: f32 = 16.0;
 const BODY_GAP: f32 = 10.0;
 const MIN_WINDOW_W: f32 = 300.0;
 const MIN_WINDOW_H: f32 = 180.0;
+const BAR_THICK: f32 = 6.0;
+const BAR_HIT: f32 = 12.0;
+const BAR_MIN_THUMB: f32 = 22.0;
+/// 卡片根元素的圆角（也是窗口区域裁剪半径，保证两者对齐）。
+const CARD_RADIUS: f32 = 14.0;
+
+#[derive(Clone, Copy)]
+struct ScrollBarMetrics {
+    inset: f32,
+    v_track_h: f32,
+    v_thumb_h: f32,
+    v_top: f32,
+    h_track_w: f32,
+    h_thumb_w: f32,
+    h_left: f32,
+    max_x: f32,
+    max_y: f32,
+    show_x: bool,
+    show_y: bool,
+}
 
 // ---------------------------------------------------------------------------
 // 颜色：主题令牌 + 语义色
@@ -87,6 +109,103 @@ fn window_num(doc: &serde_json::Value, key: &str, default: f32) -> f32 {
         .or_else(|| doc.get(key).and_then(|v| v.as_f64()))
         .map(|v| v as f32)
         .unwrap_or(default)
+}
+
+fn window_value<'a>(doc: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    doc.get("window")
+        .and_then(|w| w.get(key))
+        .or_else(|| doc.get(key))
+}
+
+fn window_str<'a>(doc: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    window_value(doc, key).and_then(|v| v.as_str())
+}
+
+/// 窗口是否允许拖拽调整大小。
+/// `window.resize: "fixed" | "resizable"` 为主，兼容 `window.resizable: bool`
+/// 与 `window.fixedSize: true`。
+fn window_resizable(doc: &serde_json::Value) -> bool {
+    if let Some(value) = window_value(doc, "resize") {
+        match value {
+            serde_json::Value::Bool(flag) => return *flag,
+            serde_json::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+                "fixed" | "none" | "locked" | "no" | "false" | "off" => return false,
+                "resizable" | "free" | "both" | "yes" | "true" | "on" => return true,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if window_flag(doc, "fixedSize", false) || window_flag(doc, "fixed", false) {
+        return false;
+    }
+    window_flag(doc, "resizable", true)
+}
+
+/// 窗口缩放时内容是否跟随宽度自适应重排（默认 true）。
+/// 设为 false / `window.contentMode: "fixed"` 时内容保持 `window.contentWidth` 固定宽度，
+/// 放不下就出水平滚动条。
+fn window_responsive(doc: &serde_json::Value) -> bool {
+    for key in ["responsive", "reflow", "fitWidth"] {
+        if let Some(value) = window_value(doc, key).and_then(|v| v.as_bool()) {
+            return value;
+        }
+    }
+    if let Some(mode) = window_str(doc, "contentMode") {
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "fixed" | "scroll" | "static" | "locked" => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// 固定内容宽度（responsive=false 时生效），默认取文档 width。
+fn window_content_width(doc: &serde_json::Value) -> f32 {
+    window_num(doc, "contentWidth", doc_width(doc)).clamp(160.0, 2000.0)
+}
+
+/// 返回 (水平滚动, 垂直滚动)。默认两个方向都开启，内容没溢出时滚动条会自动隐藏。
+fn window_scroll_axes(doc: &serde_json::Value) -> (bool, bool) {
+    let mut horizontal = true;
+    let mut vertical = true;
+    if let Some(value) = window_value(doc, "scrollbars").or_else(|| window_value(doc, "scroll")) {
+        match value {
+            serde_json::Value::Bool(flag) => {
+                horizontal = *flag;
+                vertical = *flag;
+            }
+            serde_json::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+                "none" | "off" | "hidden" | "false" | "no" => {
+                    horizontal = false;
+                    vertical = false;
+                }
+                "x" | "horizontal" | "h" => {
+                    horizontal = true;
+                    vertical = false;
+                }
+                "y" | "vertical" | "v" => {
+                    horizontal = false;
+                    vertical = true;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if let Some(flag) = window_value(doc, "scrollX")
+        .or_else(|| window_value(doc, "horizontalScroll"))
+        .and_then(|v| v.as_bool())
+    {
+        horizontal = flag;
+    }
+    if let Some(flag) = window_value(doc, "scrollY")
+        .or_else(|| window_value(doc, "verticalScroll"))
+        .and_then(|v| v.as_bool())
+    {
+        vertical = flag;
+    }
+    (horizontal, vertical)
 }
 
 fn collect_doc_text(value: &serde_json::Value, out: &mut Vec<String>) {
@@ -499,7 +618,11 @@ fn measure_doc(doc: &serde_json::Value) -> (f32, f32) {
     let width = doc_width(doc);
     let max_h = doc_max_height(doc);
     let header = if window_flag(doc, "showHeader", true) {
-        HEADER_H
+        if str_at(doc, "subtitle").trim().is_empty() {
+            HEADER_H_COMPACT
+        } else {
+            HEADER_H
+        }
     } else if window_flag(doc, "movable", true) || window_flag(doc, "showPin", true) {
         22.0
     } else {
@@ -703,6 +826,16 @@ struct ExtUiView {
     min_width: f32,
     min_height: f32,
     user_resized: bool,
+    responsive: bool,
+    content_width: f32,
+    content_align: String,
+    min_content_width: f32,
+    scroll_x: bool,
+    scroll_y: bool,
+    vbar_drag: Option<(f32, f32)>,
+    hbar_drag: Option<(f32, f32)>,
+    /// 已按哪个视口尺寸/缩放裁剪过 Win10 圆角区域（避免每帧重复 SetWindowRgn）
+    applied_round: Option<(u32, u32, u32)>,
 }
 
 fn str_at<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
@@ -745,10 +878,19 @@ impl ExtUiView {
             min_width: MIN_WINDOW_W,
             min_height: MIN_WINDOW_H,
             user_resized: false,
+            responsive: true,
+            content_width: DEFAULT_WIDTH,
+            content_align: String::new(),
+            min_content_width: MIN_WIDTH,
+            scroll_x: true,
+            scroll_y: true,
+            vbar_drag: None,
+            hbar_drag: None,
+            applied_round: None,
         };
         view.apply_doc(doc, cx);
         view.pinned = initial_pinned;
-        if initial_remember {
+        if initial_remember && view.resizable {
             if let Some((_, saved_pinned)) = load_window_state(&view.ext_id) {
                 view.pinned = saved_pinned;
                 view.user_resized = true;
@@ -903,11 +1045,7 @@ impl ExtUiView {
                 save_window_state(&self.ext_id, rect, self.pinned, self.remember_position);
             }
         }
-        if self.pinned {
-            self.flash("已置顶，失焦不隐藏", cx);
-        } else {
-            self.flash("已取消置顶", cx);
-        }
+        // 置顶切换是即时可见的状态（📌 变色 + 窗口置顶），不再弹顶部提示条
         cx.notify();
     }
 
@@ -920,7 +1058,20 @@ impl ExtUiView {
         self.busy = false;
         self.close_on_blur = window_flag(&doc, "closeOnBlur", true);
         self.movable = window_flag(&doc, "movable", true);
-        self.resizable = window_flag(&doc, "resizable", true);
+        self.resizable = window_resizable(&doc);
+        self.responsive = window_responsive(&doc);
+        self.content_width = window_content_width(&doc);
+        self.content_align = window_str(&doc, "contentAlign")
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        self.min_content_width = window_num(&doc, "minContentWidth", MIN_WIDTH).clamp(160.0, 2000.0);
+        let (scroll_x, scroll_y) = window_scroll_axes(&doc);
+        self.scroll_x = scroll_x;
+        self.scroll_y = scroll_y;
+        if !self.resizable {
+            self.user_resized = false;
+        }
         self.show_pin = window_flag(&doc, "showPin", true);
         self.show_copy = window_flag(&doc, "showCopy", false);
         self.remember_position = window_flag(&doc, "rememberPosition", false);
@@ -953,6 +1104,15 @@ impl ExtUiView {
         let alive: Vec<String> = defaults.iter().map(|(id, _, _)| id.clone()).collect();
         self.values.retain(|key, _| alive.contains(key) || doc_has_control(&doc, key));
         cx.notify();
+        // 首帧布局完成后 ScrollHandle 才拿到视口尺寸/最大偏移；稍后补一帧让自定义滚动条出现。
+        let _ = cx
+            .spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(90))
+                    .await;
+                let _ = this.update(cx, |_view, cx| cx.notify());
+            })
+            .detach();
     }
 
     fn sync_values_from_inputs(&mut self, cx: &App) {
@@ -1154,9 +1314,217 @@ impl ExtUiView {
         .detach();
     }
 
+    fn scroll_bars(&self) -> Option<ScrollBarMetrics> {
+        let bounds = self.scroll.bounds();
+        let vw = f32::from(bounds.size.width);
+        let vh = f32::from(bounds.size.height);
+        if vw < 2.0 || vh < 2.0 {
+            return None;
+        }
+        let offset = self.scroll.offset();
+        let max = self.scroll.max_offset();
+        let max_x = f32::from(max.x).max(0.0);
+        let max_y = f32::from(max.y).max(0.0);
+        let ox = (-f32::from(offset.x)).clamp(0.0, max_x);
+        let oy = (-f32::from(offset.y)).clamp(0.0, max_y);
+        let inset = if self.resizable { 8.0 } else { 3.0 };
+        let show_y = self.scroll_y && max_y > 0.5;
+        let show_x = self.scroll_x && max_x > 0.5;
+        if !show_x && !show_y {
+            return None;
+        }
+        let v_track_h = (vh - inset * 2.0 - if show_x { BAR_HIT } else { 0.0 }).max(20.0);
+        let h_track_w = (vw - inset * 2.0 - if show_y { BAR_HIT } else { 0.0 }).max(20.0);
+        let v_thumb_h = (v_track_h * (vh / (vh + max_y)).clamp(0.0, 1.0))
+            .max(BAR_MIN_THUMB)
+            .min(v_track_h);
+        let h_thumb_w = (h_track_w * (vw / (vw + max_x)).clamp(0.0, 1.0))
+            .max(BAR_MIN_THUMB)
+            .min(h_track_w);
+        let v_span = (v_track_h - v_thumb_h).max(1.0);
+        let h_span = (h_track_w - h_thumb_w).max(1.0);
+        let v_top = if max_y > 0.0 {
+            oy / max_y * v_span
+        } else {
+            0.0
+        };
+        let h_left = if max_x > 0.0 {
+            ox / max_x * h_span
+        } else {
+            0.0
+        };
+        Some(ScrollBarMetrics {
+            inset,
+            v_track_h,
+            v_thumb_h,
+            v_top,
+            h_track_w,
+            h_thumb_w,
+            h_left,
+            max_x,
+            max_y,
+            show_x,
+            show_y,
+        })
+    }
+
+    fn update_scroll_drags(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        if self.vbar_drag.is_none() && self.hbar_drag.is_none() {
+            return;
+        }
+        let Some(metrics) = self.scroll_bars() else {
+            return;
+        };
+        let origin = self.scroll.bounds().origin;
+        let cur_x = (-f32::from(self.scroll.offset().x)).clamp(0.0, metrics.max_x);
+        let cur_y = (-f32::from(self.scroll.offset().y)).clamp(0.0, metrics.max_y);
+        let mut next_x = cur_x;
+        let mut next_y = cur_y;
+        if let Some((grab_y, start)) = self.vbar_drag {
+            let y = f32::from(position.y) - (f32::from(origin.y) + metrics.inset);
+            let span = (metrics.v_track_h - metrics.v_thumb_h).max(1.0);
+            next_y = (start + (y - grab_y) / span * metrics.max_y).clamp(0.0, metrics.max_y);
+        }
+        if let Some((grab_x, start)) = self.hbar_drag {
+            let x = f32::from(position.x) - (f32::from(origin.x) + metrics.inset);
+            let span = (metrics.h_track_w - metrics.h_thumb_w).max(1.0);
+            next_x = (start + (x - grab_x) / span * metrics.max_x).clamp(0.0, metrics.max_x);
+        }
+        if (next_x - cur_x).abs() > 0.01 || (next_y - cur_y).abs() > 0.01 {
+            self.scroll
+                .set_offset(point(px(-next_x), px(-next_y)));
+            cx.notify();
+        }
+    }
+
+    fn vertical_scrollbar(
+        &self,
+        metrics: ScrollBarMetrics,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dragging = self.vbar_drag.is_some();
+        div()
+            .id("ext-ui-vscroll")
+            .occlude()
+            .absolute()
+            .right(px(metrics.inset))
+            .top(px(metrics.inset))
+            .w(px(BAR_HIT))
+            .h(px(metrics.v_track_h))
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .right(px((BAR_HIT - BAR_THICK) / 2.0))
+                    .top(px(metrics.v_top))
+                    .w(px(BAR_THICK))
+                    .h(px(metrics.v_thumb_h))
+                    .rounded(px(BAR_THICK / 2.0))
+                    .bg(if dragging {
+                        theme::accent()
+                    } else {
+                        theme::scrollbar()
+                    })
+                    .hover(|style| style.bg(theme::accent())),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                    let origin_y = f32::from(this.scroll.bounds().origin.y) + metrics.inset;
+                    let y = f32::from(event.position.y) - origin_y;
+                    let offset_y = (-f32::from(this.scroll.offset().y)).clamp(0.0, metrics.max_y);
+                    let offset_x = (-f32::from(this.scroll.offset().x)).clamp(0.0, metrics.max_x);
+                    let span = (metrics.v_track_h - metrics.v_thumb_h).max(1.0);
+                    let thumb_top = if metrics.max_y > 0.0 {
+                        offset_y / metrics.max_y * span
+                    } else {
+                        0.0
+                    };
+                    let inside =
+                        y >= thumb_top && y <= thumb_top + metrics.v_thumb_h;
+                    let target = if inside {
+                        offset_y
+                    } else {
+                        ((y - metrics.v_thumb_h / 2.0) / span).clamp(0.0, 1.0) * metrics.max_y
+                    };
+                    if (target - offset_y).abs() > 0.01 {
+                        this.scroll.set_offset(point(px(-offset_x), px(-target)));
+                    }
+                    this.vbar_drag = Some((y, target));
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn horizontal_scrollbar(
+        &self,
+        metrics: ScrollBarMetrics,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dragging = self.hbar_drag.is_some();
+        div()
+            .id("ext-ui-hscroll")
+            .occlude()
+            .absolute()
+            .left(px(metrics.inset))
+            .bottom(px(metrics.inset))
+            .h(px(BAR_HIT))
+            .w(px(metrics.h_track_w))
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px((BAR_HIT - BAR_THICK) / 2.0))
+                    .left(px(metrics.h_left))
+                    .h(px(BAR_THICK))
+                    .w(px(metrics.h_thumb_w))
+                    .rounded(px(BAR_THICK / 2.0))
+                    .bg(if dragging {
+                        theme::accent()
+                    } else {
+                        theme::scrollbar()
+                    })
+                    .hover(|style| style.bg(theme::accent())),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                    let origin_x = f32::from(this.scroll.bounds().origin.x) + metrics.inset;
+                    let x = f32::from(event.position.x) - origin_x;
+                    let offset_x = (-f32::from(this.scroll.offset().x)).clamp(0.0, metrics.max_x);
+                    let offset_y = (-f32::from(this.scroll.offset().y)).clamp(0.0, metrics.max_y);
+                    let span = (metrics.h_track_w - metrics.h_thumb_w).max(1.0);
+                    let thumb_left = if metrics.max_x > 0.0 {
+                        offset_x / metrics.max_x * span
+                    } else {
+                        0.0
+                    };
+                    let inside =
+                        x >= thumb_left && x <= thumb_left + metrics.h_thumb_w;
+                    let target = if inside {
+                        offset_x
+                    } else {
+                        ((x - metrics.h_thumb_w / 2.0) / span).clamp(0.0, 1.0) * metrics.max_x
+                    };
+                    if (target - offset_x).abs() > 0.01 {
+                        this.scroll.set_offset(point(px(-target), px(-offset_y)));
+                    }
+                    this.hbar_drag = Some((x, target));
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
     // ---------------- 渲染 ----------------
 
-    fn render_block(&mut self, block: &serde_json::Value, cx: &mut Context<Self>) -> AnyElement {
+    fn render_block(
+        &mut self,
+        block: &serde_json::Value,
+        cx: &mut Context<Self>,
+        avail_w: f32,
+    ) -> AnyElement {
         let kind = str_at(block, "type");
         match kind {
             "heading" => {
@@ -1864,7 +2232,7 @@ impl ExtUiView {
                 let mut col = div().w_full().flex().flex_col().gap(px(5.));
                 match loaded {
                     Some((image, dims)) => {
-                        let max_w = doc_width(&self.doc) - BODY_PAD * 2.0;
+                        let max_w = avail_w.max(80.0);
                         let h = height.unwrap_or_else(|| {
                             let (iw, ih) = dims;
                             if iw > 0 && ih > 0 {
@@ -2185,16 +2553,29 @@ impl ExtUiView {
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
-                let cols = block
+                let desired_cols = block
                     .get("columns")
                     .or_else(|| block.get("cols"))
                     .and_then(|v| v.as_u64())
                     .unwrap_or(2)
                     .clamp(1, 6) as usize;
                 let gap = block.get("gap").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32;
-                let inner = doc_width(&self.doc) - BODY_PAD * 2.0;
-                let card_w = ((inner - gap * cols.saturating_sub(1) as f32 - 2.0) / cols as f32)
-                    .max(96.0);
+                let inner = avail_w.max(80.0);
+                let cols = if self.responsive {
+                    let min_card = block
+                        .get("minCardWidth")
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v as f32)
+                        .unwrap_or(120.0)
+                        .clamp(72.0, 320.0);
+                    let fit_cols =
+                        ((inner + gap + 1.0) / (min_card + gap)).floor().max(1.0) as usize;
+                    desired_cols.min(fit_cols).max(1)
+                } else {
+                    desired_cols
+                };
+                let card_w = ((inner - gap * cols.saturating_sub(1) as f32 - 1.0) / cols as f32)
+                    .max(80.0);
                 let mut grid = div().w_full().flex().flex_wrap().gap(px(gap));
                 for (index, item) in items.into_iter().enumerate() {
                     let title = str_at(&item, "title").to_string();
@@ -2327,9 +2708,19 @@ impl ExtUiView {
                     "around" => row.justify_around(),
                     _ => row,
                 };
+                let cell_avail = if wrap {
+                    avail_w.max(60.0)
+                } else {
+                    let count = children.len().max(1) as f32;
+                    ((avail_w - gap * (count - 1.0)) / count).max(60.0)
+                };
                 for child in &children {
-                    let rendered = self.render_block(child, cx);
                     let width = child.get("width").and_then(|v| v.as_f64());
+                    let child_avail = width
+                        .map(|w| w as f32)
+                        .unwrap_or(cell_avail)
+                        .clamp(60.0, 2000.0);
+                    let rendered = self.render_block(child, cx, child_avail);
                     let flex_val = child.get("flex");
                     let flex_none = match flex_val {
                         Some(v) if v.is_boolean() => v.as_bool() == Some(false),
@@ -2413,8 +2804,9 @@ impl ExtUiView {
                 {
                     col = col.child(div().w_full().h(px(1.)).bg(theme::separator()));
                 }
+                let inner_avail = (avail_w - pad * 2.0).max(60.0);
                 for child in &children {
-                    col = col.child(self.render_block(child, cx));
+                    col = col.child(self.render_block(child, cx, inner_avail));
                 }
                 col.into_any_element()
             }
@@ -2946,8 +3338,31 @@ fn interpolate(text: &str, values: &HashMap<String, String>) -> String {
     out
 }
 
+impl ExtUiView {
+    /// Win10 下窗口区域裁剪必须跟着客户区尺寸走：尺寸变了（手动缩放、fit_client_size、
+    /// 换文档重排）就按当前客户区重裁一次，再设置圆角半径与根元素一致，避免右侧/底部露白。
+    fn sync_round_region(&mut self, window: &Window) {
+        let Some(hwnd) = win32::hwnd_of(window) else {
+            return;
+        };
+        let viewport = window.viewport_size();
+        let scale = window.scale_factor().max(0.01);
+        let key = (
+            f32::from(viewport.width).round().max(0.0) as u32,
+            f32::from(viewport.height).round().max(0.0) as u32,
+            (scale * 100.0).round() as u32,
+        );
+        if key.0 == 0 || key.1 == 0 || self.applied_round == Some(key) {
+            return;
+        }
+        win32::refresh_round_region_with(hwnd, scale, CARD_RADIUS);
+        self.applied_round = Some(key);
+    }
+}
+
 impl Render for ExtUiView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_round_region(window);
         if self.close_on_blur {
             self.watch_blur(cx);
         }
@@ -2973,7 +3388,7 @@ impl Render for ExtUiView {
             .h(relative(1.))
             .flex()
             .flex_col()
-            .rounded(px(14.))
+            .rounded(px(CARD_RADIUS))
             .bg(theme::surface_elevated())
             .border_1()
             .border_color(tint(theme::border(), 0.9))
@@ -2981,12 +3396,20 @@ impl Render for ExtUiView {
             .font_family(theme::font_family())
             .text_color(theme::text_primary())
             .track_focus(&self.focus_handle)
-            .on_mouse_move_all(move |_event, phase, _hitbox, window, cx| {
+            .on_mouse_move_all(move |event, phase, _hitbox, window, cx| {
                 if phase != gpui::DispatchPhase::Bubble {
                     return;
                 }
+                let position = event.position;
                 move_view
-                    .update(cx, |this, cx| this.update_gesture(window, cx))
+                    .update(cx, |this, cx| {
+                        if this.gesture.is_some() {
+                            this.update_gesture(window, cx);
+                        }
+                        if this.vbar_drag.is_some() || this.hbar_drag.is_some() {
+                            this.update_scroll_drags(position, cx);
+                        }
+                    })
                     .ok();
             })
             .on_mouse_up_all(move |_event, phase, _hitbox, window, cx| {
@@ -2994,7 +3417,21 @@ impl Render for ExtUiView {
                     return;
                 }
                 up_view
-                    .update(cx, |this, cx| this.finish_gesture(window, cx))
+                    .update(cx, |this, cx| {
+                        if this.gesture.is_some() {
+                            this.finish_gesture(window, cx);
+                        }
+                        let mut changed = false;
+                        if this.vbar_drag.take().is_some() {
+                            changed = true;
+                        }
+                        if this.hbar_drag.take().is_some() {
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    })
                     .ok();
             })
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
@@ -3014,7 +3451,11 @@ impl Render for ExtUiView {
             let mut header = div()
                 .id("ext-ui-header")
                 .w_full()
-                .h(px(HEADER_H))
+                .h(px(if subtitle.is_empty() {
+                    HEADER_H_COMPACT
+                } else {
+                    HEADER_H
+                }))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -3250,24 +3691,65 @@ impl Render for ExtUiView {
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        let mut body = div()
-            .id("ext-ui-body")
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .px(px(BODY_PAD))
-            .pt(px(12.))
-            .pb(px(BODY_PAD))
+        let viewport_w = f32::from(window.viewport_size().width).max(1.0);
+        let content_w = if self.responsive {
+            viewport_w.max(self.min_content_width)
+        } else {
+            self.content_width
+        };
+        let inner_w = (content_w - BODY_PAD * 2.0).max(80.0);
+        let mut content = div()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap(px(BODY_GAP));
-        for block in &blocks {
-            let rendered = self.render_block(block, cx);
-            body = body.child(div().flex_none().w_full().child(rendered));
+            .gap(px(BODY_GAP))
+            .px(px(BODY_PAD))
+            .pt(px(12.))
+            .pb(px(BODY_PAD));
+        if self.responsive {
+            content = content.w_full().min_w(px(self.min_content_width));
+        } else {
+            content = content.w(px(content_w));
         }
-        root = root.child(body);
+        for block in &blocks {
+            let rendered = self.render_block(block, cx, inner_w);
+            content = content.child(div().flex_none().w_full().child(rendered));
+        }
+        let mut body = div()
+            .id("ext-ui-body")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .when(self.scroll_x, |el| el.overflow_x_scroll())
+            .when(self.scroll_y, |el| el.overflow_y_scroll())
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_col();
+        if !self.responsive && content_w < viewport_w - 1.0 {
+            match self.content_align.as_str() {
+                "center" => body = body.items_center(),
+                "end" | "right" => body = body.items_end(),
+                _ => {}
+            }
+        }
+        let mut scroll_area = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(body.child(content));
+        if let Some(metrics) = self.scroll_bars() {
+            if metrics.show_y {
+                scroll_area = scroll_area.child(self.vertical_scrollbar(metrics, cx));
+            }
+            if metrics.show_x {
+                scroll_area = scroll_area.child(self.horizontal_scrollbar(metrics, cx));
+            }
+        }
+        root = root.child(scroll_area);
 
         let footer = str_at(&doc, "footer").trim().to_string();
         if !footer.is_empty() {
@@ -3409,7 +3891,7 @@ pub fn show_doc(
     let params = params.clone();
     let snapshot = snapshot.clone();
     let doc_for_view = doc.clone();
-    let remember_position = window_flag(&doc, "rememberPosition", false);
+    let remember_position = window_flag(&doc, "rememberPosition", false) && window_resizable(&doc);
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -3421,7 +3903,7 @@ pub fn show_doc(
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Opaque,
+            window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
         move |_window, cx| {
@@ -3440,7 +3922,7 @@ pub fn show_doc(
         .find(|candidate| !before.contains(candidate));
     if let Some(hwnd) = hwnd {
         let pinned_now = entity.read(cx).pinned;
-        win32::set_rounded_corners(hwnd, scale);
+        win32::set_rounded_corners_with(hwnd, scale, CARD_RADIUS);
         win32::set_window_border(hwnd, None, 0);
         let mut restored = false;
         if remember_position {
@@ -3605,5 +4087,36 @@ mod tests {
         assert_eq!(inputs, vec![("q".to_string(), "abc".to_string(), "搜".to_string())]);
         assert_eq!(values.get("t").map(String::as_str), Some("true"));
         assert_eq!(values.get("s").map(String::as_str), Some("b"));
+    }
+
+    #[test]
+    fn window_resize_and_scroll_options() {
+        let fixed = serde_json::json!({"window": {"resize": "fixed"}});
+        assert!(!window_resizable(&fixed));
+        let legacy_fixed = serde_json::json!({"window": {"resizable": false}});
+        assert!(!window_resizable(&legacy_fixed));
+        let fixed_alias = serde_json::json!({"window": {"fixedSize": true}});
+        assert!(!window_resizable(&fixed_alias));
+        assert!(window_resizable(&serde_json::json!({"window": {"resize": "resizable"}})));
+        assert!(window_resizable(&serde_json::json!({})));
+
+        assert!(!window_responsive(&serde_json::json!({"window": {"responsive": false}})));
+        assert!(!window_responsive(&serde_json::json!({"window": {"contentMode": "fixed"}})));
+        assert!(window_responsive(&serde_json::json!({"window": {"contentWidth": 520}})));
+        assert!((window_content_width(&serde_json::json!({"width": 480})) - 480.0).abs() < 0.01);
+
+        assert_eq!(window_scroll_axes(&serde_json::json!({})), (true, true));
+        assert_eq!(
+            window_scroll_axes(&serde_json::json!({"window": {"scrollbars": "x"}})),
+            (true, false)
+        );
+        assert_eq!(
+            window_scroll_axes(&serde_json::json!({"window": {"scrollbars": false}})),
+            (false, false)
+        );
+        assert_eq!(
+            window_scroll_axes(&serde_json::json!({"window": {"scrollbars": "none", "scrollX": true}})),
+            (true, false)
+        );
     }
 }

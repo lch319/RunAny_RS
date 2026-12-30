@@ -916,6 +916,22 @@ mod imp {
         }
     }
 
+    /// 窗口客户区尺寸变化后，重新按**当前客户区**裁一次圆角区域。
+    ///
+    /// Win10 的 `SetWindowRgn` 区域不会跟着窗口缩放：建窗时裁一次、之后再 resize
+    /// 就会留在旧尺寸 —— 变小时右边/底部裁不到（露出直角白底），变大时会把内容裁掉。
+    /// Win11 由 DWM 自动跟随窗口尺寸，这里跳过。
+    /// `radius` 传窗口根元素实际的圆角，避免区域圆角和画出来的圆角大小不一致。
+    pub fn refresh_round_region_with(hwnd: isize, scale: f32, radius: f32) {
+        if hwnd == 0 || scale <= 0.0 {
+            return;
+        }
+        if is_windows_11() {
+            return;
+        }
+        set_rounded_corners_with(hwnd, scale, radius);
+    }
+
     /// 只改窗口尺寸（按**客户区**算），**绝不激活**。
     ///
     /// 为什么不用 GPUI 的 `window.resize()`：它内部是
@@ -7145,7 +7161,7 @@ pub use imp::{
     pick_image_file, pick_program_file, pick_ini_file, pick_script_file, pick_zip_file, pick_any_file, app_path_from_registry, http_request, decode_ansi, raise_above, raise_window, read_clipboard_files, read_clipboard_text,
     bring_to_front, restore_clipboard, client_size,
     restore_window, screen_color_at_cursor, send_keys, send_text, set_foreground,
-    set_rounded_corners, disable_dwm_round_corners, clear_window_region, set_window_opacity, show_window, snapshot_clipboard, start_system_drag,
+    set_rounded_corners, set_rounded_corners_with, refresh_round_region_with, disable_dwm_round_corners, clear_window_region, set_window_opacity, show_window, snapshot_clipboard, start_system_drag,
     wait_foreground, wait_modifiers_released, release_modifiers, win_key_down,
     watch_foreground, window_process_id,
     process_name_of_window, input_context, preview_context, context_of_window,
@@ -7487,6 +7503,9 @@ pub fn set_rounded_corners(_hwnd: isize, _scale: f32) {}
 
 #[cfg(not(windows))]
 pub fn set_rounded_corners_with(_hwnd: isize, _scale: f32, _radius: f32) {}
+
+#[cfg(not(windows))]
+pub fn refresh_round_region_with(_hwnd: isize, _scale: f32, _radius: f32) {}
 
 #[cfg(not(windows))]
 pub fn start_system_drag(_hwnd: isize, _area: i32) {}

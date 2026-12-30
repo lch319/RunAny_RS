@@ -16,7 +16,12 @@
   "footer": "底部小字",
   "window": {
     "movable": true,
-    "resizable": true,
+    "resize": "resizable",
+    "responsive": true,
+    "contentWidth": 440,
+    "contentAlign": "start",
+    "minContentWidth": 260,
+    "scrollbars": "both",
     "rememberPosition": false,
     "closeOnBlur": true,
     "alwaysOnTop": false,
@@ -48,8 +53,13 @@
 | 选项 | 默认 | 说明 |
 |---|---|---|
 | `movable` | `true` | 可按住标题栏拖动窗口（无边框 PopUp 手动拖窗） |
-| `resizable` | `true` | 可拖窗口四边与四角调整大小；关闭后隐藏拖拽边缘、禁止缩放 |
-| `rememberPosition` | `false` | 把窗口位置、尺寸和置顶状态存到扩展数据目录的 `window-state.json`，下次打开恢复（屏幕外/过小会自动回退到默认定位） |
+| `resize` | `"resizable"` | `"resizable"`：可拖窗口四边与四角调整大小；`"fixed"`：固定尺寸，隐藏缩放手柄且禁止缩放（`rememberPosition` 不会恢复旧尺寸）。也兼容旧写法 `resizable: true/false`、`fixedSize: true` |
+| `responsive` | `true` | 窗口缩放时内容是否跟随宽度自适应重排（`grid`/`cards` 自动重排列数、`image` 跟随宽度）。`false` 时按 `contentWidth` 固定内容宽度，窗口变窄就出水平滚动条（也支持 `window.contentMode: "fixed"`） |
+| `contentWidth` | 文档 `width` | `responsive: false` 时的固定内容宽度（逻辑像素，160~2000） |
+| `contentAlign` | `"start"` | `responsive: false` 且窗口比内容宽时，固定内容在窗口中的对齐：`start` / `center` / `end` |
+| `minContentWidth` | `260` | `responsive: true` 时内容允许压缩到的最小宽度；窗口再窄就出水平滚动条 |
+| `scrollbars` | `"both"` | 水平/垂直滚动条：`"both"` / `"x"` / `"y"` / `"none"`，或布尔值；内容没溢出对应方向时自动隐藏（也兼容 `window.scroll`、`scrollX`、`scrollY`） |
+| `rememberPosition` | `false` | 把窗口位置、尺寸和置顶状态存到扩展数据目录的 `window-state.json`，下次打开恢复（屏幕外/过小会自动回退到默认定位；固定尺寸窗口不恢复旧尺寸） |
 | `closeOnBlur` | `true` | 失焦自动收起；点标题栏的 📌 置顶后忽略失焦收起，再点取消 |
 | `alwaysOnTop` | `false` | 首次打开即置顶；用户点 📌 后以用户操作为准 |
 | `showPin` | `true` | 显示标题栏 📌 置顶按钮（置顶时高亮） |
@@ -59,7 +69,8 @@
 
 其他行为：
 - 标题栏（含图标与标题区域）可拖动；标题栏按钮不触发拖动。
-- 窗口四边/四角有透明拖拽手柄（`resizeable: false` 时隐藏）。
+- 窗口四边/四角有透明拖拽手柄（`resize: "fixed"` / `resizable: false` 时隐藏，窗口尺寸固定不可拖拽）。
+- 窗口缩放后：`responsive: true`（默认）内容宽度跟随窗口重新排版；`responsive: false` 时内容保持 `contentWidth`，窗口放不下会出现可拖拽的半透明水平/垂直滚动条（悬停/拖拽变强调色）。
 - 拖拽或缩放结束后如果 `rememberPosition: true`，会写盘保存几何与置顶状态。
 - 标题栏右侧：`showCopy` 开启时 `⧉` 复制，`showPin` 开启时 `📌` 置顶，最后是 `✕` 关闭；`Esc` 随时关闭。
 - 扩展脚本再次调用 `showUI` 刷新已有卡片时，如果用户没有手动缩放/移动过，会按新文档重新测高；用户调整过尺寸/位置后保留当前窗口几何。
@@ -80,7 +91,7 @@
 | `progress` | `value`（0~1 或 0~100，>1 视为百分比）, `label`?, `tone`?, `showValue`? | 圆角进度条；右侧显示百分比（`showValue:false` 可隐藏），`tone` 可改颜色 |
 | `alert` / `callout` | `tone`?（`info` 默认 / `success` / `warn` / `danger`）, `title`?, `text` / `message`?, `icon`? | 带圆形图标和淡色描边的提示条（类似 mioclip 的 info / success / warning / danger 提示） |
 | `stats` / `stat` | `items: [{ value, label?, hint?, icon?, tone? }]` 或单条 `{ value, label?, hint?, icon?, tone? }` | 指标卡片网格（自动换行，每个约 112 宽起），大号数值 + 标签 + 可选提示 |
-| `grid` / `cards` | `items: [{ title?, label?, text? / description?, icon?, badge?, tone?, action? }]`, `columns`?（默认 2，1~6）, `gap`? | 等宽卡片网格；有 `action` 可点击；`icon` 着色图标块 + 标题 + 可选徽章 + 描述文字 |
+| `grid` / `cards` | `items: [{ title?, label?, text? / description?, icon?, badge?, tone?, action? }]`, `columns`?（默认 2，1~6）, `gap`?, `minCardWidth`?（默认 120） | 等宽卡片网格；有 `action` 可点击；`icon` 着色图标块 + 标题 + 可选徽章 + 描述文字。`window.responsive` 开启时列数按可用宽度自动减少（不会挤成一条），卡片宽度随窗口拉伸；固定内容模式下保持 `columns` |
 | `image` | `src`, `caption`?, `height`?, `fit`?（`contain` 默认 / `cover`） | 圆角图片；不写 `height` 按图片比例算（60~420 且不超过 maxHeight-120）；加载失败显示灰字提示 |
 | `table` | `headers?: [..]`, `rows: [[..], ..]` | 圆角描边表格，表头灰底，行间细分隔线；单元格转字符串；等宽列（flex_1） |
 | `divider` | `label`? | 1px 分隔线；带 `label` 时显示为「—— 文字 ——」分隔条 |

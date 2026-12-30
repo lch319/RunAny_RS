@@ -192,7 +192,7 @@ fn ensure_window(cx: &mut App, scale: f32) -> bool {
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Opaque,
+            window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
         |_window, cx| cx.new(|_cx| HintCard),
@@ -205,12 +205,13 @@ fn ensure_window(cx: &mut App, scale: f32) -> bool {
         .into_iter()
         .find(|candidate| !before.contains(candidate));
     if let Some(hwnd) = hwnd {
-        win32::set_rounded_corners(hwnd, scale);
+        win32::set_rounded_corners_with(hwnd, scale, 6.0);
         // 鼠标穿透：卡片就贴在鼠标旁边，挡住点击比不提示还烦
         win32::make_click_through(hwnd);
         // 收成卡片真实大小：GPUI 建窗用的是 `CW_USEDEFAULT`，不收拾的话它是一张
         // 整屏大小的交换链（8 MB 上下）常驻着 —— 这张卡一年也用不了几次。
         win32::resize_window(hwnd, MIN_W, 40.0, scale);
+        win32::refresh_round_region_with(hwnd, scale, 6.0);
         win32::hide_window(hwnd);
         // 先透明着画一帧，把渲染器点着（第一次提示才不用等）
         win32::set_window_opacity(hwnd, 0.0);
@@ -418,6 +419,7 @@ pub fn show(cx: &mut App, lines: Vec<HintLine>) {
         // 鼠标一进卡片就算「离开那一行」，提示会立刻消失
         win32::set_click_through(hwnd, compact || !cfg.hint_clickable);
         win32::fit_client_size(hwnd, width, height, scale);
+        win32::refresh_round_region_with(hwnd, scale, 6.0);
         win32::move_window(
             hwnd,
             win32::px_to_physical(x - crate::layout::FRAME_INSET, scale),

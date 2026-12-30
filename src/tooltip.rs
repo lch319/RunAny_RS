@@ -215,7 +215,7 @@ fn ensure_window(cx: &mut App, scale: f32) -> bool {
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Opaque,
+            window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
         |_window, cx| cx.new(|_cx| Tooltip),
@@ -228,11 +228,12 @@ fn ensure_window(cx: &mut App, scale: f32) -> bool {
         .into_iter()
         .find(|candidate| !before.contains(candidate));
     if let Some(hwnd) = hwnd {
-        win32::set_rounded_corners(hwnd, scale);
+        win32::set_rounded_corners_with(hwnd, scale, 7.0);
         // 先把窗口收成提示卡真正的大小：GPUI 建窗用的是 `CW_USEDEFAULT`，
         // 真实窗口是整块屏幕那么大（1424×744 的交换链光缓冲就 8 MB），
         // 常驻着白占内存。提示卡弹出前本来就要 resize，收小没有任何代价。
         win32::resize_window(hwnd, width, 60.0, scale);
+        win32::refresh_round_region_with(hwnd, scale, 7.0);
         win32::hide_window(hwnd);
         // 和菜单窗口池一样：alpha=0 时先画一帧，把 GPUI 的渲染器点着，
         // 这样第一次悬停不用等那两三百毫秒（反正全透明，看不见）。
@@ -830,6 +831,7 @@ fn show(cx: &mut App, id: &str) {
         // 「用户点走了」把整张菜单收掉（实测必现）。这里改用不激活的那版。
         // 按**光标那块屏**的比例定尺寸（不读窗口自己的 DPI：窗口可能还停在旧屏上）
         win32::fit_client_size_at(hwnd, width, height, tip_scale);
+        win32::refresh_round_region_with(hwnd, tip_scale, 7.0);
         // 位置本来就是物理像素了，只把「非客户区左边那圈阴影」扣掉
         let frame = (crate::layout::FRAME_INSET * tip_scale) as i32;
         // 放到光标所在屏上会触发一次 WM_DPICHANGED，GPUI 可能按系统建议的矩形

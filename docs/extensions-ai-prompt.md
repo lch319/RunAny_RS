@@ -334,7 +334,9 @@ JS / 脚本的最后返回值（或返回对象的 `result` 字段）按 `after`
   "position": "cursor",
   "showHeader": true,
   "window": {
-    "movable": true, "resizable": true, "rememberPosition": false,
+    "movable": true, "resize": "resizable", "responsive": true,
+    "contentWidth": 440, "contentAlign": "start", "minContentWidth": 260,
+    "scrollbars": "both", "rememberPosition": false,
     "closeOnBlur": true, "alwaysOnTop": false, "showPin": true, "showCopy": false,
     "minWidth": 300, "minHeight": 180
   },
@@ -354,7 +356,7 @@ JS / 脚本的最后返回值（或返回对象的 `result` 字段）按 `after`
 | `maxHeight` | 初始高度上限（超出内部滚动），120~1000，默认 600（也可放 `window.maxHeight`） |
 | `position` | `"cursor"`（默认，贴鼠标右下并自动避屏）/ `"center"`（屏幕居中） |
 | `footer` | 卡片底部灰色小字 |
-| `window` | 窗口行为：`movable`/`resizable` 默认 `true`（标题栏拖动、四边四角缩放）；`rememberPosition` 记住位置/尺寸/置顶到 `window-state.json`；`closeOnBlur` 默认 `true`（点标题栏 📌 置顶后忽略失焦）；`alwaysOnTop` 首次置顶；`showPin` 默认 `true`；`showCopy` 默认 `false`（标题栏 ⧉ 复制纯文本）；`minWidth`/`minHeight` 默认 300/180。兼容顶层写 `closeOnBlur` / `width` / `maxHeight` |
+| `window` | 窗口行为：`movable` 默认 `true`；`resize` 为 `"resizable"`（默认，四边四角缩放）或 `"fixed"`（固定尺寸不可调，也兼容 `resizable:false`/`fixedSize:true`）；`responsive` 默认 `true`（缩放时内容跟随宽度重排），设 `false` 则固定 `contentWidth` 宽度并在放不下时出水平/垂直滚动条（`scrollbars`: `"both"`/`"x"`/`"y"`/`"none"`，可用 `scrollX`/`scrollY`，没溢出自动隐藏；`minContentWidth` 默认 260，`contentAlign`: `start`/`center`/`end`）；`rememberPosition` 记住位置/尺寸/置顶到 `window-state.json`（固定尺寸不恢复旧尺寸）；`closeOnBlur` 默认 `true`（点标题栏 📌 置顶后忽略失焦）；`alwaysOnTop` 首次置顶；`showPin` 默认 `true`；`showCopy` 默认 `false`（标题栏 ⧉ 复制纯文本）；`minWidth`/`minHeight` 默认 300/180。兼容顶层写 `closeOnBlur` / `width` / `maxHeight` |
 
 ### 块 `blocks[]`（从上到下排列，间距自动）
 
@@ -372,7 +374,7 @@ JS / 脚本的最后返回值（或返回对象的 `result` 字段）按 `after`
 | `progress` | `value`(0~1 或 0~100), `label`?, `tone`?, `showValue`? | 进度条；右侧显示百分比（`showValue:false` 隐藏） |
 | `alert` / `callout` | `tone`?(`info` 默认/`success`/`warn`/`danger`), `title`?, `text`? / `message`?, `icon`? | 带圆形状态图标的淡色提示条 |
 | `stats` / `stat` | `items: [{ value, label?, hint?, icon?, tone? }]` 或单条 | 指标卡片网格（大号数值 + 标签 + 可选提示） |
-| `grid` / `cards` | `items: [{ title?, label?, text?/description?, icon?, badge?, tone?, action? }]`, `columns`?(默认 2，1~6), `gap`? | 等宽卡片网格；带 `action` 可点击 |
+| `grid` / `cards` | `items: [{ title?, label?, text?/description?, icon?, badge?, tone?, action? }]`, `columns`?(默认 2，1~6), `gap`?, `minCardWidth`?(默认 120) | 等宽卡片网格；带 `action` 可点击；`window.responsive` 开启时列数随可用宽度自动减少、卡片随窗口拉伸 |
 | `image` | `src`（本地路径或 `data:image/...;base64,...`）, `caption`?, `height`?, `fit`?(`contain`/`cover`) | 圆角图片；不写 `height` 按图片比例（60~420） |
 | `table` | `headers?: [..]`, `rows: [[..], ..]` | 表格（单元格转字符串） |
 | `divider` | `label`? | 分隔线；带 `label` 显示文字分隔条 |
@@ -457,7 +459,7 @@ if (ev.action === "convert") {
 ### 设计建议（让卡片好看）
 
 - **别把所有东西都堆成纯文本**：结果数字/状态用 `stats` / `badges` + `kv`；多条结果用 `list`；对比/多列用 `table`、`grid` 或 `row` + `box`；提醒用 `alert`；长文用 `markdown`；JSON/代码用 `code`。
-- 卡片宽度 400~480 最舒服；表格列多时用 `width: 560`；需要一直参考的卡片加 `window: { resizable: true, rememberPosition: true, alwaysOnTop: true }`。
+- 卡片宽度 400~480 最舒服；表格列多时用 `width: 560`；需要一直参考的卡片加 `window: { resize: "resizable", responsive: true, rememberPosition: true, alwaysOnTop: true }`；固定小卡片用 `window: { resize: "fixed" }`；固定内容宽度+横向滚动用 `window: { resize: "resizable", responsive: false, contentWidth: 560, scrollbars: "both" }`。
 - 给主操作一个 `variant: "primary"` 按钮，关闭按钮用 `default`；不要超过 3 个按钮。
 - 图标用 emoji（如 `"🌐"` `"📋"` `"🧮"` `"🔐"` `"🖼"`），比 `text:` 图标更活泼。
 - 只有一句话结果时才考虑 `after: "show-result"` 气泡；有标题、多行、按钮、输入的一律用 `showUI`。

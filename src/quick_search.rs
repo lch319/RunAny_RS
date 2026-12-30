@@ -29,6 +29,8 @@ const GAP: f32 = 6.0;
 const ROW_H: f32 = 34.0;
 /// 滚动条宽度（含右边留白）
 const BAR_W: f32 = 5.0;
+/// 极简搜索框根元素圆角（也是窗口区域裁剪半径）
+const WINDOW_RADIUS: f32 = 10.0;
 
 /// 收起时的高度：只有顶部按钮条 + 输入框。
 fn collapsed_height() -> f32 {
@@ -141,7 +143,7 @@ pub fn open(cx: &mut App) {
             is_movable: true,
             is_resizable: false,
             is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Opaque,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
         |window, cx| cx.new(|cx| QuickSearch::new(window, cx)),
@@ -155,7 +157,7 @@ pub fn open(cx: &mut App) {
         if let Some(hwnd) = crate::win32::hwnd_of(window) {
             opened_hwnd = hwnd;
             let scale = window.scale_factor().max(0.01);
-            crate::win32::set_rounded_corners(hwnd, scale);
+            crate::win32::set_rounded_corners_with(hwnd, scale, WINDOW_RADIUS);
             // 固定尺寸：去掉可调整大小的边框，鼠标贴边不会出现双箭头
             crate::win32::disable_resize(hwnd);
             // **把真实窗口尺寸按设置摆好**：`open_window` 的 bounds 只是「期望值」，
@@ -394,6 +396,8 @@ pub struct QuickSearch {
     /// 焦点在结果列表上（↓ 进去 / ↑ 或 Esc 回到输入框）。
     /// 回车只在**这里为真**时才执行 —— 中文输入法上屏按的回车不能算执行。
     list_focus: bool,
+    /// 已按哪个视口尺寸/缩放裁剪过 Win10 圆角区域
+    applied_round: Option<(u32, u32, u32)>,
     _observe: Option<gpui::Subscription>,
 }
 
@@ -436,6 +440,7 @@ impl QuickSearch {
             epoch: 0,
             ime_dirty: true,
             list_focus: false,
+            applied_round: None,
             _observe: Some(observe),
         };
         this.recompute(cx);
@@ -931,8 +936,31 @@ fn row_icon(row: &Row) -> gpui::AnyElement {
     )
 }
 
+impl QuickSearch {
+    /// Win10 下窗口区域裁剪不会随窗口缩放，客户区尺寸变了要按当前尺寸重裁一次；
+    /// 半径与根元素保持一致，避免右下角露直角白底。
+    fn sync_round_region(&mut self, window: &Window) {
+        let Some(hwnd) = crate::win32::hwnd_of(window) else {
+            return;
+        };
+        let viewport = window.viewport_size();
+        let scale = window.scale_factor().max(0.01);
+        let key = (
+            f32::from(viewport.width).round().max(0.0) as u32,
+            f32::from(viewport.height).round().max(0.0) as u32,
+            (scale * 100.0).round() as u32,
+        );
+        if key.0 == 0 || key.1 == 0 || self.applied_round == Some(key) {
+            return;
+        }
+        crate::win32::refresh_round_region_with(hwnd, scale, WINDOW_RADIUS);
+        self.applied_round = Some(key);
+    }
+}
+
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_round_region(window);
         let mode = self.mode;
         // 搜索记录是**浮层**，不动下面的结果列表（Everything 那种下拉）
         let history: Vec<String> = if self.show_history {
@@ -1218,7 +1246,7 @@ impl Render for QuickSearch {
             .bg(theme::surface_elevated())
             .border_1()
             .border_color(theme::border())
-            .rounded(px(10.))
+            .rounded(px(WINDOW_RADIUS))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
                 let Some((sx, sy, wx, wy, hwnd)) = this.moving else {
                     return;
