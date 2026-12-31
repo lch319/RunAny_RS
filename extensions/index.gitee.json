@@ -1,0 +1,108 @@
+{
+  "api": 1,
+  "extensions": [
+    {
+      "id": "runany.bing-search",
+      "name": "必应搜索",
+      "version": "1.0.0",
+      "author": "RunAny_RS",
+      "description": "把选中内容（或你填的关键词）丢给必应搜索",
+      "tags": [
+        "搜索",
+        "网络"
+      ],
+      "categories": [
+        "示例"
+      ],
+      "download": "https://gitee.com/lch319/RunAny_RS/raw/main/extensions/packages/runany.bing-search-1.0.0.zip",
+      "sha256": "2f1998ddc1b9230d9d454e0c94a35954a311284aa097222780171e420288dd1d",
+      "homepage": "https://gitee.com/lch319/RunAny_RS"
+    },
+    {
+      "id": "runany.hello-script",
+      "name": "脚本扩展示例",
+      "version": "1.0.0",
+      "author": "RunAny_RS",
+      "description": "Python 脚本示例：读上下文 JSON，输出提示并把结果写进剪贴板",
+      "tags": [
+        "脚本",
+        "示例"
+      ],
+      "categories": [
+        "示例"
+      ],
+      "download": "https://gitee.com/lch319/RunAny_RS/raw/main/extensions/packages/runany.hello-script-1.0.0.zip",
+      "sha256": "e2684c74c2ca0b6fbec978b9fc32316387f51b01710e7cfd034adfae62a2a34f",
+      "homepage": "https://gitee.com/lch319/RunAny_RS"
+    },
+    {
+      "id": "runany.multi-translate",
+      "name": "多引擎划词翻译",
+      "version": "1.1.1",
+      "author": "RunAny",
+      "description": "划词同时调用微软翻译、Google 翻译、Bilibili 翻译（Index-Translate）、DeepL、DeepLX 与有道词典，在结果卡片中逐引擎对比；也可不选文字直接打开卡片输入翻译。卡片内可直接修改原文与语言、朗读/复制、打开设置开关引擎、调整顺序、配置参数并添加自定义 OpenAI 兼容引擎。",
+      "tags": [
+        "翻译",
+        "划词",
+        "多引擎",
+        "微软",
+        "Google",
+        "Bilibili",
+        "DeepL",
+        "DeepLX",
+        "有道"
+      ],
+      "categories": [
+        "翻译",
+        "AI"
+      ],
+      "download": "https://gitee.com/lch319/RunAny_RS/raw/main/extensions/packages/runany.multi-translate-1.1.1.zip",
+      "sha256": "2ecf4c12ca69a6051bc669c1142d9a846043fd8a08035f2cb96d4eb176402422",
+      "min_version": "0.4.0",
+      "homepage": "https://gitee.com/lch319/RunAny_RS"
+    },
+    {
+      "id": "runany.pinyin",
+      "name": "汉字转拼音",
+      "version": "1.1.0",
+      "author": "RunAny",
+      "description": "把选中的中文转成拼音，可自由组合：保留或去掉声调、自定义音节分隔符（默认空格，可设 _ - · / 等任意字符）、完整拼音或仅首字母、首字母大小写、全部大写、直接粘贴替换或仅复制到剪贴板。标点、数字、英文等非汉字字符原样保留，常见多音字按常用词自动判断。",
+      "tags": [
+        "文本",
+        "拼音",
+        "中文",
+        "转换",
+        "划词"
+      ],
+      "categories": [
+        "转换",
+        "文本"
+      ],
+      "download": "https://gitee.com/lch319/RunAny_RS/raw/main/extensions/packages/runany.pinyin-1.1.0.zip",
+      "sha256": "e538a1e036662f33a0216eb4e4d4750bf6ae3129e3ab4e96e38ed0bc6d1571f4",
+      "min_version": "0.4.0",
+      "homepage": "https://gitee.com/lch319/RunAny_RS"
+    },
+    {
+      "id": "runany.rmb-uppercase",
+      "name": "人民币大写",
+      "version": "1.0.0",
+      "author": "RunAny",
+      "description": "把选中的金额转换为规范人民币大写（如 12345.67 → 壹万贰仟叁佰肆拾伍元陆角柒分）。参数可选：复制到剪贴板 / 粘贴到前台 / 弹出卡片（默认不置顶，卡片里提供「置顶」按钮，置顶后失焦不消失，还能改金额重算）。",
+      "tags": [
+        "金额",
+        "人民币",
+        "大写",
+        "财务",
+        "转换"
+      ],
+      "categories": [
+        "转换",
+        "财务"
+      ],
+      "download": "https://gitee.com/lch319/RunAny_RS/raw/main/extensions/packages/runany.rmb-uppercase-1.0.0.zip",
+      "sha256": "b527856c188733a8f6e6983ca2224834be0f5000875a4db30a36a6d0463b81ca",
+      "homepage": "https://gitee.com/lch319/RunAny_RS"
+    }
+  ]
+}

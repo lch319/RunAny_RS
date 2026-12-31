@@ -41,7 +41,7 @@ impl Ask {
     fn ok_label(&self) -> &'static str {
         match self {
             Ask::DeleteItems(_) | Ask::DeleteScripts(_) => crate::i18n::t("删除"),
-            Ask::DownloadUpdate { .. } => crate::i18n::t("下载"),
+            Ask::DownloadUpdate { .. } => crate::i18n::t("下载并更新"),
             Ask::DeleteExtension { .. } => crate::i18n::t("卸载"),
             Ask::EnableExtension { .. } => crate::i18n::t("启用"),
         }
@@ -59,7 +59,13 @@ impl Ask {
                 }
             }
             Ask::DownloadUpdate { version, .. } => {
-                format!("发现新版本 {}，现在下载吗？", version)
+                if crate::i18n::is_english() {
+                    format!(
+                        "Version {version} is available. Download it, replace the current program and restart?"
+                    )
+                } else {
+                    format!("发现新版本 {version}，是否下载安装包并自动替换当前程序、重启生效？")
+                }
             }
             Ask::DeleteExtension { name, .. } => {
                 if crate::i18n::is_english() {
@@ -284,10 +290,9 @@ impl Render for Confirm {
 /// 真正执行。
 fn run(ask: Ask, cx: &mut App) {
     match ask {
-        Ask::DownloadUpdate { url, .. } => {
-            // 交给浏览器下载：自己下载再替换运行中的 exe 要写一堆「改名-重启」的
-            // 逻辑，失败率高（杀软会拦），先让用户拿到文件最稳。
-            crate::win32::open_url(&url);
+        Ask::DownloadUpdate { version, url } => {
+            // 直接下载发布包 zip，解压后写脚本等当前进程退出再替换 exe / Everything64.dll 并重启
+            crate::update::download_and_install(version, url, cx);
         }
         Ask::DeleteScripts(list) => {
             for (name, path) in list {

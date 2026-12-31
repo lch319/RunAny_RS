@@ -1959,6 +1959,9 @@ pub struct MenuSettings {
     /// 进「关于」页时自动检查一次更新
     #[serde(default = "default_true")]
     pub check_updates: bool,
+    /// 检查 / 下载更新走哪个源：智能判断 / Gitee / GitHub
+    #[serde(default)]
+    pub update_source: UpdateSource,
     /// 最近运行的记录（新的在前，最多留几十条；显示时再按 limit 截）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_items: Vec<RecentTrack>,
@@ -3008,6 +3011,51 @@ pub enum Language {
     English,
 }
 
+/// 更新来源。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdateSource {
+    /// 智能判断：同时尝试 Gitee 与 GitHub，哪个能拿到更新就用哪个，并优先较新版本
+    #[default]
+    Auto,
+    /// 只走 Gitee 国内镜像
+    Gitee,
+    /// 只走 GitHub
+    GitHub,
+}
+
+impl UpdateSource {
+    pub const ALL: [UpdateSource; 3] = [
+        UpdateSource::Auto,
+        UpdateSource::Gitee,
+        UpdateSource::GitHub,
+    ];
+
+    pub fn code(self) -> u32 {
+        match self {
+            UpdateSource::Auto => 0,
+            UpdateSource::Gitee => 1,
+            UpdateSource::GitHub => 2,
+        }
+    }
+
+    pub fn from_code(code: u32) -> Self {
+        match code {
+            1 => UpdateSource::Gitee,
+            2 => UpdateSource::GitHub,
+            _ => UpdateSource::Auto,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        crate::i18n::t(match self {
+            UpdateSource::Auto => "智能判断",
+            UpdateSource::Gitee => "Gitee",
+            UpdateSource::GitHub => "GitHub",
+        })
+    }
+}
+
 impl Language {
     pub const ALL: [Language; 2] = [Language::Chinese, Language::English];
 
@@ -3164,6 +3212,7 @@ impl MenuSettings {
             autostart: AutostartSettings::default(),
             block: BlockSettings::default(),
             check_updates: true,
+            update_source: UpdateSource::Auto,
             language: Language::default(),
             recent_items: Vec::new(),
             menu_profile: String::new(),

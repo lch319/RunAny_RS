@@ -30,9 +30,38 @@ use crate::settings::{ActionKind, BuiltinAction};
 /// 当前支持的 manifest API 版本。
 pub const API_VERSION: u32 = 1;
 
-/// 默认的在线索引地址（GitHub 仓库里的 `extensions/index.json`）。
-pub const DEFAULT_INDEX_URL: &str =
+/// 默认的在线索引地址：GitHub 主源。
+pub const GITHUB_INDEX_URL: &str =
     "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/index.json";
+/// 国内镜像源：Gitee 仓库里的 `extensions/index.gitee.json`（下载地址也指向 Gitee）。
+pub const GITEE_INDEX_URL: &str =
+    "https://gitee.com/lch319/RunAny_RS/raw/main/extensions/index.gitee.json";
+
+/// 在线扩展索引地址的一条来源（用户可以自由启用 / 停用 / 添加多条）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexSource {
+    pub url: String,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+/// 内置的两条默认索引源：GitHub + Gitee（国内网络访问不了 GitHub 时自动靠 Gitee）。
+pub fn default_index_sources() -> Vec<IndexSource> {
+    vec![
+        IndexSource {
+            url: GITHUB_INDEX_URL.to_string(),
+            enabled: true,
+        },
+        IndexSource {
+            url: GITEE_INDEX_URL.to_string(),
+            enabled: true,
+        },
+    ]
+}
 
 /// 压缩包最大大小（字节）。
 const MAX_ZIP_BYTES: usize = 16 * 1024 * 1024;
@@ -935,7 +964,11 @@ struct StateFile {
     extensions: BTreeMap<String, StoredExt>,
     #[serde(default)]
     dev_mode: bool,
+    /// 多索引源（新版）；为空时回退到旧版的单 `index_url` 或内置 GitHub + Gitee。
     #[serde(default)]
+    index_sources: Vec<IndexSource>,
+    /// 旧版单索引地址，仅用于老配置迁移；迁移后保存会清空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     index_url: String,
 }
 
@@ -1286,19 +1319,49 @@ pub fn set_dev_mode(on: bool) -> Result<(), String> {
     save_state(&state)
 }
 
-/// 在线扩展索引地址（空 = 用默认 GitHub 地址）。
-pub fn index_url() -> String {
-    let custom = load_state().index_url;
-    if custom.trim().is_empty() {
-        DEFAULT_INDEX_URL.to_string()
-    } else {
-        custom.trim().to_string()
+fn normalized_index_sources(raw: &[IndexSource]) -> Vec<IndexSource> {
+    let mut out: Vec<IndexSource> = Vec::new();
+    for source in raw {
+        let url = source.url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        if out.iter().any(|known| known.url.eq_ignore_ascii_case(url)) {
+            continue;
+        }
+        out.push(IndexSource {
+            url: url.to_string(),
+            enabled: source.enabled,
+        });
     }
+    out
 }
 
-pub fn set_index_url(url: &str) -> Result<(), String> {
+/// 当前生效的索引源列表（含启用 / 停用状态）。
+///
+/// 老配置只有单个 `index_url`：保留它作为额外启用源，同时补上内置 GitHub + Gitee，
+/// 这样老用户自定义的地址不会丢，也能立即享受到双源容错。
+pub fn index_sources() -> Vec<IndexSource> {
+    let state = load_state();
+    if !state.index_sources.is_empty() {
+        return normalized_index_sources(&state.index_sources);
+    }
+    let mut out = default_index_sources();
+    let legacy = state.index_url.trim();
+    if !legacy.is_empty() && legacy != GITHUB_INDEX_URL && legacy != GITEE_INDEX_URL {
+        out.push(IndexSource {
+            url: legacy.to_string(),
+            enabled: true,
+        });
+    }
+    normalized_index_sources(&out)
+}
+
+/// 保存多索引源列表（清空旧版单地址字段）。
+pub fn set_index_sources(sources: &[IndexSource]) -> Result<(), String> {
     let mut state = load_state();
-    state.index_url = url.trim().to_string();
+    state.index_sources = normalized_index_sources(sources);
+    state.index_url = String::new();
     save_state(&state)
 }
 
@@ -2539,6 +2602,54 @@ pub fn fetch_index(url: &str) -> Result<Vec<IndexEntry>, String> {
         return Err(format!("在线索引返回 HTTP {status}"));
     }
     parse_index(&bytes)
+}
+
+fn source_host_label(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or(url)
+        .to_string()
+}
+
+/// 按启用状态并发/逐个拉取多个索引源并合并结果（同一扩展 id 取版本更新的那条）。
+///
+/// 只要有一个源成功就返回合并后的列表；全部失败才报错，并列出每个源的失败原因。
+pub fn fetch_index_sources(sources: &[IndexSource]) -> Result<Vec<IndexEntry>, String> {
+    let enabled: Vec<&IndexSource> = sources
+        .iter()
+        .filter(|source| source.enabled && !source.url.trim().is_empty())
+        .collect();
+    if enabled.is_empty() {
+        return Err("没有启用任何在线索引地址".into());
+    }
+    let mut merged: Vec<IndexEntry> = Vec::new();
+    let mut ok_count = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+    for source in enabled {
+        let url = source.url.trim();
+        match fetch_index(url) {
+            Ok(entries) => {
+                ok_count += 1;
+                for entry in entries {
+                    if let Some(existing) = merged.iter_mut().find(|item| item.id == entry.id) {
+                        if version_newer(&entry.version, &existing.version) {
+                            *existing = entry;
+                        }
+                    } else {
+                        merged.push(entry);
+                    }
+                }
+            }
+            Err(err) => errors.push(format!("{}：{err}", source_host_label(url))),
+        }
+    }
+    if ok_count == 0 {
+        return Err(errors.join("；"));
+    }
+    Ok(merged)
 }
 
 /// 在线安装 / 更新一个条目（阻塞；校验 sha256）。

@@ -1,0 +1,79 @@
+{
+  "id": "runany.pinyin",
+  "name": {
+    "zh-CN": "汉字转拼音",
+    "en": "Chinese to Pinyin"
+  },
+  "version": "1.1.0",
+  "api": 1,
+  "author": "RunAny",
+  "description": {
+    "zh-CN": "把选中的中文转成拼音，可自由组合：保留或去掉声调、自定义音节分隔符（默认空格，可设 _ - · / 等任意字符）、完整拼音或仅首字母、首字母大小写、全部大写、直接粘贴替换或仅复制到剪贴板。标点、数字、英文等非汉字字符原样保留，常见多音字按常用词自动判断。",
+    "en": "Convert selected Chinese text into pinyin with freely combinable options: tone marks on/off, a customizable syllable separator (space by default; any character such as _ or -), full syllables or initials only, uppercase initials, all letters uppercase, and paste-replace or copy-only output. Punctuation, numbers, English and other non-Chinese characters are preserved. Common polyphonic words are resolved by phrase lookup."
+  },
+  "icon": "text:拼",
+  "tags": ["文本", "拼音", "中文", "转换", "划词"],
+  "permissions": ["clipboard"],
+  "provides": ["汉字转拼音：完整拼音 / 首字母，声调、分隔符、大小写、复制 / 粘贴可自由组合"],
+  "grabSelection": true,
+  "after": "auto",
+  "options": [],
+  "params": [
+    {
+      "key": "mode",
+      "label": "运行方式",
+      "type": "select",
+      "default": "card",
+      "options": [
+        { "value": "card", "label": "弹出卡片（在卡片里自由组合选项）" },
+        { "value": "direct", "label": "不弹卡片，按下面选项直接复制 / 粘贴" }
+      ]
+    },
+    {
+      "key": "tones",
+      "label": "保留声调（仅完整拼音生效）",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "separator",
+      "label": "拼音分隔符（仅完整拼音生效）",
+      "type": "text",
+      "default": " ",
+      "placeholder": "默认空格；可填 _ - 等；留空回退空格，填 none 表示不隔开"
+    },
+    {
+      "key": "initials",
+      "label": "仅转换拼音首字母（关闭则完整拼音）",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "initialUpper",
+      "label": "首字母大写（仅首字母模式生效）",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "allUpper",
+      "label": "所有拼音字母全部大写",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "output",
+      "label": "输出动作",
+      "type": "select",
+      "default": "copy",
+      "options": [
+        { "value": "copy", "label": "仅复制到剪贴板" },
+        { "value": "paste", "label": "直接粘贴到目标位置（替换选中）" }
+      ]
+    }
+  ],
+  "script": {
+    "runtime": "js",
+    "main": "main.js",
+    "timeout_ms": 5000
+  }
+}

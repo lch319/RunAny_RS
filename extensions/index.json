@@ -62,6 +62,28 @@
       "homepage": "https://github.com/lch319/RunAny_RS"
     },
     {
+      "id": "runany.pinyin",
+      "name": "汉字转拼音",
+      "version": "1.1.0",
+      "author": "RunAny",
+      "description": "把选中的中文转成拼音，可自由组合：保留或去掉声调、自定义音节分隔符（默认空格，可设 _ - · / 等任意字符）、完整拼音或仅首字母、首字母大小写、全部大写、直接粘贴替换或仅复制到剪贴板。标点、数字、英文等非汉字字符原样保留，常见多音字按常用词自动判断。",
+      "tags": [
+        "文本",
+        "拼音",
+        "中文",
+        "转换",
+        "划词"
+      ],
+      "categories": [
+        "转换",
+        "文本"
+      ],
+      "download": "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/packages/runany.pinyin-1.1.0.zip",
+      "sha256": "e538a1e036662f33a0216eb4e4d4750bf6ae3129e3ab4e96e38ed0bc6d1571f4",
+      "min_version": "0.4.0",
+      "homepage": "https://github.com/lch319/RunAny_RS"
+    },
+    {
       "id": "runany.rmb-uppercase",
       "name": "人民币大写",
       "version": "1.0.0",

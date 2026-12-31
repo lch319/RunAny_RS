@@ -986,11 +986,12 @@ pub struct SettingsView {
     plugin_sort_desc: bool,
     /// 插件页底部那行提示（导入结果之类）
     plugin_msg: Option<String>,
-    /// 扩展中心页：在线列表搜索框 / 新建模板的名字 / 在线索引地址
+    /// 扩展中心页：在线列表搜索框 / 新建模板的名字
     ext_search: Entity<TextInput>,
     _ext_search_sub: Subscription,
     ext_new_name: Entity<TextInput>,
-    ext_index_input: Entity<TextInput>,
+    /// 在线索引源列表的签名（管理索引地址窗口改了配置后用来触发放回重载）
+    ext_sources_sig: String,
     /// 在线索引拉回来的条目
     ext_online: Vec<crate::extensions::IndexEntry>,
     ext_online_state: ExtOnlineState,
@@ -1585,7 +1586,7 @@ impl SettingsView {
         let block_input =
             cx.new(|cx| TextInput::new(String::new(), crate::i18n::t("DNF.exe 或完整路径"), 11.5, cx));
 
-        // 扩展中心页的几个输入框（搜索在线列表 / 新模板名字 / 在线索引地址）
+        // 扩展中心页的几个输入框（搜索在线列表 / 新模板名字）
         let ext_search = cx.new(|cx| {
             TextInput::new(String::new(), crate::i18n::t("搜索扩展：名字、作者、简介…"), 11.5, cx)
         });
@@ -1594,14 +1595,6 @@ impl SettingsView {
             TextInput::new(
                 String::new(),
                 crate::i18n::t("新扩展名（英文，如 my-search）"),
-                11.5,
-                cx,
-            )
-        });
-        let ext_index_input = cx.new(|cx| {
-            TextInput::new(
-                crate::extensions::index_url(),
-                crate::extensions::DEFAULT_INDEX_URL,
                 11.5,
                 cx,
             )
@@ -1728,7 +1721,7 @@ impl SettingsView {
             ext_search,
             _ext_search_sub: ext_search_sub,
             ext_new_name,
-            ext_index_input,
+            ext_sources_sig: Self::index_sources_sig(&crate::extensions::index_sources()),
             ext_online: Vec::new(),
             ext_online_state: ExtOnlineState::Idle,
             ext_online_auto: false,
@@ -11590,19 +11583,14 @@ impl SettingsView {
         if self.ext_online_state == ExtOnlineState::Loading {
             return;
         }
-        let typed = self.ext_index_input.read(cx).text().trim().to_string();
-        let _ = crate::extensions::set_index_url(&typed);
-        let url = if typed.is_empty() {
-            crate::extensions::DEFAULT_INDEX_URL.to_string()
-        } else {
-            typed
-        };
+        let sources = crate::extensions::index_sources();
+        self.ext_sources_sig = Self::index_sources_sig(&sources);
         self.ext_online_state = ExtOnlineState::Loading;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::extensions::fetch_index(&url) })
+                .spawn(async move { crate::extensions::fetch_index_sources(&sources) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
@@ -11844,16 +11832,53 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// 扩展中心：顶部页签切换「已安装 / 在线扩展」，带搜索、分类筛选与一键全部更新；
+    /// 在线索引源列表签名：用来发现「管理索引地址」窗口改了配置，好让在线页重载。
+fn index_sources_sig(sources: &[crate::extensions::IndexSource]) -> String {
+    sources
+        .iter()
+        .map(|source| {
+            format!(
+                "{}|{}",
+                if source.enabled { "1" } else { "0" },
+                source.url.trim()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn notify_settings_view(cx: &mut App) {
+    if let Some(view) = cx
+        .try_global::<SettingsViewHandle>()
+        .map(|handle| handle.0.clone())
+    {
+        let _ = view.update(cx, |_view, cx| cx.notify());
+    }
+}
+
+/// 扩展中心：顶部页签切换「已安装 / 在线扩展」，带搜索、分类筛选与一键全部更新；
     /// 下方（仅已安装页签）保留开发者模板、AI 提示词、最近运行与 manifest 速查。
     fn extensions_page(&mut self, settings: &MenuSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::extensions as ext;
 
+        let current_sources = ext::index_sources();
+        let current_sig = Self::index_sources_sig(&current_sources);
+        let sources_changed = current_sig != self.ext_sources_sig;
+        if sources_changed {
+            self.ext_sources_sig = current_sig;
+            self.ext_online.clear();
+            self.ext_online_state = ExtOnlineState::Idle;
+        }
+        let mut need_online_load = false;
         if !self.ext_online_auto {
             self.ext_online_auto = true;
-            if matches!(self.ext_online_state, ExtOnlineState::Idle) {
-                self.load_extensions_online(cx);
-            }
+            need_online_load = true;
+        }
+        if sources_changed {
+            need_online_load = true;
+        }
+        if need_online_load && !matches!(self.ext_online_state, ExtOnlineState::Loading) {
+            self.load_extensions_online(cx);
         }
 
         let root_text = ext::root_dir()
@@ -12593,7 +12618,19 @@ impl SettingsView {
                 ));
                 rows.push(search_row.into_any_element());
 
-                // 索引地址（商店源）
+                // 索引地址（多源管理入口，点开类似订阅管理窗口）
+                let enabled_sources = current_sources
+                    .iter()
+                    .filter(|source| source.enabled && !source.url.trim().is_empty())
+                    .count();
+                let manage_label = if crate::i18n::is_english() {
+                    format!("Manage index addresses ({enabled_sources}/{})", current_sources.len())
+                } else {
+                    format!(
+                        "管理索引地址（已启用 {enabled_sources}/{}）",
+                        current_sources.len()
+                    )
+                };
                 rows.push(
                     div()
                         .flex()
@@ -12612,15 +12649,35 @@ impl SettingsView {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .h(px(26.))
-                                .px(px(7.))
                                 .flex()
-                                .items_center()
-                                .rounded(px(7.))
-                                .bg(theme::surface_sunken())
-                                .border_1()
-                                .border_color(theme::border_strong())
-                                .child(self.ext_index_input.clone()),
+                                .child(
+                                    div()
+                                        .id("ext-manage-index-sources")
+                                        .h(px(26.))
+                                        .px(px(10.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .rounded(px(7.))
+                                        .bg(theme::surface_elevated())
+                                        .border_1()
+                                        .border_color(theme::border_strong())
+                                        .text_size(px(10.5))
+                                        .text_color(theme::ui_text_secondary())
+                                        .cursor_pointer()
+                                        .hover(|style| {
+                                            style.border_color(theme::accent())
+                                        })
+                                        .on_click(cx.listener(
+                                            |_this, _: &ClickEvent, window, cx| {
+                                                open_index_sources(cx);
+                                                window.refresh();
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(gpui::svg().path("icons/folder.svg").size(px(12.)))
+                                        .child(manage_label),
+                                ),
                         )
                         .into_any_element(),
                 );
@@ -12665,7 +12722,7 @@ impl SettingsView {
                                                 .text_size(px(10.))
                                                 .text_color(theme::ui_text_tertiary())
                                                 .child(crate::i18n::t(
-                                                    "检查上面的「索引地址」后点右边的刷新按钮重试；离线时也可以用「已安装」页签里的导入 zip / 文件夹安装",
+                                                    "点上面的「管理索引地址」检查启用的索引地址后重试；离线时也可以用「已安装」页签里的导入 zip / 文件夹安装",
                                                 )),
                                         ),
                                 )
@@ -13456,13 +13513,60 @@ impl SettingsView {
                 format!("已是最新（v{}）", crate::update::current()),
                 theme::ui_text_tertiary(),
             ),
-            crate::update::State::Newer { version, .. } => (
-                format!("发现新版本 {version}，点右边去下载"),
+            crate::update::State::Newer { version, source, .. } => (
+                format!(
+                    "发现新版本 {version}（来自 {source}），点右边可直接下载并更新"
+                ),
                 theme::accent(),
             ),
             crate::update::State::Failed(err) => (err.clone(), theme::danger()),
         };
+        let install_state = crate::update::install_state();
         let mut update_rows = vec![
+            div()
+                .px(px(9.))
+                .py(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme::text_primary())
+                                .child(crate::i18n::t("更新来源")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(theme::ui_text_tertiary())
+                                .child(crate::i18n::t(
+                                    "智能判断会同时检查 Gitee 与 GitHub，优先较新版本；版本相同时优先 Gitee",
+                                )),
+                        ),
+                )
+                .child(segmented(
+                    "about-update-source",
+                    &[(0, "智能判断"), (1, "Gitee"), (2, "GitHub")],
+                    settings.update_source.code(),
+                    cx.listener(|_this, value: &u32, window, cx| {
+                        let next = crate::settings::UpdateSource::from_code(*value);
+                        crate::settings::update(cx, move |settings| {
+                            settings.update_source = next;
+                        });
+                        crate::update::reset();
+                        crate::update::check(cx, false);
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
             div()
                 .id("about-auto-update")
                 .px(px(9.))
@@ -13505,7 +13609,7 @@ impl SettingsView {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(0.))
                         .truncate()
                         .text_size(px(10.5))
                         .text_color(status_color)
@@ -13513,33 +13617,108 @@ impl SettingsView {
                 )
                 .into_any_element(),
         ];
-        if let crate::update::State::Newer { url, .. } = &update_state {
-            let url = url.clone();
-            update_rows.push(
-                div()
-                    .id("about-download")
-                    .px(px(9.))
-                    .py(px(7.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme::surface_hover()))
-                    .on_click(move |_event, _window, cx: &mut gpui::App| {
-                        let step = settings::ActionStep::new(
-                            settings::ActionKind::Url,
-                            url.clone(),
-                        );
-                        let _ = crate::popup::test_run_step(cx, &step);
-                    })
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme::accent())
-                            .child(crate::i18n::t("打开下载页")),
-                    )
-                    .into_any_element(),
-            );
+        match (&install_state, &update_state) {
+            (
+                crate::update::InstallState::Downloading { version },
+                _,
+            ) => {
+                update_rows.push(
+                    div()
+                        .px(px(9.))
+                        .py(px(7.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(11.))
+                        .text_color(theme::accent())
+                        .child(format!(
+                            "正在下载更新包 v{}…下载完成后会自动替换程序并重启，请稍候",
+                            version.trim_start_matches(['v', 'V'])
+                        ))
+                        .into_any_element(),
+                );
+            }
+            (
+                crate::update::InstallState::Applying { version },
+                _,
+            ) => {
+                update_rows.push(
+                    div()
+                        .px(px(9.))
+                        .py(px(7.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(11.))
+                        .text_color(theme::accent())
+                        .child(format!(
+                            "正在替换程序并重启 v{}…",
+                            version.trim_start_matches(['v', 'V'])
+                        ))
+                        .into_any_element(),
+                );
+            }
+            (
+                crate::update::InstallState::Failed(err),
+                crate::update::State::Newer { .. },
+            ) => {
+                update_rows.push(
+                    div()
+                        .px(px(9.))
+                        .py(px(7.))
+                        .text_size(px(10.5))
+                        .text_color(theme::danger())
+                        .child(format!(
+                            "{}：{err}",
+                            crate::i18n::t("更新失败，可以重试")
+                        ))
+                        .into_any_element(),
+                );
+            }
+            _ => {}
+        }
+        if let crate::update::State::Newer { version, url, .. } = &update_state {
+            if !matches!(
+                install_state,
+                crate::update::InstallState::Downloading { .. }
+                    | crate::update::InstallState::Applying { .. }
+            ) {
+                let version = version.clone();
+                let url = url.clone();
+                let retry = matches!(install_state, crate::update::InstallState::Failed(_));
+                let label = if retry {
+                    crate::i18n::t("重新下载并更新（自动替换并重启）")
+                } else {
+                    crate::i18n::t("下载并更新（自动替换并重启）")
+                };
+                update_rows.push(
+                    div()
+                        .id("about-download")
+                        .px(px(9.))
+                        .py(px(7.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::surface_hover()))
+                        .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
+                            crate::update::download_and_install(
+                                version.clone(),
+                                url.clone(),
+                                cx,
+                            );
+                            window.refresh();
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme::accent())
+                                .child(label),
+                        )
+                        .into_any_element(),
+                );
+            }
         }
 
         // ---- 交流群（二维码图片编译进 exe，离线也能显示）----
@@ -13639,7 +13818,7 @@ impl SettingsView {
                 "使用问题 / 建议 / 新版本进展",
                 vec![qq_block],
             ),
-            section("更新", "问 GitHub 上的最新 release", update_rows),
+            section("更新", "检查 GitHub / Gitee 上的最新 release，并自动下载替换更新", update_rows),
             section(
                 "命令行调用",
                 "给快捷方式 / 任务计划 / 别的程序用；已经有实例在跑时会把命令转给它，不重启",
@@ -16193,6 +16372,459 @@ impl Render for ExtOptionsView {
                         crate::i18n::t("完成"),
                         cx.listener(|_this, _: &ClickEvent, window, _cx| {
                             window.remove_window();
+                        }),
+                    )),
+            )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 扩展中心 →「管理索引地址」独立弹窗（类似订阅管理）
+// ---------------------------------------------------------------------------
+
+struct OpenedIndexSources {
+    handle: AnyWindowHandle,
+    entity: Entity<IndexSourcesView>,
+}
+
+thread_local! {
+    static INDEX_SOURCES_HANDLE: RefCell<Option<OpenedIndexSources>> = const { RefCell::new(None) };
+}
+
+/// 打开（或聚焦）在线扩展多索引源管理窗口。
+fn open_index_sources(cx: &mut App) {
+    if let Some((handle, entity)) = INDEX_SOURCES_HANDLE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|open| (open.handle, open.entity.clone()))
+    }) {
+        let alive = handle
+            .update(cx, |_view, window, _cx| {
+                window.activate_window();
+            })
+            .is_ok();
+        if alive {
+            let _ = entity.update(cx, |_view, cx| cx.notify());
+            return;
+        }
+        INDEX_SOURCES_HANDLE.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    let bounds = Bounds::centered(None, size(px(680.), px(480.)), cx);
+    let hwnd_cell: Rc<Cell<Option<isize>>> = Rc::new(Cell::new(None));
+    let held = hwnd_cell.clone();
+    let before = crate::win32::zed_window_handles();
+    let entity_slot: Rc<RefCell<Option<Entity<IndexSourcesView>>>> =
+        Rc::new(RefCell::new(None));
+    let entity_slot_in = entity_slot.clone();
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(chrome::titlebar(crate::i18n::t("管理索引地址"))),
+            window_decorations: Some(WindowDecorations::Client),
+            kind: WindowKind::Normal,
+            is_resizable: true,
+            is_movable: true,
+            window_min_size: Some(size(px(520.), px(340.))),
+            focus: true,
+            show: true,
+            window_background: WindowBackgroundAppearance::Opaque,
+            ..Default::default()
+        },
+        move |_window, cx| {
+            let entity =
+                cx.new(|cx| IndexSourcesView::new(hwnd_cell.clone(), cx));
+            *entity_slot_in.borrow_mut() = Some(entity.clone());
+            entity
+        },
+    );
+    if let Ok(handle) = opened {
+        let any: AnyWindowHandle = handle.into();
+        if let Some(hwnd) = crate::win32::zed_window_handles()
+            .into_iter()
+            .find(|candidate| !before.contains(candidate))
+        {
+            held.set(Some(hwnd));
+            crate::chrome::apply(hwnd);
+        }
+        if let Some(entity) = entity_slot.borrow().clone() {
+            INDEX_SOURCES_HANDLE.with(|slot| {
+                *slot.borrow_mut() = Some(OpenedIndexSources { handle: any, entity });
+            });
+        }
+    }
+}
+
+struct IndexSourceRow {
+    enabled: bool,
+    input: Entity<TextInput>,
+}
+
+struct IndexSourcesView {
+    rows: Vec<IndexSourceRow>,
+    new_input: Entity<TextInput>,
+    chrome: Chrome,
+    scroll: ScrollHandle,
+    message: Option<String>,
+    message_error: bool,
+}
+
+impl IndexSourcesView {
+    fn new(hwnd: Rc<Cell<Option<isize>>>, cx: &mut Context<Self>) -> Self {
+        let rows = crate::extensions::index_sources()
+            .into_iter()
+            .map(|source| {
+                let input = cx.new(|cx| {
+                    TextInput::new(
+                        source.url,
+                        crate::i18n::t("索引地址 URL（https:// 或 http:// 开头）"),
+                        11.,
+                        cx,
+                    )
+                });
+                IndexSourceRow {
+                    enabled: source.enabled,
+                    input,
+                }
+            })
+            .collect();
+        let new_input = cx.new(|cx| {
+            TextInput::new(
+                String::new(),
+                crate::i18n::t("添加索引地址（https:// 或 http:// 开头）"),
+                11.,
+                cx,
+            )
+        });
+        Self {
+            rows,
+            new_input,
+            chrome: Chrome::new(hwnd),
+            scroll: ScrollHandle::new(),
+            message: None,
+            message_error: false,
+        }
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("index-sources-header")
+            .h(px(38.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(8.))
+            .border_b_1()
+            .border_color(theme::border())
+            .bg(theme::surface())
+            .child(
+                chrome::drag_area("index-sources-titlebar", &self.chrome)
+                    .flex_1()
+                    .min_w_0()
+                    .child(chrome::title_row(
+                        true,
+                        crate::i18n::t("管理索引地址").to_string(),
+                    )),
+            )
+            .child(chrome::caption_button_action(
+                "✕",
+                "index-sources-close",
+                cx,
+                |_this, _: &ClickEvent, window, _cx| window.remove_window(),
+            ))
+            .into_any_element()
+    }
+
+    fn persist(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut sources: Vec<crate::extensions::IndexSource> = Vec::new();
+        for row in &self.rows {
+            let url = row.input.read(cx).text().trim().to_string();
+            if url.is_empty() {
+                continue;
+            }
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                self.message = Some(format!(
+                    "{}：{url}",
+                    crate::i18n::t("地址需以 http:// 或 https:// 开头")
+                ));
+                self.message_error = true;
+                return false;
+            }
+            sources.push(crate::extensions::IndexSource {
+                url,
+                enabled: row.enabled,
+            });
+        }
+        match crate::extensions::set_index_sources(&sources) {
+            Ok(()) => {
+                self.message = Some(crate::i18n::t("已保存").to_string());
+                self.message_error = false;
+                SettingsView::notify_settings_view(cx);
+                true
+            }
+            Err(err) => {
+                self.message = Some(format!("{}：{err}", crate::i18n::t("保存失败")));
+                self.message_error = true;
+                false
+            }
+        }
+    }
+}
+
+impl Render for IndexSourcesView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div()
+            .id("index-sources-body")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .px(px(14.))
+            .py(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(7.));
+        body = body.child(
+            div()
+                .text_size(px(10.5))
+                .line_height(px(16.))
+                .text_color(theme::ui_text_tertiary())
+                .child(crate::i18n::t(
+                    "可以添加任意多个在线扩展索引地址；只拉取已启用的地址并自动合并，某个地址失效时其他地址照常可用。",
+                )),
+        );
+        if self.rows.is_empty() {
+            body = body.child(
+                div()
+                    .px(px(10.))
+                    .py(px(10.))
+                    .rounded(px(8.))
+                    .bg(theme::surface_elevated())
+                    .border_1()
+                    .border_color(theme::border())
+                    .text_size(px(11.))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(crate::i18n::t("还没有索引地址，可在下面添加")),
+            );
+        }
+        for index in 0..self.rows.len() {
+            let enabled = self.rows[index].enabled;
+            let input = self.rows[index].input.clone();
+            let row = div()
+                .id(SharedString::from(format!("index-source-row-{index}")))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(theme::surface_elevated())
+                .border_1()
+                .border_color(theme::border())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(28.))
+                        .px(px(7.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(7.))
+                        .bg(theme::surface_sunken())
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .child(input),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("index-source-toggle-{index}")))
+                        .flex_none()
+                        .cursor_pointer()
+                        .tooltip_show_delay(std::time::Duration::from_millis(HOVER_TIP_DELAY_MS))
+                        .tooltip(hover_tip(crate::i18n::t("启用 / 停用")))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if let Some(row) = this.rows.get_mut(index) {
+                                row.enabled = !row.enabled;
+                            }
+                            this.persist(cx);
+                            window.refresh();
+                            cx.notify();
+                        }))
+                        .child(switch(enabled)),
+                )
+                .child(ext_icon_button(
+                    format!("index-source-delete-{index}"),
+                    "icons/trash.svg",
+                    crate::i18n::t("删除"),
+                    true,
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if this.rows.len() <= 1 {
+                            this.message = Some(
+                                crate::i18n::t("至少保留一个索引地址（可以停用）").to_string(),
+                            );
+                            this.message_error = true;
+                        } else if index < this.rows.len() {
+                            this.rows.remove(index);
+                            this.persist(cx);
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ));
+            body = body.child(row);
+        }
+
+        let add_row = div()
+            .mt(px(4.))
+            .pt(px(9.))
+            .border_t_1()
+            .border_color(theme::border())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.))
+                    .bg(theme::surface_sunken())
+                    .border_1()
+                    .border_color(theme::border_strong())
+                    .child(self.new_input.clone()),
+            )
+            .child(ext_action_button(
+                "index-source-add",
+                crate::i18n::t("添加"),
+                true,
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    let url = this.new_input.read(cx).text().trim().to_string();
+                    if url.is_empty() {
+                        this.message = Some(crate::i18n::t("请先填写索引地址").to_string());
+                        this.message_error = true;
+                        window.refresh();
+                        cx.notify();
+                        return;
+                    }
+                    if !(url.starts_with("https://") || url.starts_with("http://")) {
+                        this.message = Some(crate::i18n::t(
+                            "地址需以 http:// 或 https:// 开头",
+                        ).to_string());
+                        this.message_error = true;
+                        window.refresh();
+                        cx.notify();
+                        return;
+                    }
+                    if this
+                        .rows
+                        .iter()
+                        .any(|row| row.input.read(cx).text().trim().eq_ignore_ascii_case(&url))
+                    {
+                        this.message = Some(crate::i18n::t("这个地址已经在列表里了").to_string());
+                        this.message_error = true;
+                        window.refresh();
+                        cx.notify();
+                        return;
+                    }
+                    let input = cx.new(|cx| {
+                        TextInput::new(
+                            url,
+                            crate::i18n::t("索引地址 URL（https:// 或 http:// 开头）"),
+                            11.,
+                            cx,
+                        )
+                    });
+                    this.rows.push(IndexSourceRow {
+                        enabled: true,
+                        input,
+                    });
+                    this.new_input
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    this.persist(cx);
+                    window.refresh();
+                    cx.notify();
+                }),
+            ));
+        body = body.child(add_row);
+
+        let message_color = if self.message_error {
+            theme::danger()
+        } else {
+            theme::ui_text_tertiary()
+        };
+        let message = self
+            .message
+            .clone()
+            .unwrap_or_else(|| crate::i18n::t("修改后点「保存并刷新」生效").to_string());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::surface_window())
+            .child(self.header(cx))
+            .child(body)
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .px(px(14.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(10.5))
+                            .text_color(message_color)
+                            .child(message),
+                    )
+                    .child(ghost_button_tagged(
+                        "index-sources-reset",
+                        crate::i18n::t("恢复默认"),
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            let defaults = crate::extensions::default_index_sources();
+                            this.rows = defaults
+                                .into_iter()
+                                .map(|source| {
+                                    let input = cx.new(|cx| {
+                                        TextInput::new(
+                                            source.url,
+                                            crate::i18n::t("索引地址 URL（https:// 或 http:// 开头）"),
+                                            11.,
+                                            cx,
+                                        )
+                                    });
+                                    IndexSourceRow {
+                                        enabled: source.enabled,
+                                        input,
+                                    }
+                                })
+                                .collect();
+                            this.persist(cx);
+                            window.refresh();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(primary_button(
+                        crate::i18n::t("保存并刷新"),
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            if this.persist(cx) {
+                                this.message = Some(
+                                    crate::i18n::t("已保存，在线扩展列表会自动刷新").to_string(),
+                                );
+                                this.message_error = false;
+                            }
+                            window.refresh();
+                            cx.notify();
                         }),
                     )),
             )

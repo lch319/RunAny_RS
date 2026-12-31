@@ -6279,6 +6279,14 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
             }
             let timeout = timeout_ms.min(30_000) as i32;
             let _ = WinHttpSetTimeouts(session, timeout, timeout, timeout, timeout);
+            // 允许自动跟随重定向（含跨域）：Gitee 的 raw / 附件下载都会 302 到带签名的临时地址。
+            let redirect_policy: u32 = 3; // WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS
+            let _ = WinHttpSetOption(
+                session,
+                88, // WINHTTP_OPTION_REDIRECT_POLICY
+                &redirect_policy as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
             // 自动解压 gzip / deflate：不少网站（比如 B 站）不管 Accept-Encoding 都会回压缩体，
             // 不解压拿到的是二进制，标题自然抓不到。Option 118；老系统不支持时忽略。
             let decompress: u32 = 1 | 2; // WINHTTP_DECOMPRESSION_FLAG_GZIP | DEFLATE
