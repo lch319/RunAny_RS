@@ -7,6 +7,7 @@
 //! RunAny_RS.exe --run custom-12      同上，按 id
 //! RunAny_RS.exe --search            打开极简搜索框
 //! RunAny_RS.exe --settings          打开设置窗口
+//! RunAny_RS.exe --settings 常规:禁用应用  直接打开某一页的某一个页签
 //! ```
 //!
 //! 已经有实例在跑时**不重启**：把命令写进 `temp/cmd.json`，用命名事件叫醒它执行，
@@ -26,8 +27,12 @@ pub enum Cmd {
         target: String,
     },
     Search,
-    /// 打开设置；`Some(页面)` = 直接落到那一页（中英文都认，如「常规」/「ahk插件」）
-    Settings(Option<String>),
+    /// 打开设置；`page` = 直接落到哪一页（中英文都认，如「常规」/「ahk插件」），
+    /// `tab` = 再落到该页的哪个页签（如「禁用应用」；也可直接写在 page 里 `页面:页签`）
+    Settings {
+        page: Option<String>,
+        tab: Option<String>,
+    },
     /// 安装一个扩展包（文件夹 / .runaext / .zip）
     InstallExt(PathBuf),
 }
@@ -41,6 +46,10 @@ fn cmd_file() -> Option<PathBuf> {
 /// 把命令行参数解析成一条命令（没有命令就返回 None）。
 pub fn parse() -> Option<Cmd> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    parse_args(&args)
+}
+
+fn parse_args(args: &[String]) -> Option<Cmd> {
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].trim();
@@ -72,12 +81,29 @@ pub fn parse() -> Option<Cmd> {
             }
             "--search" => return Some(Cmd::Search),
             "--settings" => {
-                let page = args
+                let mut page: Option<String> = None;
+                let mut tab: Option<String> = None;
+                if let Some(raw) = args
                     .get(index + 1)
-                    .filter(|next| !next.starts_with('-'))
-                    .map(|name| name.trim().to_string())
-                    .filter(|name| !name.is_empty());
-                return Some(Cmd::Settings(page));
+                    .filter(|next| !next.trim().starts_with('-'))
+                    .map(|name| name.trim())
+                    .filter(|name| !name.is_empty())
+                {
+                    // `--settings 常规:禁用应用`（也支持中文冒号）
+                    if let Some((p, t)) = raw.split_once(':').or_else(|| raw.split_once('：')) {
+                        page = Some(p.trim().to_string()).filter(|s| !s.is_empty());
+                        tab = Some(t.trim().to_string()).filter(|s| !s.is_empty());
+                    } else {
+                        page = Some(raw.to_string());
+                        // 也支持分成两个参数：`--settings 常规 禁用应用`
+                        tab = args
+                            .get(index + 2)
+                            .filter(|next| !next.trim().starts_with('-'))
+                            .map(|name| name.trim().to_string())
+                            .filter(|name| !name.is_empty());
+                    }
+                }
+                return Some(Cmd::Settings { page, tab });
             }
             _ => index += 1,
         }
@@ -107,7 +133,11 @@ pub fn relay(cmd: &Cmd) -> bool {
             profile.clone().unwrap_or_default()
         ),
         Cmd::Search => "search\t".to_string(),
-        Cmd::Settings(page) => format!("settings\t{}", page.clone().unwrap_or_default()),
+        Cmd::Settings { page, tab } => format!(
+            "settings\t{}\t{}",
+            page.clone().unwrap_or_default(),
+            tab.clone().unwrap_or_default()
+        ),
         Cmd::InstallExt(path) => format!("installext\t{}", path.display()),
     };
     if std::fs::write(&path, payload).is_err() {
@@ -145,7 +175,10 @@ pub fn start_listener(cx: &mut gpui::App) {
                 target: first,
             },
             "search" => Cmd::Search,
-            "settings" => Cmd::Settings((!first.is_empty()).then_some(first)),
+            "settings" => Cmd::Settings {
+                page: (!first.is_empty()).then_some(first),
+                tab: (!second.is_empty()).then_some(second),
+            },
             "installext" if !first.is_empty() => Cmd::InstallExt(PathBuf::from(first)),
             _ => continue,
         };
@@ -183,7 +216,9 @@ pub fn dispatch(cx: &mut gpui::App, cmd: Cmd) {
             None => run_item(cx, &target),
         },
         Cmd::Search => crate::quick_search::toggle(cx),
-        Cmd::Settings(page) => crate::settings_ui::open_page(cx, page.as_deref()),
+        Cmd::Settings { page, tab } => {
+            crate::settings_ui::open_page_tab(cx, page.as_deref(), tab.as_deref())
+        }
         Cmd::InstallExt(path) => {
             let message = match crate::extensions::install_path(&path) {
                 Ok(id) => {
@@ -274,4 +309,56 @@ fn find_by_label(items: &[crate::settings::ItemSetting], label: &str) -> Option<
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_args, Cmd};
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn settings_accepts_page_tab_and_two_args() {
+        assert_eq!(
+            parse_args(&args(&["--settings", "常规:禁用应用"])),
+            Some(Cmd::Settings {
+                page: Some("常规".into()),
+                tab: Some("禁用应用".into()),
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&["--settings", "扩展中心：在线扩展"])),
+            Some(Cmd::Settings {
+                page: Some("扩展中心".into()),
+                tab: Some("在线扩展".into()),
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&["--settings", "扩展中心", "在线扩展"])),
+            Some(Cmd::Settings {
+                page: Some("扩展中心".into()),
+                tab: Some("在线扩展".into()),
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&["--settings", "常规"])),
+            Some(Cmd::Settings {
+                page: Some("常规".into()),
+                tab: None,
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&["--settings"])),
+            Some(Cmd::Settings {
+                page: None,
+                tab: None,
+            })
+        );
+        assert_eq!(parse_args(&args(&["--settings", "动作库"])), Some(Cmd::Settings {
+            page: Some("动作库".into()),
+            tab: None,
+        }));
+    }
 }

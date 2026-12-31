@@ -58,6 +58,7 @@
       ],
       "download": "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/packages/runany.multi-translate-1.1.1.zip",
       "sha256": "2ecf4c12ca69a6051bc669c1142d9a846043fd8a08035f2cb96d4eb176402422",
+      "min_version": "0.4.0",
       "homepage": "https://github.com/lch319/RunAny_RS"
     },
     {

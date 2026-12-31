@@ -306,12 +306,64 @@ fn set_edit_mode_exit(cx: &mut App, on: bool, revert: bool) {
     sync(cx);
     if on {
         apply_edit_chrome(cx, true);
+        // `set_edit_taskbar` 靠「隐藏再显示」刷新任务栏按钮，这一步会把窗口的 z 序 /
+        // 前台弄丢：刚按 F2 进来时会发现编辑模式整块跑到别的窗口后面看不见了。
+        // 样式全部切完后，重新把各列抬回当前层级的最前面，并把前台交回第 0 列。
+        bring_edit_columns_front(cx);
     } else {
         apply_edit_chrome(cx, false);
         // 退出编辑模式后恢复置顶 / 尺寸（标题栏没了，行区域变高）
         sync(cx);
+        // 同理：退出时切回工具窗的「隐藏再显示」会丢掉前台，watchdog 下一拍就会
+        // 把它当成「用户点了别的窗口」而收掉菜单（点 ✓ / ✕ 后菜单消失）。
+        bring_edit_columns_front(cx);
     }
     cx.refresh_windows();
+}
+
+/// 进入 / 退出编辑模式后把菜单各列重新抬到最前，并把前台交回第 0 列。
+///
+/// 编辑模式本身是非置顶的（方便别的窗口盖住它、从任务栏点回来），所以进入时只能
+/// 用 `raise_window_soft` 抬到普通窗口最上面；退出后已经恢复置顶，用 `raise_window`
+/// 维持各列之间的层级（后面的列压在父列上面）。
+fn bring_edit_columns_front(cx: &mut App) {
+    let (topmost, hwnds) = {
+        let Some(host) = cx.try_global::<MenuHost>() else {
+            return;
+        };
+        let topmost = !crate::menu_edit::active();
+        let mut out: Vec<isize> = host
+            .a()
+            .slots
+            .iter()
+            .filter(|slot| slot.on_screen)
+            .filter_map(|slot| slot.hwnd)
+            .collect();
+        for (index, menu) in host.menus.iter().enumerate() {
+            if index == host.active {
+                continue;
+            }
+            out.extend(
+                menu.slots
+                    .iter()
+                    .filter(|slot| slot.on_screen)
+                    .filter_map(|slot| slot.hwnd),
+            );
+        }
+        (topmost, out)
+    };
+    if hwnds.is_empty() {
+        return;
+    }
+    // 先把前台交回第 0 列（任务栏窗口 / 当前编辑列），再按列顺序抬一遍
+    win32::set_foreground(hwnds[0]);
+    for hwnd in hwnds {
+        if topmost {
+            win32::raise_window(hwnd);
+        } else {
+            win32::raise_window_soft(hwnd);
+        }
+    }
 }
 
 /// 编辑模式的任务栏 / 标题栏：只给第 0 列开（其它列仍是工具窗）。

@@ -2474,6 +2474,9 @@ pub struct IndexEntry {
     #[serde(alias = "download_url", alias = "url")]
     pub download: String,
     pub sha256: String,
+    /// 在线条目可选声明的 RunAny_RS 最低版本（和扩展包 manifest 的 min_version 保持一致）：
+    /// 高于当前程序版本时，扩展中心列表直接显示「需要 vX.Y.Z+」的禁用按钮，避免下载后才失败。
+    pub min_version: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

@@ -139,6 +139,7 @@ RunAny_RS.exe --run 工作:custom-12    # 在指定配置里执行（也支持�
 RunAny_RS.exe --search               # 打开极简搜索框
 RunAny_RS.exe --settings             # 打开设置窗口
 RunAny_RS.exe --settings 常规         # 直接落到某一页（中英文都认）
+RunAny_RS.exe --settings 常规:禁用应用  # 直接落到某一页的某个页签（也可分成两个参数）
 ```
 
 已经有实例在运行时不会重启，命令会转交给正在运行的实例。

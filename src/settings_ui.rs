@@ -128,21 +128,26 @@ pub fn repaint_trees(cx: &mut App) {
 
 /// 打开（或聚焦）设置窗口。
 pub fn open(cx: &mut App) {
-    open_at(cx, None);
+    open_at(cx, None, None);
 }
 
 /// 调试用：直接打开到某一页。
 pub fn open_page(cx: &mut App, page: Option<&str>) {
-    open_at(cx, page);
+    open_at(cx, page, None);
+}
+
+/// 打开设置窗口、并落到某一页的某一个页签（命令行 `--settings 页面:页签` 用）。
+pub fn open_page_tab(cx: &mut App, page: Option<&str>, tab: Option<&str>) {
+    open_at(cx, page, tab);
 }
 
 /// 打开设置窗口、并直接落到某一页（「打开关于」这个内置动作用）。
 pub fn open_about(cx: &mut App) {
-    open_at(cx, Some("about"));
+    open_at(cx, Some("about"), None);
 }
 
-/// 打开（或聚焦）设置窗口，可以顺带指定落到哪一页。
-fn open_at(cx: &mut App, page: Option<&str>) {
+/// 打开（或聚焦）设置窗口，可以顺带指定落到哪一页 / 哪个页签。
+fn open_at(cx: &mut App, page: Option<&str>, tab: Option<&str>) {
     if let Some(handle) = cx
         .try_global::<SettingsWindowHandle>()
         .map(|handle| handle.0)
@@ -151,13 +156,14 @@ fn open_at(cx: &mut App, page: Option<&str>) {
             .update(cx, |_, window, _| window.activate_window())
             .is_ok();
         if alive {
-            // 窗口已经开着：直接翻到要的那一页（否则「打开关于」只会把
+            // 窗口已经开着：直接翻到要的那一页 / 页签（否则「打开关于」只会把
             // 一个停在「外观」页的设置窗口拽到前台，等于什么都没发生）
-            if let Some(page) = page.and_then(page_from_key) {
+            let target = resolve_target(page, tab);
+            if !target.is_empty() {
                 if let Some(view) = cx.try_global::<SettingsViewHandle>() {
                     let view = view.0.clone();
                     let _ = view.update(cx, |view, cx| {
-                        view.page = page;
+                        view.apply_target(target);
                         cx.notify();
                     });
                 }
@@ -165,8 +171,12 @@ fn open_at(cx: &mut App, page: Option<&str>) {
             return;
         }
     }
-    // 新开窗口：让 `SettingsView::new` 知道该落在哪一页（不污染用户的环境变量）
-    REQUESTED_PAGE.with(|slot| *slot.borrow_mut() = page.map(str::to_string));
+    // 新开窗口：让 `SettingsView::new` 知道该落在哪一页 / 哪个页签
+    // （不污染用户的环境变量）
+    let target = resolve_target(page, tab);
+    REQUESTED_TARGET.with(|slot| {
+        *slot.borrow_mut() = (!target.is_empty()).then_some(target);
+    });
     let bounds = Bounds::centered(None, size(px(DEFAULT_W), px(DEFAULT_H)), cx);
     let hwnd_cell: Rc<Cell<Option<isize>>> = Rc::new(Cell::new(None));
     // 窗口里那个 View 的 Entity：留着，才好把「已经开着的窗口」翻到别的页
@@ -228,12 +238,11 @@ fn open_at(cx: &mut App, page: Option<&str>) {
 // 页面
 // ---------------------------------------------------------------------------
 
-// 「关于」这类内置动作要打开设置窗口的某一页：窗口还没建时先记在这儿。
+/// 「关于」这类内置动作 / 命令行要打开设置窗口的某一页（或某个页签）：
+/// 窗口还没建时先记在这儿。
 thread_local! {
-    static REQUESTED_PAGE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static REQUESTED_TARGET: RefCell<Option<SettingsTarget>> = const { RefCell::new(None) };
 }
-
-/// 页面 key（调试环境变量和内置动作共用一套写法）。
 
 /// 顶部按钮换位（`direction` = -1 左移 / 1 右移）。
 fn move_chip(mode: crate::settings::QuickSearchMode, direction: i32, cx: &mut App) {
@@ -249,31 +258,200 @@ fn move_chip(mode: crate::settings::QuickSearchMode, direction: i32, cx: &mut Ap
     crate::settings::update(cx, |settings| settings.quick_search.chips = order);
 }
 
+/// 解析出来的「打开设置窗口要落到哪里」：页面 + 该页的顶部页签。
+/// 只填用户明确指定（或调试环境变量指定）的那几项，其余由 `SettingsView::new` 用默认值补齐。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SettingsTarget {
+    page: Option<Page>,
+    ext_tab: Option<ExtTab>,
+    general_tab: Option<GeneralTab>,
+    keys_tab: Option<KeysTab>,
+    plugins_tab: Option<PluginsTab>,
+}
+
+impl SettingsTarget {
+    fn is_empty(&self) -> bool {
+        self.page.is_none()
+            && self.ext_tab.is_none()
+            && self.general_tab.is_none()
+            && self.keys_tab.is_none()
+            && self.plugins_tab.is_none()
+    }
+
+    fn fill_missing_from(&mut self, other: SettingsTarget) {
+        if self.page.is_none() {
+            self.page = other.page;
+        }
+        if self.ext_tab.is_none() {
+            self.ext_tab = other.ext_tab;
+        }
+        if self.general_tab.is_none() {
+            self.general_tab = other.general_tab;
+        }
+        if self.keys_tab.is_none() {
+            self.keys_tab = other.keys_tab;
+        }
+        if self.plugins_tab.is_none() {
+            self.plugins_tab = other.plugins_tab;
+        }
+    }
+}
+
+fn key_norm(key: &str) -> String {
+    key.trim().to_ascii_lowercase()
+}
+
+fn general_tab_from_key(key: &str) -> Option<GeneralTab> {
+    match key_norm(key).as_str() {
+        "general" | "常规" | "常规选项" => Some(GeneralTab::General),
+        "blocked" | "block" | "blocklist" | "blockedapps" | "禁用应用" | "禁用应用名单" => {
+            Some(GeneralTab::Blocked)
+        }
+        _ => None,
+    }
+}
+
+fn keys_tab_from_key(key: &str) -> Option<KeysTab> {
+    match key_norm(key).as_str() {
+        "hotkeys" | "hotkey" | "热键" | "全局热键" | "快捷键" => Some(KeysTab::Hotkeys),
+        "hotstrings" | "hotstring" | "热字符串" | "短语" => Some(KeysTab::Hotstrings),
+        "conflicts" | "conflict" | "重复的快捷键" | "重复快捷键" | "冲突" => {
+            Some(KeysTab::Conflicts)
+        }
+        "overview" | "总览" | "总览全部配置" | "全部配置" => Some(KeysTab::Overview),
+        "syntax" | "writing" | "关于写法" | "写法" => Some(KeysTab::Syntax),
+        _ => None,
+    }
+}
+
+fn plugins_tab_from_key(key: &str) -> Option<PluginsTab> {
+    match key_norm(key).as_str() {
+        "v1" | "ahkv1" | "ahk v1" | "ahk-v1" | "ahk_v1" | "ahk插件v1" | "插件v1" | "1" => {
+            Some(PluginsTab::V1)
+        }
+        "v2" | "ahkv2" | "ahk v2" | "ahk-v2" | "ahk_v2" | "ahk插件v2" | "插件v2" | "2" => {
+            Some(PluginsTab::V2)
+        }
+        _ => None,
+    }
+}
+
+fn ext_tab_from_key(key: &str) -> Option<ExtTab> {
+    match key_norm(key).as_str() {
+        "actions" | "action" | "动作" | "动作库" => Some(ExtTab::Actions),
+        "installed" | "install" | "已安装" | "安装" => Some(ExtTab::Installed),
+        "online" | "在线" | "在线扩展" => Some(ExtTab::Online),
+        "developer" | "dev" | "开发者" | "开发" => Some(ExtTab::Developer),
+        _ => None,
+    }
+}
+
+/// 单独一个页签别名直接打开对应页 + 页签（如 `--settings 动作库` / `--settings 禁用应用`）。
+fn target_from_tab_alias(key: &str) -> Option<SettingsTarget> {
+    let page = match key_norm(key).as_str() {
+        "actions" | "action" | "动作" | "动作库" => Page::Extensions,
+        "installed" | "install" | "已安装" | "安装" => Page::Extensions,
+        "online" | "在线" | "在线扩展" => Page::Extensions,
+        "developer" | "dev" | "开发者" | "开发" => Page::Extensions,
+        "blocked" | "block" | "blocklist" | "blockedapps" | "禁用应用" | "禁用应用名单" => {
+            Page::General
+        }
+        "hotstrings" | "hotstring" | "热字符串" | "短语" => Page::Hotkeys,
+        "conflicts" | "conflict" | "重复的快捷键" | "重复快捷键" | "冲突" => Page::Hotkeys,
+        "overview" | "总览" | "总览全部配置" | "全部配置" => Page::Hotkeys,
+        "syntax" | "writing" | "关于写法" | "写法" => Page::Hotkeys,
+        "v1" | "ahkv1" | "ahk v1" | "ahk-v1" | "ahk_v1" | "ahk插件v1" | "插件v1" => {
+            Page::Plugins
+        }
+        "v2" | "ahkv2" | "ahk v2" | "ahk-v2" | "ahk_v2" | "ahk插件v2" | "插件v2" => {
+            Page::Plugins
+        }
+        _ => return None,
+    };
+    Some(SettingsTarget {
+        page: Some(page),
+        ext_tab: ext_tab_from_key(key),
+        general_tab: general_tab_from_key(key),
+        keys_tab: keys_tab_from_key(key),
+        plugins_tab: plugins_tab_from_key(key),
+    })
+}
+
+/// 把「页面 +（可选）页签」解析成打开设置窗口时的落点。
+/// 支持 `页面:页签`、`页面：页签`，也支持分成两个命令行参数传进来。
+fn resolve_target(page_key: Option<&str>, tab_key: Option<&str>) -> SettingsTarget {
+    let mut page_key = page_key.map(str::trim).filter(|s| !s.is_empty());
+    let mut tab_key = tab_key.map(str::trim).filter(|s| !s.is_empty());
+    if tab_key.is_none() {
+        if let Some(raw) = page_key {
+            if let Some((page, tab)) = raw.split_once(':').or_else(|| raw.split_once('：')) {
+                page_key = Some(page.trim()).filter(|s| !s.is_empty());
+                tab_key = Some(tab.trim()).filter(|s| !s.is_empty());
+            }
+        }
+    }
+    // 只给了页签（`--settings :禁用应用` 这类写法）：按页签别名找页面
+    if page_key.is_none() {
+        if let Some(tab) = tab_key.take() {
+            page_key = Some(tab);
+        }
+    }
+    let Some(page_key) = page_key else {
+        return SettingsTarget::default();
+    };
+    if tab_key.is_none() {
+        if let Some(alias) = target_from_tab_alias(page_key) {
+            return alias;
+        }
+    }
+    let Some(page) = page_from_key(page_key) else {
+        return SettingsTarget::default();
+    };
+    let mut target = SettingsTarget {
+        page: Some(page),
+        ..Default::default()
+    };
+    if let Some(tab) = tab_key {
+        match page {
+            Page::General => target.general_tab = general_tab_from_key(tab),
+            Page::Hotkeys => target.keys_tab = keys_tab_from_key(tab),
+            Page::Plugins => target.plugins_tab = plugins_tab_from_key(tab),
+            Page::Extensions => target.ext_tab = ext_tab_from_key(tab),
+            _ => {}
+        }
+    }
+    target
+}
+
 fn page_from_key(key: &str) -> Option<Page> {
-    match key.trim().to_ascii_lowercase().as_str() {
-        "appearance" | "外观" | "" => Some(Page::Appearance),
+    match key_norm(key).as_str() {
+        "appearance" | "外观" | "菜单外观" | "" => Some(Page::Appearance),
         "general" | "常规" | "通用" => Some(Page::General),
         "items" | "菜单项" => Some(Page::Items),
         "actions" | "动作" | "动作库" => Some(Page::Extensions),
-        "tray" | "托盘" => Some(Page::Tray),
-        "behavior" | "行为" | "osd" | "提示条" | "音量提示" | "亮度提示" => Some(Page::Behavior),
+        "tray" | "托盘" | "托盘图标" => Some(Page::Tray),
+        "behavior" | "行为" | "osd" | "提示条" | "音量提示" | "亮度提示" | "行为与占位符" => {
+            Some(Page::Behavior)
+        }
         "programs" | "程序" | "程序搜索" | "索引搜索" | "索引" | "everything索引"
         | "everything" => Some(Page::Programs),
         "filenames" | "文件名" | "file" | "文件" => Some(Page::FileNames),
         "hotstring" | "hotstrings" | "热字符串" | "hotkeys" | "hotkey" | "热键" | "快捷键"
-        | "keys" | "overview" | "总览" | "总览全部配置" => Some(Page::Hotkeys),
+        | "keys" | "overview" | "总览" | "总览全部配置" | "热键与热字符串" | "热键和热字符串" => {
+            Some(Page::Hotkeys)
+        }
         "search" | "qs" | "搜索" | "搜索框" | "极简搜索" => Some(Page::Search),
         "magic" | "一键直达" | "直达" | "正则直达" => Some(Page::Magic),
         "auto" | "自动规则" | "自动" | "规则" => Some(Page::Auto),
-        "config" | "配置" | "配置备份" | "备份" => Some(Page::Config),
-        "plugins" | "plugin" | "插件" | "ahk插件" => Some(Page::Plugins),
+        "config" | "配置" | "配置备份" | "备份" | "配置与备份" => Some(Page::Config),
+        "plugins" | "plugin" | "插件" | "ahk插件" | "ahk 插件" => Some(Page::Plugins),
         "extensions" | "extension" | "ext" | "扩展" | "扩展中心" => Some(Page::Extensions),
         "about" | "关于" => Some(Page::About),
         _ => None,
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Appearance,
     General,
@@ -1442,21 +1620,47 @@ impl SettingsView {
             overview_for_sub.update(cx, |_, cx| cx.notify());
         });
 
+        // 初始落点：命令行 / 内置动作指定的「页面 + 页签」优先；没指定的部分再用
+        // 调试环境变量补齐（`GPUI_MENU_DEBUG_PAGE` / `..._EXT_TAB` / `..._KEYS_TAB` ...）
+        let mut initial_target = REQUESTED_TARGET
+            .with(|slot| slot.borrow_mut().take())
+            .unwrap_or_default();
+        let env_page = std::env::var("GPUI_MENU_DEBUG_PAGE").ok();
+        initial_target.fill_missing_from(resolve_target(env_page.as_deref(), None));
+        if initial_target.general_tab.is_none() {
+            initial_target.general_tab = std::env::var("GPUI_MENU_DEBUG_GENERAL_TAB")
+                .ok()
+                .as_deref()
+                .and_then(general_tab_from_key);
+        }
+        if initial_target.keys_tab.is_none() {
+            initial_target.keys_tab = std::env::var("GPUI_MENU_DEBUG_KEYS_TAB")
+                .ok()
+                .as_deref()
+                .and_then(keys_tab_from_key);
+        }
+        if initial_target.ext_tab.is_none() {
+            initial_target.ext_tab = std::env::var("GPUI_MENU_DEBUG_EXT_TAB")
+                .ok()
+                .as_deref()
+                .and_then(ext_tab_from_key);
+        }
+        if initial_target.plugins_tab.is_none() {
+            initial_target.plugins_tab = std::env::var("GPUI_MENU_DEBUG_PLUGINS_TAB")
+                .ok()
+                .as_deref()
+                .and_then(plugins_tab_from_key);
+        }
+        let initial_page = initial_target.page.unwrap_or(Page::Appearance);
+        let initial_ext_tab = initial_target.ext_tab.unwrap_or(ExtTab::Installed);
+        let initial_general_tab = initial_target.general_tab.unwrap_or(GeneralTab::General);
+        let initial_keys_tab = initial_target.keys_tab.unwrap_or(KeysTab::Hotkeys);
+        let initial_plugins_tab = initial_target.plugins_tab.unwrap_or(PluginsTab::V1);
+
         Self {
             _store: store,
             _sub: sub,
-            // 调试用：`GPUI_MENU_DEBUG_PAGE=behavior` 直接落到某一页（省得手点）；
-            // 「打开关于」这类内置动作走 `REQUESTED_PAGE`（不污染用户的环境变量）
-            page: REQUESTED_PAGE
-                .with(|slot| slot.borrow_mut().take())
-                .as_deref()
-                .and_then(page_from_key)
-                .or_else(|| {
-                    std::env::var("GPUI_MENU_DEBUG_PAGE")
-                        .ok()
-                        .and_then(|key| page_from_key(&key))
-                })
-                .unwrap_or(Page::Appearance),
+            page: initial_page,
             scroll: ScrollHandle::new(),
             bar_drag: None,
             items_tree,
@@ -1530,33 +1734,11 @@ impl SettingsView {
             ext_online_auto: false,
             ext_msg: None,
             ext_busy: None,
-            ext_tab: match std::env::var("GPUI_MENU_DEBUG_PAGE")
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "actions" | "动作" | "动作库" => ExtTab::Actions,
-                _ => match std::env::var("GPUI_MENU_DEBUG_EXT_TAB").ok().as_deref() {
-                    Some("actions") | Some("动作库") => ExtTab::Actions,
-                    Some("online") | Some("在线") => ExtTab::Online,
-                    Some("developer") | Some("开发者") => ExtTab::Developer,
-                    _ => ExtTab::Installed,
-                },
-            },
-            general_tab: match std::env::var("GPUI_MENU_DEBUG_GENERAL_TAB").ok().as_deref() {
-                Some("blocked") | Some("禁用应用") | Some("禁用应用名单") => GeneralTab::Blocked,
-                _ => GeneralTab::General,
-            },
-            keys_tab: match std::env::var("GPUI_MENU_DEBUG_KEYS_TAB").ok().as_deref() {
-                Some("overview") | Some("总览") => KeysTab::Overview,
-                Some("hotstrings") | Some("热字符串") => KeysTab::Hotstrings,
-                Some("conflicts") | Some("重复的快捷键") => KeysTab::Conflicts,
-                Some("syntax") | Some("关于写法") => KeysTab::Syntax,
-                _ => KeysTab::Hotkeys,
-            },
+            ext_tab: initial_ext_tab,
+            general_tab: initial_general_tab,
+            keys_tab: initial_keys_tab,
             // 插件页数据在渲染时现扫磁盘，这里只摆状态
-        plugins_tab: PluginsTab::V1,
+            plugins_tab: initial_plugins_tab,
             hotkey_overview,
             _overview_sub: overview_sub,
             ext_online_category: None,
@@ -1593,6 +1775,26 @@ impl SettingsView {
             chrome: Chrome::new(hwnd),
             focus: cx.focus_handle(),
         }
+    }
+
+    /// 把窗口切到命令行 / 内置动作指定的页面与页签（设置窗口已经开着时用）。
+    fn apply_target(&mut self, target: SettingsTarget) {
+        if let Some(page) = target.page {
+            self.page = page;
+        }
+        if let Some(tab) = target.ext_tab {
+            self.ext_tab = tab;
+        }
+        if let Some(tab) = target.general_tab {
+            self.general_tab = tab;
+        }
+        if let Some(tab) = target.keys_tab {
+            self.keys_tab = tab;
+        }
+        if let Some(tab) = target.plugins_tab {
+            self.plugins_tab = tab;
+        }
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
     }
 
     /// 危险按钮的两步确认：第一次点只是「上膛」，`CONFIRM_WINDOW` 内再点才真做。
@@ -11440,19 +11642,21 @@ impl SettingsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.ext_busy = None;
-                this.ext_msg = Some(match result {
+                match result {
                     Ok(id) => {
                         let name = crate::extensions::get(&id)
                             .map(|ext| ext.name().to_string())
                             .unwrap_or_else(|| id.clone());
-                        if crate::i18n::is_english() {
+                        this.ext_msg = Some(if crate::i18n::is_english() {
                             format!("Installed \"{name}\" ({id}). Click the box on the left to enable it.")
                         } else {
                             format!("已安装扩展「{name}」（{id}）。点左边的方框启用。")
-                        }
+                        });
                     }
-                    Err(err) => format!("{}：{err}", crate::i18n::t("安装失败")),
-                });
+                    // 安装失败不再在页面顶部弹一整条「安装失败：…」提示；
+                    // 版本不兼容的在线扩展会在卡片按钮上直接显示「需要 vX+」并禁用安装。
+                    Err(_) => this.ext_msg = None,
+                }
                 cx.notify();
             });
         })
@@ -12783,25 +12987,51 @@ impl SettingsView {
                                         .child(meta),
                                 );
 
-                                let (label, can_click): (&str, bool) = if is_busy {
-                                    (crate::i18n::t("安装中…"), false)
-                                } else if busy_any {
+                                let min_version = entry.min_version.trim();
+                                let requires_newer_app = !min_version.is_empty()
+                                    && ext::version_newer(min_version, env!("CARGO_PKG_VERSION"));
+                                let updating = local.is_some() && newer;
+                                let update_label = if crate::i18n::is_english() {
+                                    format!("Update v{}", entry.version)
+                                } else {
+                                    format!("更新 v{}", entry.version)
+                                };
+                                let (label, can_click): (String, bool) = if is_busy {
                                     (
-                                        if local.is_some() && newer {
-                                            crate::i18n::t("更新")
-                                        } else if local.is_some() {
-                                            crate::i18n::t("已安装")
+                                        if updating {
+                                            crate::i18n::t("更新中…")
                                         } else {
-                                            crate::i18n::t("安装")
+                                            crate::i18n::t("安装中…")
+                                        }
+                                        .to_string(),
+                                        false,
+                                    )
+                                } else if requires_newer_app {
+                                    (
+                                        if crate::i18n::is_english() {
+                                            format!("Requires v{min_version}+")
+                                        } else {
+                                            format!("需要 v{min_version}+")
                                         },
                                         false,
                                     )
-                                } else if local.is_some() && newer {
-                                    (crate::i18n::t("更新"), true)
+                                } else if busy_any {
+                                    (
+                                        if updating {
+                                            update_label.clone()
+                                        } else if local.is_some() {
+                                            crate::i18n::t("已安装").to_string()
+                                        } else {
+                                            crate::i18n::t("安装").to_string()
+                                        },
+                                        false,
+                                    )
+                                } else if updating {
+                                    (update_label.clone(), true)
                                 } else if local.is_some() {
-                                    (crate::i18n::t("已安装"), false)
+                                    (crate::i18n::t("已安装").to_string(), false)
                                 } else {
-                                    (crate::i18n::t("安装"), true)
+                                    (crate::i18n::t("安装").to_string(), true)
                                 };
                                 let entry_clone = entry.clone();
                                 let button = ext_action_button(
@@ -16110,6 +16340,12 @@ fn ext_action_button(
     button.into_any_element()
 }
 
+/// 在线条目是否要求比当前程序更高的 RunAny_RS 版本。
+fn entry_requires_newer_app(entry: &crate::extensions::IndexEntry) -> bool {
+    let min = entry.min_version.trim();
+    !min.is_empty() && crate::extensions::version_newer(min, env!("CARGO_PKG_VERSION"))
+}
+
 /// 在线索引里比本机已安装版本更新的条目（「全部更新」用）。
 fn upgradable_entries(
     installed: &[crate::extensions::Extension],
@@ -16118,6 +16354,9 @@ fn upgradable_entries(
     online
         .iter()
         .filter(|entry| {
+            if entry_requires_newer_app(entry) {
+                return false;
+            }
             installed.iter().any(|item| {
                 item.is_valid()
                     && item.manifest.id == entry.id
@@ -16481,6 +16720,10 @@ fn cli_rows() -> Vec<AnyElement> {
             "直接打开某一页（中英文都认）",
             format!("{exe} --settings 常规"),
         ),
+        (
+            "直接打开某一页的某个页签",
+            format!("{exe} --settings 扩展中心:在线扩展"),
+        ),
     ];
     let mut rows: Vec<AnyElement> = Vec::new();
     rows.push(
@@ -16569,7 +16812,81 @@ pub(crate) fn switch(value: bool) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{hex_hsv, hsv_hex, online_categories, upgradable_entries};
+    use super::{
+        hex_hsv, hsv_hex, online_categories, resolve_target, upgradable_entries, ExtTab,
+        GeneralTab, KeysTab, Page, PluginsTab, SettingsTarget,
+    };
+
+    #[test]
+    fn resolve_target_supports_page_tab_and_aliases() {
+        assert_eq!(
+            resolve_target(Some("扩展中心:在线扩展"), None),
+            SettingsTarget {
+                page: Some(Page::Extensions),
+                ext_tab: Some(ExtTab::Online),
+                ..Default::default()
+            }
+        );
+        // 中文冒号、分成两个参数
+        assert_eq!(
+            resolve_target(Some("常规：禁用应用"), None),
+            SettingsTarget {
+                page: Some(Page::General),
+                general_tab: Some(GeneralTab::Blocked),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            resolve_target(Some("热键与热字符串"), Some("总览全部配置")),
+            SettingsTarget {
+                page: Some(Page::Hotkeys),
+                keys_tab: Some(KeysTab::Overview),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            resolve_target(Some("ahk插件"), Some("v2")),
+            SettingsTarget {
+                page: Some(Page::Plugins),
+                plugins_tab: Some(PluginsTab::V2),
+                ..Default::default()
+            }
+        );
+        // 页签别名单独用：自动带上所属页面
+        assert_eq!(
+            resolve_target(Some("动作库"), None),
+            SettingsTarget {
+                page: Some(Page::Extensions),
+                ext_tab: Some(ExtTab::Actions),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            resolve_target(Some("重复的快捷键"), None),
+            SettingsTarget {
+                page: Some(Page::Hotkeys),
+                keys_tab: Some(KeysTab::Conflicts),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            resolve_target(Some("ahkv2"), None),
+            SettingsTarget {
+                page: Some(Page::Plugins),
+                plugins_tab: Some(PluginsTab::V2),
+                ..Default::default()
+            }
+        );
+        // 只写页面仍然只落到页面，不改变原有行为
+        assert_eq!(
+            resolve_target(Some("常规"), None),
+            SettingsTarget {
+                page: Some(Page::General),
+                ..Default::default()
+            }
+        );
+        assert!(resolve_target(None, None).is_empty());
+    }
 
     fn ext_with(id: &str, version: &str) -> crate::extensions::Extension {
         crate::extensions::Extension {
@@ -16600,7 +16917,21 @@ mod tests {
             homepage: String::new(),
             download: String::new(),
             sha256: String::new(),
+            min_version: String::new(),
         }
+    }
+
+    #[test]
+    fn entry_requires_newer_app_checks_min_version() {
+        let mut entry = index_entry("a.one", "1.0.0", &[], &[]);
+        assert!(!super::entry_requires_newer_app(&entry));
+        entry.min_version = env!("CARGO_PKG_VERSION").to_string();
+        assert!(!super::entry_requires_newer_app(&entry));
+        entry.min_version = "99.0.0".to_string();
+        assert!(super::entry_requires_newer_app(&entry));
+        // 过期到「全部更新」也不尝试，避免下载后才发现版本不满足
+        let installed = vec![ext_with("a.one", "0.1.0")];
+        assert!(upgradable_entries(&installed, &[entry]).is_empty());
     }
 
     #[test]

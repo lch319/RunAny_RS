@@ -170,9 +170,12 @@ extensions/
   "categories": ["网络"],
   "download": "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/packages/author.search-web-1.0.0.zip",
   "sha256": "<zip 的 sha256 十六进制>",
+  "min_version": "0.4.0",
   "homepage": "https://github.com/author/runany-ext"
 }
 ```
+
+`min_version` 可选，和扩展 manifest 里的最低版本保持一致；比当前程序版本高时在线列表里的按钮会直接显示「需要 vX.Y.Z+」并禁用安装，不会下载后才报错。
 
 也可以在设置页把索引地址改成自己的 `index.json`（http/https 均可，`extensions` 字段或直接数组都认）。
 

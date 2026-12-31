@@ -1254,6 +1254,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("在线索引加载失败", "Failed to load the online index");
         m.insert("在线索引里目前没有扩展", "The online index has no extensions yet");
         m.insert("安装中…", "Installing…");
+        m.insert("更新中…", "Updating…");
         m.insert("更新", "Update");
         m.insert("已安装", "Installed");
         m.insert("安装", "Install");
