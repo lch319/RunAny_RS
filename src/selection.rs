@@ -815,6 +815,47 @@ pub fn capture_quick_at(target: isize) -> Option<Rc<Selection>> {
     capture_trying_at(1, target)
 }
 
+/// 直达执行（快捷键 / 悬浮按钮 / 快捷搜索 / 命令行）用的抓取。
+///
+/// 和 [`capture_quick`] 的区别：点悬浮按钮 / 快捷菜单时前台会变成我们自己的
+/// 窗口，`capture_quick()` 会把这种情况当成「在本程序里选字」，只看输入框里
+/// 登记的文字，结果拿不到用户原窗口的选中内容。这里在「本程序在前台但没有
+/// 本地选中文字」时改向最近一个外部前台窗口抓。
+pub fn capture_quick_for_entry() -> Option<Rc<Selection>> {
+    if cfg!(test) {
+        return None;
+    }
+    let foreground = win32::foreground_window();
+    let self_in_front = foreground != 0
+        && win32::window_process_id(foreground) == std::process::id();
+    if !self_in_front {
+        return capture_quick();
+    }
+    // 本程序自己的输入框里选中了文字：沿用本地快路（不发 Ctrl+C）
+    if let Some(text) = peek_local_text() {
+        let selection = Rc::new(Selection {
+            kinds: vec![SelectionKind::Text],
+            text,
+            files: Vec::new(),
+            image: None,
+            snapshot: None,
+        });
+        crate::runlog::note("[sel] 用输入框记下的选中文字（本程序窗口）");
+        set(Some(selection.clone()));
+        return Some(selection);
+    }
+    // 前台是我们自己的悬浮按钮 / 快捷菜单：向最近一个外部窗口发复制键
+    let target = win32::capture_target();
+    if target != 0 && !win32::window_is_self(target) {
+        crate::runlog::note(&format!(
+            "[sel] 本程序窗口在前台（但无输入框选区），改向外部窗口 {target:#x} 抓取"
+        ));
+        return capture_quick_at(target);
+    }
+    clear();
+    None
+}
+
 /// 跨线程搬运用的纯数据（`Rc<Selection>` 不能 Send）。
 ///
 /// 抓取要发按键、要等剪贴板，只能在**后台线程**做；但选中内容是 thread_local 的，

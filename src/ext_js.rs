@@ -151,6 +151,16 @@ fn start_async_host(
     id as f64
 }
 
+/// 运行期间实时推给前端的 UI 更新：整张文档、轻提示。
+#[derive(Clone, Debug)]
+pub enum LiveUiUpdate {
+    Doc(serde_json::Value),
+    Toast { message: String, tone: String },
+}
+
+/// 脚本运行期间向结果卡片推送更新的回调。
+pub type UiSink = Arc<dyn Fn(LiveUiUpdate) + Send + Sync>;
+
 struct HostState {
     ext_id: String,
     ext_dir: PathBuf,
@@ -159,6 +169,8 @@ struct HostState {
     notes: Mutex<Vec<String>>,
     /// `showUI` / `showText` / `showImage` 设置的结果卡片文档
     ui: Mutex<Option<serde_json::Value>>,
+    /// 异步运行期间实时推送卡片更新（没有打开卡片时为空）
+    ui_sink: Option<UiSink>,
 }
 
 fn now_ms() -> u64 {
@@ -169,6 +181,12 @@ fn now_ms() -> u64 {
 }
 
 impl HostState {
+    fn emit_ui(&self, update: LiveUiUpdate) {
+        if let Some(sink) = &self.ui_sink {
+            sink(update);
+        }
+    }
+
     fn has_perm(&self, perm: &str) -> bool {
         self.permissions.iter().any(|item| item == perm)
     }
@@ -394,8 +412,12 @@ fn host_call(host: &HostState, op: &str, payload_json: &str) -> Result<serde_jso
             let message = str_arg(&payload, "message").trim().to_string();
             if !message.is_empty() {
                 if let Ok(mut notes) = host.notes.lock() {
-                    notes.push(message);
+                    notes.push(message.clone());
                 }
+                host.emit_ui(LiveUiUpdate::Toast {
+                    message,
+                    tone: str_arg(&payload, "tone").to_string(),
+                });
             }
             Ok(serde_json::Value::Null)
         }
@@ -969,11 +991,132 @@ fn host_call(host: &HostState, op: &str, payload_json: &str) -> Result<serde_jso
                 return Err("UI 文档太大（最多 512 KB；图片请用本地路径或缩小尺寸）".into());
             }
             if let Ok(mut guard) = host.ui.lock() {
-                *guard = Some(doc);
+                *guard = Some(doc.clone());
             }
+            host.emit_ui(LiveUiUpdate::Doc(doc));
+            Ok(serde_json::Value::Null)
+        }
+        "patchUI" => {
+            let id = str_arg(&payload, "id").to_string();
+            let patch = payload.get("patch").cloned().unwrap_or(serde_json::Value::Null);
+            if !patch.is_object() {
+                return Err("runany.patchUI 需要补丁对象，如 {status:\"ok\", children:[...]}".into());
+            }
+            let updated = {
+                let mut guard = host
+                    .ui
+                    .lock()
+                    .map_err(|_| "结果卡片状态锁定失败".to_string())?;
+                let Some(doc) = guard.as_mut() else {
+                    return Err("runany.patchUI 需要先调用 runany.showUI".into());
+                };
+                if id == "__root" || id.is_empty() {
+                    apply_node_patch(doc, &patch);
+                } else {
+                    if !patch_in_value(doc, &id, &patch) {
+                        return Err(format!("runany.patchUI 找不到 id 为「{id}」的块"));
+                    }
+                    prune_removed_nodes(doc);
+                }
+                doc.clone()
+            };
+            if updated.to_string().len() > 512 * 1024 {
+                return Err("UI 文档太大（最多 512 KB；图片请用本地路径或缩小尺寸）".into());
+            }
+            host.emit_ui(LiveUiUpdate::Doc(updated));
             Ok(serde_json::Value::Null)
         }
         other => Err(format!("未知的宿主调用：{other}")),
+    }
+}
+
+/// 把 `patchUI` 的字段补丁合并到节点上：普通键覆盖；`appendChildren` 追加子块；
+/// `replace` 整体替换；`remove: true` 删除（由父数组清理）。
+fn apply_node_patch(node: &mut serde_json::Value, patch: &serde_json::Value) {
+    let Some(patch_obj) = patch.as_object() else {
+        *node = patch.clone();
+        return;
+    };
+    if patch_obj.get("remove").and_then(|v| v.as_bool()) == Some(true) {
+        *node = serde_json::Value::Null;
+        return;
+    }
+    if let Some(replacement) = patch_obj.get("replace") {
+        *node = replacement.clone();
+        return;
+    }
+    if !node.is_object() {
+        *node = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let Some(obj) = node.as_object_mut() else {
+        return;
+    };
+    for (key, value) in patch_obj {
+        match key.as_str() {
+            "replace" | "remove" => {}
+            "appendChildren" => {
+                let entry = obj
+                    .entry("children".to_string())
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                if !entry.is_array() {
+                    *entry = serde_json::Value::Array(Vec::new());
+                }
+                if let (Some(list), Some(extra)) = (entry.as_array_mut(), value.as_array()) {
+                    list.extend(extra.iter().cloned());
+                }
+            }
+            _ => {
+                obj.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+fn patch_in_value(node: &mut serde_json::Value, id: &str, patch: &serde_json::Value) -> bool {
+    if !id.is_empty() && node.get("id").and_then(|v| v.as_str()) == Some(id) {
+        apply_node_patch(node, patch);
+        return true;
+    }
+    match node {
+        serde_json::Value::Object(map) => {
+            for key in ["header", "blocks", "children"] {
+                if let Some(child) = map.get_mut(key) {
+                    if patch_in_value(child, id, patch) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                if patch_in_value(item, id, patch) {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// 递归清理被 `remove: true` 标记的节点。
+fn prune_removed_nodes(node: &mut serde_json::Value) {
+    match node {
+        serde_json::Value::Object(map) => {
+            for key in ["header", "blocks", "children"] {
+                if let Some(child) = map.get_mut(key) {
+                    prune_removed_nodes(child);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            items.retain(|item| !item.is_null());
+            for item in items.iter_mut() {
+                prune_removed_nodes(item);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1316,6 +1459,7 @@ const BOOTSTRAP_JS: &str = r#"
 
     // ---- 结果卡片 ----
     showUI: function (doc) { host("showUI", { doc: doc == null ? null : doc }); return true; },
+    patchUI: function (id, patch) { host("patchUI", { id: id == null ? "__root" : String(id), patch: patch == null ? null : patch }); return true; },
     showText: function (text, opts) {
       const o = opts || {};
       const body = text == null ? "" : String(text);
@@ -1741,6 +1885,16 @@ fn outcome_from_js<'js>(
 
 /// 跑一个 `runtime: "js"` 的脚本扩展（阻塞，调用方在后台线程）。
 pub fn run_js(ext: &Extension, context: &serde_json::Value, timeout_ms: u64) -> RunOutcome {
+    run_js_with_sink(ext, context, timeout_ms, None)
+}
+
+/// 同 [`run_js`]，并在运行期间把 `showUI` / `patchUI` / `toast` 实时推给 `sink`。
+pub fn run_js_with_sink(
+    ext: &Extension,
+    context: &serde_json::Value,
+    timeout_ms: u64,
+    sink: Option<UiSink>,
+) -> RunOutcome {
     let Some(script) = &ext.manifest.script else {
         return fail("这不是脚本扩展");
     };
@@ -1771,6 +1925,7 @@ pub fn run_js(ext: &Extension, context: &serde_json::Value, timeout_ms: u64) -> 
         permissions: ext.manifest.permissions.clone(),
         notes: Mutex::new(Vec::new()),
         ui: Mutex::new(None),
+        ui_sink: sink,
     });
 
     let interrupted = Arc::new(AtomicBool::new(false));

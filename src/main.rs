@@ -84,7 +84,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use gpui::{
-    px, size, App, AppContext, Application, AssetSource, Bounds, KeyBinding, Result, SharedString,
+    px, size, App, AppContext, AssetSource, Bounds, KeyBinding, Result, SharedString,
     TitlebarOptions, WindowBounds, WindowOptions,
 };
 
@@ -122,10 +122,23 @@ const OSD_BRIGHTNESS_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" wi
 
 /// 扩展中心用的小图标：试运行（播放三角）、添加到菜单（列表 + 加号）、文件夹、地球、刷新。
 const PLAY_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 2.8l8.2 5.2-8.2 5.2z"/></svg>"##;
+const PAUSE_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5.3 3.2v9.6"/><path d="M10.7 3.2v9.6"/></svg>"##;
+/// 扩展卡片：简介（圆圈 i）/ 导出 zip（归档盒）。
+const INFO_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r=".6" fill="currentColor" stroke="none"/></svg>"##;
+const ARCHIVE_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.2h12v2.8H2z"/><path d="M3 6v6.2c0 .4.3.7.7.7h8.6c.4 0 .7-.3.7-.7V6"/><path d="M6.2 8.6h3.6"/></svg>"##;
 const LIST_PLUS_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4h8.4"/><path d="M2.2 8h6.4"/><path d="M2.2 12h5.4"/><path d="M11.8 9.2v5"/><path d="M9.3 11.7h5"/></svg>"##;
 const FOLDER_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.1c0-.6.5-1.1 1.1-1.1h3.2l1.5 1.6h6.5c.6 0 1.1.5 1.1 1.1v6.2c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg>"##;
 const GLOBE_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12"/><path d="M8 2c2.1 2.2 2.1 9.8 0 12M8 2c-2.1 2.2-2.1 9.8 0 12"/></svg>"##;
 const REFRESH_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.3 8a5.3 5.3 0 1 1-1.55-3.75"/><path d="M13.4 2.4v3.5H9.9"/></svg>"##;
+
+/// 扩展 / 结果卡片用的线性图标：关闭、朗读、折叠箭头、加号、拖拽手柄、对勾。
+const CLOSE_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 3.5l9 9"/><path d="M12.5 3.5l-9 9"/></svg>"##;
+const VOLUME2_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.1h2.5l3.5-2.8v9.4L4.7 9.9H2.2z"/><path d="M10.6 5.4a3.7 3.7 0 0 1 0 5.2"/><path d="M12.7 3.5a6.2 6.2 0 0 1 0 9"/></svg>"##;
+const CHEVRON_DOWN_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.8L8 10.3l4.5-4.5"/></svg>"##;
+const CHEVRON_RIGHT_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.8 3.5L10.3 8l-4.5 4.5"/></svg>"##;
+const PLUS_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10"/><path d="M3 8h10"/></svg>"##;
+const GRIP_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" stroke="none"><circle cx="5.5" cy="3.8" r="1"/><circle cx="10.5" cy="3.8" r="1"/><circle cx="5.5" cy="8" r="1"/><circle cx="10.5" cy="8" r="1"/><circle cx="5.5" cy="12.2" r="1"/><circle cx="10.5" cy="12.2" r="1"/></svg>"##;
+const CHECK_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.4l3.2 3.2L13 4.8"/></svg>"##;
 
 struct Assets;
 
@@ -148,10 +161,20 @@ impl AssetSource for Assets {
             "icons/osd-volume-mute.svg" => Some(Cow::Borrowed(OSD_VOLUME_MUTE_ICON.as_bytes())),
             "icons/osd-brightness.svg" => Some(Cow::Borrowed(OSD_BRIGHTNESS_ICON.as_bytes())),
             "icons/play.svg" => Some(Cow::Borrowed(PLAY_ICON.as_bytes())),
+            "icons/pause.svg" => Some(Cow::Borrowed(PAUSE_ICON.as_bytes())),
+            "icons/info.svg" => Some(Cow::Borrowed(INFO_ICON.as_bytes())),
+            "icons/archive.svg" => Some(Cow::Borrowed(ARCHIVE_ICON.as_bytes())),
             "icons/list-plus.svg" => Some(Cow::Borrowed(LIST_PLUS_ICON.as_bytes())),
             "icons/folder.svg" => Some(Cow::Borrowed(FOLDER_ICON.as_bytes())),
             "icons/globe.svg" => Some(Cow::Borrowed(GLOBE_ICON.as_bytes())),
             "icons/refresh.svg" => Some(Cow::Borrowed(REFRESH_ICON.as_bytes())),
+            "icons/x.svg" => Some(Cow::Borrowed(CLOSE_ICON.as_bytes())),
+            "icons/volume2.svg" => Some(Cow::Borrowed(VOLUME2_ICON.as_bytes())),
+            "icons/chevron-down.svg" => Some(Cow::Borrowed(CHEVRON_DOWN_ICON.as_bytes())),
+            "icons/chevron-right.svg" => Some(Cow::Borrowed(CHEVRON_RIGHT_ICON.as_bytes())),
+            "icons/plus.svg" => Some(Cow::Borrowed(PLUS_ICON.as_bytes())),
+            "icons/grip.svg" => Some(Cow::Borrowed(GRIP_ICON.as_bytes())),
+            "icons/check.svg" => Some(Cow::Borrowed(CHECK_ICON.as_bytes())),
             // 菜单项的图标可以是用户自己的 svg 文件：内置资源里没有就按路径读盘。
             // 这样 `svg().path(r"C:\icons\a.svg")` 也能画出来。
             other => std::fs::read(other).ok().map(Cow::Owned),
@@ -682,7 +705,7 @@ fn main() {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(600))
                     .await;
-                let _ = cx.update(|app: &mut gpui::App| {
+                let _ = cx.update(|_app: &mut gpui::App| {
                     let hwnd = crate::floating::debug_first_hwnd();
                     eprintln!(
                         "[rc] 点之后前台={:#x} 菜单开着={} 按钮={hwnd}",
@@ -754,7 +777,7 @@ fn main() {
                         );
                     }
                     // 收藏子菜单里：别的配置的项也应该在
-                    let in_fav = settings::read(|s| {
+                    let _in_fav = settings::read(|s| {
                         s.items
                             .iter()
                             .find(|i| i.id == settings::FAV_ID)
@@ -919,8 +942,6 @@ fn main() {
         // 「键盘」面板：点着键往快捷键 / 发送按键里填，Win 键和左右修饰键都认
         keypad::install(cx);
         boot_mark("install: keypad");
-        hotkey_overview::install(cx);
-        boot_mark("install: hotkey_overview");
         // 「生效条件」窗口（AHK 的 #If）：这条快捷键只在哪些窗口里生效
         when_ui::install(cx);
         boot_mark("install: when_ui");
@@ -945,14 +966,15 @@ fn main() {
         crate::floating::restore_all(cx);
         // 常驻巡检：副屏掉线后把悬浮按钮自动搬回主屏（否则看不见也拖不动）
         crate::floating::start_monitor(cx);
-        // 调试：`GPUI_MENU_TEST_OVERVIEW=1` —— 3 秒后直接打开「快捷键总览」窗口
+        // 调试：`GPUI_MENU_TEST_OVERVIEW=1` —— 3 秒后打开设置页的「总览全部配置」页签
         if std::env::var_os("GPUI_MENU_TEST_OVERVIEW").is_some() {
             cx.spawn(async move |cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(3))
                     .await;
                 let _ = cx.update(|cx| {
-                    crate::hotkey_overview::open(cx);
+                    std::env::set_var("GPUI_MENU_DEBUG_KEYS_TAB", "overview");
+                    crate::settings_ui::open_page(cx, Some("hotkeys"));
                 });
             })
             .detach();

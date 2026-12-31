@@ -742,7 +742,7 @@ pub(crate) fn start_edit_drag_poll(menu_index: usize, cx: &mut App) {
         cx.background_executor()
             .timer(Duration::from_millis(16))
             .await;
-        let active = cx.update(|app| crate::menu_edit::source_id(menu_index).is_some());
+        let active = cx.update(|_app| crate::menu_edit::source_id(menu_index).is_some());
         if !active {
             break;
         }
@@ -2033,6 +2033,14 @@ pub fn open_edit_item_context(cx: &mut App, id: &str, neighbors: &[(String, Stri
         "✕",
         delete_sc,
     ));
+    // 「变成子菜单」只给普通菜单项：以它自己的名字新建一个子菜单，把它装进去
+    if matches!(kind, Some((settings::ItemKind::Item, _, _))) {
+        entries.push(ctx_entry(
+            format!("__ctx:mksub:{id}"),
+            crate::i18n::t("变成子菜单").to_string(),
+            "▸",
+        ));
+    }
     for (command, label, badge) in [
         ("additem", crate::i18n::t("添加菜单项"), "+"),
         ("addsub", crate::i18n::t("添加子菜单"), "▸"),
@@ -2180,6 +2188,22 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
         entries.insert(at_top + 1, crate::menu::MenuEntry::separator());
         // 设置页专用：在这一项后面插新东西（插到同一层）
         let mut head = Vec::new();
+        let is_plain_item = settings::read(|settings| {
+            settings
+                .find_path(id)
+                .and_then(|path| settings.node(&path))
+                .map(|node| node.kind == settings::ItemKind::Item)
+                .unwrap_or(false)
+        });
+        if is_plain_item {
+            head.push(crate::menu::MenuEntry::Item(
+                crate::menu::MenuItem::new(
+                    format!("__ctx:mksub:{id}"),
+                    crate::i18n::t("变成子菜单").to_string(),
+                )
+                .badge("▸"),
+            ));
+        }
         for (command, label, badge) in [
             ("addsub", crate::i18n::t("添加子菜单"), "▸"),
             ("additem", crate::i18n::t("添加菜单项"), "+"),
@@ -2226,6 +2250,22 @@ pub fn open_item_context_ex(cx: &mut App, id: &str, with_add: bool) {
     // 设置页（with_add）必须**直接把拼好的这份**弹出来：
     // 走 `open_with(Source::ItemContext)` 会让它按 id 自己再建一遍菜单，
     // 我们加进去的那 5 条就被丢掉了（用户三版都看不到，就是这个原因）。
+    if with_add {
+        // 设置页的菜单项列表弹出来的右键菜单：命令统一标成 `local:`，强制作用在
+        // **当前配置**上。以前直接用 `__ctx:<cmd>:<id>`，而主菜单已经关掉后
+        // `MenuHost` 里可能还留着上一次弹出的另一套配置名 —— 命令会被误判成
+        // 「跨配置右键」，结果点「变成子菜单」之类的操作静默落到别的配置或直接
+        // 提示「没有生效」。这里统一带上 local 前缀，彻底绕开那套来源判断。
+        for entry in &mut entries {
+            if let crate::menu::MenuEntry::Item(item) = entry {
+                if let Some(rest) = item.id.strip_prefix("__ctx:") {
+                    if !rest.starts_with("local:") {
+                        item.id = format!("__ctx:local:{rest}").into();
+                    }
+                }
+            }
+        }
+    }
     if with_add || cx.global::<MenuHost>().a().live.is_some() {
         crate::quick_menu::open(entries, cx);
         return;
@@ -2938,6 +2978,11 @@ pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
         eprintln!("[entry] id={id} label={label}");
     }
     if let Some(rest) = id.strip_prefix("__ctx:") {
+        // `local:` = 来自设置页的菜单项列表：强制只操作当前配置（见 open_item_context_ex）
+        let (rest, force_local) = match rest.strip_prefix("local:") {
+            Some(rest) => (rest, true),
+            None => (rest, false),
+        };
         // 只关小窗；主菜单（可能置顶着）留着 —— 但下面这几条会**改菜单内容**，
         // 收起主菜单才是合理的（下次打开才是新的样子）
         crate::quick_menu::close_raw();
@@ -2945,7 +2990,7 @@ pub fn run_entry(id: SharedString, label: SharedString, cx: &mut App) {
         // 注意不含 `addsel`：它可能要先弹「完整路径 / 裸文件名」那一问，
         // 这里跟着收就把刚弹出来的问题菜单又关掉了
         let mutating = ctx_changes_menu(command);
-        run_context_action(rest, cx);
+        run_context_action_ex(rest, force_local, cx);
         if mutating {
             if crate::menu_edit::active() && is_open(cx) {
                 // 编辑模式：改完菜单项不关菜单，原地按新树重排（所见即所得）
@@ -2982,7 +3027,7 @@ fn ctx_changes_menu(command: &str) -> bool {
         "paste" | "addselfull" | "addselbare" | "toggle" | "icon" | "delete"
             | "delete_many"
             | "duplicate" | "add" | "additem" | "addsub" | "addsep" | "addlabel"
-            | "addcol" | "edit"
+            | "addcol" | "mksub" | "edit"
     )
 }
 
@@ -3103,6 +3148,11 @@ fn foreign_context_action(profile: &str, command: &str, id: &str, cx: &mut App) 
 }
 
 fn run_context_action(rest: &str, cx: &mut App) {
+    run_context_action_ex(rest, false, cx);
+}
+
+/// `force_local` = 这条命令来自设置页菜单项列表，必须只作用在当前配置上。
+fn run_context_action_ex(rest: &str, force_local: bool, cx: &mut App) {
     focus_menu_of_foreground(cx);
     let (command, id) = match rest.split_once(':') {
         Some((command, id)) => (command, id),
@@ -3149,16 +3199,24 @@ fn run_context_action(rest: &str, cx: &mut App) {
     }
     // 悬浮按钮的 id 可能是 `配置名::项id`（跨配置）：先拆开，
     // 否则后面每条命令都拿这个复合 id 去找项 → 全都"没有生效"
-    let (id_prefix, id) = match id.split_once("::") {
-        Some((profile, rest)) if !profile.trim().is_empty() && !rest.is_empty() => {
-            (Some(profile.to_string()), rest.trim_end_matches("#fav"))
+    let (id_prefix, id) = if force_local {
+        (None, id)
+    } else {
+        match id.split_once("::") {
+            Some((profile, rest)) if !profile.trim().is_empty() && !rest.is_empty() => {
+                (Some(profile.to_string()), rest.trim_end_matches("#fav"))
+            }
+            _ => (None, id),
         }
-        _ => (None, id),
     };
     // 右键来自**别的配置**：所有条目都要作用到那套配置里的那一项上。
     // 做法是拿一份**脱离的**设置对象在它的 `.runa` 上做操作再写回 ——
     // 内存里那棵树（当前配置）全程不碰，也就不会写错文件。
-    let source = if id.is_empty() {
+    let source = if force_local || id.is_empty() {
+        if force_local {
+            // 把可能残留的跨配置来源清掉，免得污染下一条右键命令
+            let _ = CTX_PROFILE.with(|slot| slot.borrow_mut().take());
+        }
         None
     } else if let Some(profile) = id_prefix.clone() {
         // 悬浮按钮那种：来源就是 id 里写的那套配置
@@ -3182,7 +3240,11 @@ fn run_context_action(rest: &str, cx: &mut App) {
         })
     };
     // 这次操作属于哪套配置：id 里写的（悬浮按钮）优先，其次是菜单来源
-    let ctx_owner = id_prefix.clone().or_else(|| source.clone());
+    let ctx_owner = if force_local {
+        None
+    } else {
+        id_prefix.clone().or_else(|| source.clone())
+    };
     // 编辑模式：跳过跨配置分支，下面统一走本地 match（作用在预览中的那份树上），
     // 改完 `refresh_edit_after_change` 会 persist 到它自己的 .runa 并重收菜单
     if !editing {
@@ -3212,6 +3274,15 @@ fn run_context_action(rest: &str, cx: &mut App) {
     match command {
         // 「悬浮为桌面按钮」：把这一项变成桌面上一个独立置顶的小按钮
         // ---- 设置页的「添加…」：都在这一项**后面、同一层**插 ----
+        "mksub" => {
+            let id = id.to_string();
+            settings::update(cx, |settings| {
+                if let Some(path) = settings.find_path(&id) {
+                    settings.wrap_in_submenu(&path);
+                }
+            });
+            return;
+        }
         "additem" | "addsub" | "addsep" | "addlabel" | "addcol" => {
             let command = command.to_string();
             let id = id.to_string();
@@ -3623,10 +3694,10 @@ pub fn run_actions_with_selection(cx: &mut App, actions: Vec<ActionStep>) {
     if actions.is_empty() {
         return;
     }
-    // 动作里有「运行程序」或 `{selection}` 才值得去抓（抓取要注入 Ctrl+C）
+    // 动作里有「运行程序」/ `{selection}` / 需要划词的扩展才值得去抓
     let needs = crate::settings::actions_need_selection(&actions);
     if needs {
-        let _ = crate::selection::capture_quick();
+        let _ = crate::selection::capture_quick_for_entry();
     } else {
         crate::selection::clear();
     }
@@ -3874,7 +3945,7 @@ pub(crate) fn execute_step(cx: &mut App, step: &ActionStep, append_selection: bo
                 match crate::selection::append_arg() {
                     Some(arg) => Some(arg),
                     None => {
-                        crate::selection::capture_quick();
+                        crate::selection::capture_quick_for_entry();
                         crate::selection::append_arg()
                     }
                 }
@@ -4028,8 +4099,78 @@ fn run_extension(cx: &mut App, id: &str, step: &ActionStep) -> Result<(), String
         return Ok(());
     }
     let params = step.params.clone();
+    // 脚本扩展默认靠 `runany.input.text` 拿当前选中内容：直达执行（快捷键 /
+    // 悬浮按钮 / 命令行 / 置顶菜单）时菜单没经历过抓取或内容已旧，按运行策略
+    // 在这里现场补抓一次（前台是自己窗口时会转给最近的外部窗口）。
+    if ext.manifest.grab_selection.unwrap_or(true) {
+        let policy = crate::selection::take_run_policy();
+        let recapture = crate::selection::take_recapture();
+        let auto_fresh = crate::settings::read(|settings| settings.recapture_before_run);
+        let fresh = match policy {
+            crate::selection::RunPolicy::UseCaptured => false,
+            crate::selection::RunPolicy::Fresh => true,
+            crate::selection::RunPolicy::Auto => recapture || auto_fresh,
+        };
+        if fresh || crate::selection::current().is_none() {
+            let _ = crate::selection::capture_quick_for_entry();
+        }
+    } else {
+        let _ = crate::selection::take_run_policy();
+        let _ = crate::selection::take_recapture();
+    }
     // 选中内容是主线程 thread_local：必须在主线程先拍一份快照，再丢给后台线程跑脚本
     let snapshot = crate::extensions::SelectionSnapshot::from_current();
+    let run_token = crate::ext_ui::next_run_token();
+    crate::ext_ui::claim_live_run(cx, run_token);
+    let (tx, rx) = std::sync::mpsc::channel::<crate::ext_js::LiveUiUpdate>();
+    let sink: crate::ext_js::UiSink = std::sync::Arc::new(move |update| {
+        let _ = tx.send(update);
+    });
+    let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    // 运行期实时刷新卡片（先画出「翻译中…」，哪个引擎返回就先更新哪个）
+    {
+        let ext_poll = ext.clone();
+        let params_poll = params.clone();
+        let snapshot_poll = snapshot.clone();
+        let rx_poll = rx.clone();
+        let done_poll = done.clone();
+        cx.spawn(async move |cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(30))
+                .await;
+            let mut updates: Vec<crate::ext_js::LiveUiUpdate> = Vec::new();
+            if let Ok(guard) = rx_poll.lock() {
+                updates.extend(guard.try_iter());
+            }
+            let finished = done_poll.load(std::sync::atomic::Ordering::SeqCst);
+            if finished {
+                if let Ok(guard) = rx_poll.lock() {
+                    updates.extend(guard.try_iter());
+                }
+            }
+            if !updates.is_empty() {
+                let _ = cx.update(|app| {
+                    for update in updates {
+                        crate::ext_ui::apply_live_update(
+                            app,
+                            &ext_poll,
+                            &params_poll,
+                            &snapshot_poll,
+                            run_token,
+                            update,
+                        );
+                    }
+                });
+            }
+            if finished {
+                break;
+            }
+        })
+        .detach();
+    }
+
     let ext_bg = ext.clone();
     let params_bg = params.clone();
     let snapshot_bg = snapshot.clone();
@@ -4037,12 +4178,25 @@ fn run_extension(cx: &mut App, id: &str, step: &ActionStep) -> Result<(), String
         let outcome = cx
             .background_executor()
             .spawn(async move {
-                crate::extensions::run_script_with(&ext_bg, &params_bg, Some(snapshot_bg))
+                crate::extensions::run_script_with_live(
+                    &ext_bg,
+                    &params_bg,
+                    Some(snapshot_bg),
+                    Some(sink),
+                )
             })
             .await;
         let _ = cx.update(|app| {
-            crate::extensions::apply_outcome(app, &ext, &params, &snapshot, &outcome)
+            crate::extensions::apply_outcome_for_run(
+                app,
+                &ext,
+                &params,
+                &snapshot,
+                &outcome,
+                Some(run_token),
+            )
         });
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
     })
     .detach();
     Ok(())

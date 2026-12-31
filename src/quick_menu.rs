@@ -14,7 +14,7 @@ use std::cell::RefCell;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, size, AnyWindowHandle, App, Bounds, Context, IntoElement, MouseButton, Render,
+    div, px, size, AnyWindowHandle, App, Bounds, Context, IntoElement, Render,
     SharedString, Styled, Window, WindowBounds, WindowOptions,
 };
 

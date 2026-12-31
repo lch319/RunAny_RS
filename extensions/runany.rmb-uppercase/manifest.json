@@ -1,0 +1,38 @@
+{
+  "id": "runany.rmb-uppercase",
+  "name": {
+    "zh-CN": "人民币大写",
+    "en": "RMB Uppercase"
+  },
+  "version": "1.0.0",
+  "api": 1,
+  "author": "RunAny",
+  "description": {
+    "zh-CN": "把选中的金额转换为规范人民币大写（如 12345.67 → 壹万贰仟叁佰肆拾伍元陆角柒分）。参数可选：复制到剪贴板 / 粘贴到前台 / 弹出卡片（默认不置顶，卡片里提供「置顶」按钮，置顶后失焦不消失，还能改金额重算）。",
+    "en": "Convert the selected amount into formal Chinese uppercase RMB. Parameter chooses: copy to clipboard / paste into foreground window / show a result card (not on top by default; a pin button keeps it always on top)."
+  },
+  "icon": "text:币",
+  "tags": ["金额", "人民币", "大写", "财务", "转换"],
+  "permissions": ["clipboard"],
+  "provides": ["人民币大写转换"],
+  "requires": ["text"],
+  "after": "auto",
+  "params": [
+    {
+      "key": "mode",
+      "label": "输出方式",
+      "type": "select",
+      "default": "card",
+      "options": [
+        { "value": "card", "label": "弹出卡片（可置顶）" },
+        { "value": "copy", "label": "复制到剪贴板" },
+        { "value": "paste", "label": "粘贴到前台窗口" }
+      ]
+    }
+  ],
+  "script": {
+    "runtime": "js",
+    "main": "main.js",
+    "timeout_ms": 5000
+  }
+}

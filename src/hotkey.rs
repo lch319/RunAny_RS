@@ -322,7 +322,7 @@ pub fn parse(text: &str) -> Option<Combo> {
     let text = raw;
     let mut mods = Mods::default();
     let mut key: Option<Key> = None;
-    let mut caps = false;
+    let caps = false;
     let mut second: Option<Key> = None;
     for part in text.trim().split('+') {
         let part = part.trim();
@@ -406,7 +406,7 @@ pub fn reason(text: &str) -> Option<&'static str> {
     if text.is_empty() {
         return None;
     }
-    let Some(combo) = parse(text) else {
+    let Some(_combo) = parse(text) else {
         return Some(crate::i18n::either(
             "写法不合法：修饰键 + 主键，或「按住一颗再按另一颗」，例如 Ctrl+Alt+1、CapsLock+Q、1+2",
             "Not a hotkey - modifiers plus one main key, e.g. Ctrl+Alt+1 or XButton2",
@@ -1858,9 +1858,9 @@ fn dispatch(target: Target, cx: &mut App) {
             // 抓了也没人用 —— 而抓一次要等剪贴板（最长半秒），连按几下就叠起来，
             // 用户看到的就是「连续按会卡住」。
             if settings::item_needs_selection(&id) {
-                // 只抓一次：这里要的只是「命令后面那个路径」，抓不到也不能
+                // 只抓一次：这里要的只是「命令后面那个路径 / 扩展的划词内容」，抓不到也不能
                 // 往目标程序里连发 3 次 Ctrl+C（终端里那是三次中断）
-                crate::selection::capture_quick();
+                crate::selection::capture_quick_for_entry();
             } else {
                 crate::selection::clear();
             }
@@ -1871,7 +1871,7 @@ fn dispatch(target: Target, cx: &mut App) {
         // 别的配置里的项：读那套文件，按 id 找动作直接跑
         Target::ForeignItem { profile, id } => {
             if settings::item_needs_selection(&id) {
-                crate::selection::capture_quick();
+                crate::selection::capture_quick_for_entry();
             } else {
                 crate::selection::clear();
             }

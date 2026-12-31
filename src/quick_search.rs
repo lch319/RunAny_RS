@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, size, App, AppContext as _, Bounds, Context, Entity, IntoElement, MouseButton, Render,
+    div, px, size, App, Bounds, Context, Entity, IntoElement, MouseButton, Render,
     SharedString, Styled, Window, WindowBounds, WindowKind, WindowOptions,
 };
 
@@ -1075,7 +1075,7 @@ impl Render for QuickSearch {
             let row_id = row.id.clone();
             let row_id_for_menu = row.id.clone();
             let row_path = row.path.clone();
-            let row_title = row.title.clone();
+            let _row_title = row.title.clone();
             let file_path = row.path.clone();
             let mut cell = div()
                 .id(SharedString::from(format!("qs-row-{index}")))
@@ -1184,7 +1184,7 @@ impl Render for QuickSearch {
                     }),
                 )
                 // 单击只选中，双击才执行
-                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _window, cx| {
                     this.index = index;
                     this.list_focus = true;
                     if event.click_count() >= 2 {

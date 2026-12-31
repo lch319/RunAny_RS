@@ -13,7 +13,7 @@
 //! 然后自己退出（否则托盘里会多一个图标）。
 
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::channel;
 
 /// 一条命令。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +172,7 @@ pub fn dispatch(cx: &mut gpui::App, cmd: Cmd) {
     match cmd {
         Cmd::Menu(profile) => {
             if let Some(name) = profile {
-                crate::settings::switch_profile(cx, &name);
+                let _ = crate::settings::switch_profile(cx, &name);
             }
             crate::popup::open(cx);
         }

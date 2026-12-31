@@ -13,16 +13,18 @@
 | `runany.params` | 菜单项参数对象（值都是字符串） |
 | `runany.options` | 扩展选项对象（含 secret，字符串） |
 | `runany.context` | 完整上下文 JSON（`selection`, `selection_full`, `clipboard`, `file`, `window: {title, process}`, `params`, `options`, `input`, `paths`, `ui_event` …） |
-| `runany.ui` | `{ event: null | { action, values }, values: { 控件id: 值 } }`（`values` 来自 event） |
+| `runany.ui` | `{ event: null \| { action, values, state }, values: { 控件id: 值 } }`；首次运行 `event` 为 `null`；交互回传时 `values` 来自本次事件，`state` 为卡片文档顶层 `state` 字段的当前值（未设置则 `null`） |
 | `runany.dataDir` / `runany.cacheDir` / `runany.extDir` | 扩展数据目录 / 缓存目录 / 扩展目录绝对路径 |
 | `runany.which(name)` | PATH 里找程序 → 完整路径或 `null`（无需权限） |
 | 全局函数 | `btoa(s)` / `atob(s)`（Latin-1）、`encodeURIComponent` / `decodeURIComponent` / `encodeURI` / `decodeURI`、`console.log`（= `runany.log`）、`sleep(ms)`（异步 Promise，需 `await`）、`sleepSync(ms)`（同步） |
 
 ## 结果卡片（无需权限）
 
-- `runany.showUI(doc)`：显示/刷新 GPUI 结果卡片；`doc` 必须是对象（≤512 KB）。详见 `ui-blocks.md`。
+- `runany.showUI(doc)`：显示/刷新 GPUI 结果卡片；`doc` 必须是对象（≤512 KB）。**脚本运行期间调用会立即实时刷新**同一张卡片（可先画 loading 占位，再 `await` 后继续 `showUI` / `patchUI` 逐步更新），不会等脚本结束；刷新不抢焦点、不把窗口拽到前台；卡片关闭后本轮迟到的更新与最终结果会被忽略。详见 `ui-blocks.md`。
+- `runany.patchUI(id, patch)`：在已调用过 `runany.showUI` 的前提下按块 `id` 局部更新卡片；`patch` 必须是对象。`id` 为 `"__root"` / `""` / `null` 时更新根文档；否则在 `header` / `blocks` / `children` 中递归查找第一个 `id` 匹配的块（找不到会抛错「runany.patchUI 找不到 id 为「…」的块」）。普通字段覆盖；`children` 整体替换；`appendChildren` 把数组追加到节点的 `children`；`replace` 整体替换节点；`remove: true` 删除该子节点（`replace` / `remove` 不作为普通字段写入）。更新后的文档同样限制 512 KB。注意：根文档正文是 `blocks`，根更新用 `blocks: [...]` 整体覆盖或 `replace`，`appendChildren` 追加的是 `children` 字段。详见 `ui-blocks.md`。
 - `runany.showText(text, opts?)`：等价于生成 `{ blocks: [markdown(text), buttons(复制/关闭)] }` 的卡片。`opts`: `{ title, subtitle, icon, accent, image, caption, width, maxHeight, position, closeOnBlur, copyLabel, closeLabel }`。
 - `runany.showImage(src, opts?)`：只含一张图片（本地路径或 data URI）的卡片，`opts` 同上加 `height`。
+- 交互回传：`runany.ui.event = { action, values, state }`；脚本读它后再次 `showUI(新文档)` 即可刷新同一张卡片。`state` 可在文档顶层任意设置，适合跨交互保存中间结果；刷新文档时仍存在的输入框保留用户输入，但同一 `id` 的 `value` 若相对上一版文档发生变化会被重置为新值。
 
 ## 剪贴板（权限 `clipboard`）
 
@@ -42,23 +44,23 @@
 - `runany.openUrl(url)`
 - `runany.openPath(path, { reveal? })`、`runany.reveal(path)`
 - `runany.openHtml(html)`：写临时 HTML 并用默认浏览器打开 → 返回路径
-- `runany.notify(message, { tone? })` / `runany.toast(...)`：收集提示（无 `message` 且无卡片时作为气泡显示）
+- `runany.notify(message, { tone? })` / `runany.toast(...)`：记录提示；脚本运行期间若卡片已打开，会立即在卡片右上角以浮层 toast 显示约 1.8 秒（不占用正文布局；`tone` 为 `danger` / `error` / `red` 时前缀 `⚠ `）；没有卡片时作为最终气泡提示。
 - `runany.log(...)`：写运行日志
-- `runany.sleep(ms)` / `runany.sleepAsync(ms)` / `runany.wait(ms)`：异步等待（返回 Promise，需 `await`，0~600000 ms，等待期间不占超时）
-- `runany.sleepSync(ms)` / `sleepSync(ms)`：同步阻塞等待（0~3000 ms，一般不用）
+- `runany.sleepAsync(ms)` / `runany.wait(ms)` / 全局 `sleep(ms)`：**异步**等待（返回 Promise，需 `await`，0~600000 ms，等待期间不占单步超时）。
+- `runany.sleep(ms)` / 全局 `sleepSync(ms)`：**同步**阻塞等待（0~3000 ms，会卡住当前线程/界面，一般不用）。没有 `runany.sleepSync`。
 
 ## 异步执行（重要）
 
 - 脚本整体包在 `async` 函数里执行，**支持顶层 `await` / Promise**；`return` 的 Promise 解析值就是结果。
-- 返回 Promise、必须 `await` 的 API：`runany.fetch`、`runany.fetchAll`、`runany.dialog.openFile/openFolder/saveFile`、`runany.runAsync`、`runany.sleep` / `sleepAsync` / `wait`、全局 `sleep(ms)`。
-- 同步兼容版：`runany.fetchSync`、`runany.dialog.openFileSync/openFolderSync/saveFileSync`、`runany.run`、`runany.sleepSync`。
+- 返回 Promise、必须 `await` 的 API：`runany.fetch`、`runany.fetchAll`、`runany.dialog.openFile/openFolder/saveFile`、`runany.runAsync`、`runany.sleepAsync` / `runany.wait`、全局 `sleep(ms)`。
+- 同步兼容版：`runany.fetchSync`、`runany.dialog.openFileSync/openFolderSync/saveFileSync`、`runany.run`、`runany.sleep`（等价全局 `sleepSync(ms)`）。
 - 超时：`timeout_ms` 是单步预算，每次 `await` 的宿主操作完成后重新计时；等待文件对话框期间不计超时（上限 30 分钟）；整次运行总上限 180 秒（不含对话框等待）。没有 `setTimeout` / `setInterval`，用 `await sleep(ms)`。
 
 ## 网络（权限 `network`）
 
 `await runany.fetch(url, { method?, headers?, body?, timeout?, responseType? })`
 
-- **异步**请求，返回 Promise，必须 `await`；默认 `timeout` 15000（最大 60000）；响应最大 16 MB；`body` 为字符串。
+- **异步**请求，返回 Promise，必须 `await`；默认 `timeout` 15000（最大 60000）；响应最大 16 MB；`body` 为字符串；`headers` 是普通对象，若自定义 `User-Agent` 不会重复追加默认 UA。
 - 解析后的返回对象：`{ status, ok, data, contentType, bytes, text(), json(), base64() }`。
   - `data`：默认文本；`responseType: "base64"`（或 `"arraybuffer"`）时是 base64 字符串。
   - `text()` 文本（base64 模式会先解码）；`json()` 解析 `data`；`base64()` 返回 base64。

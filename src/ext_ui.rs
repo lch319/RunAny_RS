@@ -15,17 +15,17 @@
 //! - 旧的结果气泡（`after: "preview-result"`）现在也走这张卡片（`show_result`），
 //!   自动识别 Markdown / JSON，并附带「复制 / 关闭」按钮。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
     div, img, point, px, relative, AnyElement, AnyWindowHandle, App, AppContext, Bounds,
-    ClickEvent, Context, CursorStyle, ElementId, Entity, FontStyle, FontWeight, HighlightStyle,
-    Hsla, ImageSource, IntoElement, MouseButton, ObjectFit, Render, RenderImage, Rgba,
+    ClickEvent, Context, CursorStyle, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, ImageSource, IntoElement, MouseButton, ObjectFit, Render, RenderImage, Rgba,
     ScrollHandle, SharedString, StyledText, Window, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowKind, WindowOptions,
 };
@@ -91,6 +91,47 @@ fn tint(color: Rgba, alpha: f32) -> Rgba {
     let mut tinted = color;
     tinted.alpha = alpha.clamp(0.0, 1.0);
     tinted
+}
+
+/// 把 MioClip 风格的图标名映射到内置线性 SVG；不认识的仍按文本/emoji 渲染。
+fn icon_svg_path(name: &str) -> Option<&'static str> {
+    let key = name.trim().to_ascii_lowercase().replace('_', "-");
+    match key.as_str() {
+        "volume" | "volume2" | "volume-2" | "speaker" | "speak" | "sound" => Some("icons/volume2.svg"),
+        "copy" | "clipboard" | "content-copy" => Some("icons/copy.svg"),
+        "x" | "close" | "clear" => Some("icons/x.svg"),
+        "trash" | "trash-2" | "delete" => Some("icons/trash.svg"),
+        "settings" | "gear" | "cog" => Some("icons/gear.svg"),
+        "chevron-down" | "chevron" | "down" => Some("icons/chevron-down.svg"),
+        "chevron-right" | "right" => Some("icons/chevron-right.svg"),
+        "plus" | "add" => Some("icons/plus.svg"),
+        "grip" | "grip-vertical" | "drag" => Some("icons/grip.svg"),
+        "refresh" | "retry" | "reload" => Some("icons/refresh.svg"),
+        "play" => Some("icons/play.svg"),
+        "pin" => Some("icons/pin.svg"),
+        "check" => Some("icons/check.svg"),
+        _ => None,
+    }
+}
+
+fn icon_glyph(name: &str, color: Rgba, size: f32) -> AnyElement {
+    if let Some(path) = icon_svg_path(name) {
+        return gpui::svg()
+            .path(path)
+            .size(px(size))
+            .flex_none()
+            .text_color(color)
+            .into_any_element();
+    }
+    let glyph = name.trim();
+    let fallback = if glyph.is_empty() { "•" } else { glyph };
+    div()
+        .flex_none()
+        .text_size(px(size))
+        .line_height(px(size + 2.0))
+        .text_color(color)
+        .child(fallback.to_string())
+        .into_any_element()
 }
 
 /// 读窗口/文档级布尔选项：优先 `window.<key>`，兼容顶层 `<key>`。
@@ -532,6 +573,25 @@ fn est_block_height(block: &serde_json::Value, width: f32) -> f32 {
             }
         }
         "spacer" => block.get("height").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32,
+        "group" => {
+            let collapsed = block.get("collapsed").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mut height = 42.0;
+            if !collapsed {
+                let children = block
+                    .get("children")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let gap = block.get("gap").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32;
+                height += children
+                    .iter()
+                    .map(|child| est_block_height(child, inner - 24.0))
+                    .sum::<f32>()
+                    + gap * children.len().saturating_sub(1) as f32
+                    + 14.0;
+            }
+            height
+        }
         "row" => block
             .get("children")
             .and_then(|v| v.as_array())
@@ -640,6 +700,11 @@ fn measure_doc(doc: &serde_json::Value) -> (f32, f32) {
         }
         content += est_block_height(block, width);
     }
+    let header_block_h = doc
+        .get("header")
+        .filter(|value| value.is_object())
+        .map(|header| est_block_height(header, (width - 28.0).max(120.0)) + 18.0)
+        .unwrap_or(0.0);
     let footer = doc
         .get("footer")
         .and_then(|v| v.as_str())
@@ -648,7 +713,7 @@ fn measure_doc(doc: &serde_json::Value) -> (f32, f32) {
         * 22.0;
     let min_h = window_num(doc, "minHeight", 0.0).max(72.0);
     let max_h = max_h.max(min_h);
-    let height = (header + 12.0 + content + BODY_PAD + footer).max(min_h).min(max_h);
+    let height = (header + 12.0 + header_block_h + content + BODY_PAD + footer).max(min_h).min(max_h);
     (width, height)
 }
 
@@ -667,6 +732,121 @@ struct Host {
 thread_local! {
     static HOST: RefCell<Option<Host>> = RefCell::new(None);
     static SIZE: RefCell<(f32, f32)> = const { RefCell::new((DEFAULT_WIDTH, 300.0)) };
+    /// 用户手动关闭卡片（失焦 / Esc / 关闭按钮）时正在运行的那一轮 token：
+    /// 之后迟到的实时刷新和最终结果不能再把窗口重新弹出来。
+    static CLOSED_RUN_TOKEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// 卡片被用户关掉后，丢弃这一轮运行后续的界面更新（脚本仍在后台自然结束）。
+pub(crate) fn mark_run_closed(token: u64) {
+    if token != 0 {
+        CLOSED_RUN_TOKEN.with(|slot| slot.set(token));
+    }
+}
+
+pub(crate) fn is_run_closed(token: u64) -> bool {
+    token != 0 && CLOSED_RUN_TOKEN.with(|slot| slot.get()) == token
+}
+
+static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_run_token() -> u64 {
+    RUN_SEQ.fetch_add(1, Ordering::SeqCst)
+}
+
+fn speak_async(text: String) {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = crate::ext_sys::speak(&text, 0, 100);
+    });
+}
+
+fn play_audio_url_async(url: String) {
+    let url = url.trim().to_string();
+    if url.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        use std::hash::{Hash, Hasher};
+        let Ok((status, bytes, _)) =
+            win32::http_request(&url, "GET", "", None, 10000, 8 * 1024 * 1024)
+        else {
+            return;
+        };
+        if !(200..300).contains(&status) || bytes.is_empty() {
+            return;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        url.hash(&mut hasher);
+        let path = std::env::temp_dir().join(format!(
+            "runany_ext_tts_{:x}.mp3",
+            hasher.finish()
+        ));
+        if std::fs::write(&path, &bytes).is_err() {
+            return;
+        }
+        let _ = win32::audio_play_file(&path.display().to_string());
+    });
+}
+
+fn flash_active(app: &mut App, message: &str, tone: &str) {
+    let label = match tone.trim().to_ascii_lowercase().as_str() {
+        "danger" | "error" | "red" => format!("⚠ {message}"),
+        _ => message.to_string(),
+    };
+    let entity = HOST.with(|host| host.borrow().as_ref().map(|host| host.entity.clone()));
+    if let Some(entity) = entity {
+        let _ = entity.update(app, |view, cx| view.flash(&label, cx));
+    }
+}
+
+pub(crate) fn apply_live_update(
+    app: &mut App,
+    ext: &crate::extensions::Extension,
+    params: &BTreeMap<String, String>,
+    snapshot: &crate::extensions::SelectionSnapshot,
+    run_token: u64,
+    update: crate::ext_js::LiveUiUpdate,
+) {
+    match update {
+        crate::ext_js::LiveUiUpdate::Doc(doc) => {
+            show_doc_for_run(app, ext, params, snapshot, doc, Some(run_token));
+        }
+        crate::ext_js::LiveUiUpdate::Toast { message, tone } => {
+            flash_active(app, &message, &tone);
+        }
+    }
+}
+
+/// 新一轮顶层运行开始时占用当前卡片窗口：让旧运行的实时刷新和收尾结果自动失效。
+pub fn claim_live_run(cx: &mut App, run_token: u64) {
+    let entity = HOST.with(|host| host.borrow().as_ref().map(|host| host.entity.clone()));
+    if let Some(entity) = entity {
+        let _ = entity.update(cx, |view, cx| {
+            view.live_token = run_token;
+            view.busy = false;
+            cx.notify();
+        });
+    }
+}
+
+/// 旧的脚本运行是否已经被用户的新交互取代。
+pub fn is_stale_run_token(cx: &mut App, run_token: u64) -> bool {
+    let entity = HOST.with(|host| {
+        host.borrow()
+            .as_ref()
+            .map(|host| host.entity.clone())
+    });
+    match entity {
+        Some(entity) => {
+            let current = entity.read(cx).live_token;
+            current != 0 && current != run_token
+        }
+        None => false,
+    }
 }
 
 /// 是否已有扩展卡片窗口开着。
@@ -785,6 +965,60 @@ impl ResizeEdge {
     }
 }
 
+/// 按拖拽方向、起始窗口矩形和当前光标算出新的窗口矩形（物理像素），
+/// 同时按最小尺寸与所在显示器工作区夹紧。缩放过程中反复调用，纯计算无系统调用。
+fn resize_rect_for_cursor(
+    edge: ResizeEdge,
+    start_cursor: (i32, i32),
+    start_rect: (i32, i32, i32, i32),
+    cursor: (i32, i32),
+    min_w: i32,
+    min_h: i32,
+    work: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let dx = cursor.0 - start_cursor.0;
+    let dy = cursor.1 - start_cursor.1;
+    let (l, t, w, h) = start_rect;
+    let mut nl = l;
+    let mut nt = t;
+    let mut nw = w;
+    let mut nh = h;
+    if edge.affects_left() {
+        nl = l + dx;
+        nw = w - dx;
+    }
+    if edge.affects_right() {
+        nw = w + dx;
+    }
+    if edge.affects_top() {
+        nt = t + dy;
+        nh = h - dy;
+    }
+    if edge.affects_bottom() {
+        nh = h + dy;
+    }
+    let max_w = (work.2 - 16).max(min_w);
+    let max_h = (work.3 - 16).max(min_h);
+    nw = nw.clamp(min_w, max_w);
+    nh = nh.clamp(min_h, max_h);
+    if edge.affects_left() {
+        nl = l + w - nw;
+    }
+    if edge.affects_top() {
+        nt = t + h - nh;
+    }
+    let (wx, wy, ww, wh) = work;
+    nl = nl.max(wx + 4);
+    nt = nt.max(wy + 4);
+    if nl + nw > wx + ww - 4 {
+        nw = (wx + ww - 4 - nl).max(min_w).min(max_w);
+    }
+    if nt + nh > wy + wh - 4 {
+        nh = (wy + wh - 4 - nt).max(min_h).min(max_h);
+    }
+    (nl, nt, nw, nh)
+}
+
 #[derive(Clone, Copy, Debug)]
 enum WindowGesture {
     Move {
@@ -812,11 +1046,30 @@ struct ExtUiView {
     scroll: ScrollHandle,
     focus_handle: gpui::FocusHandle,
     busy: bool,
+    /// 当前卡片界面属于哪一次运行；旧运行的实时推送 / 迟到结果会被忽略。
+    live_token: u64,
+    /// 分组折叠状态（原生交互，不回传脚本）。
+    group_collapsed: HashMap<String, bool>,
+    /// 当前展开的 compact select 下拉。
+    open_select: Option<String>,
+    /// 展开中的 compact select 触发器的窗口坐标（x, y, w, h），用于把下拉菜单
+    /// 以绝对定位浮层画在根节点末尾（覆盖内容而不撑高布局）。
+    select_anchor: Rc<Cell<Option<(f32, f32, f32, f32)>>>,
+    /// 当前展开的下拉浮层（元素 + 预估高度），由 render 统一叠加到最上层。
+    pending_dropdown: Option<(AnyElement, f32)>,
+    /// 渲染嵌套分组时给按钮 id 加盐，避免不同分组里同名图标按钮 id 冲突。
+    render_salt: String,
     status: Option<(String, Instant)>,
     close_on_blur: bool,
+    /// 文档窗口配置 `alwaysOnTop`：卡片显示期间始终置顶（失焦也不会沉到别的窗口下面）。
+    /// 与 `pinned` 区分开：`pinned` 只表示「用户点了钉子，失焦也不关闭」。
+    always_on_top: bool,
     watched_blur: bool,
     // 窗口行为与手动拖拽/缩放
     gesture: Option<WindowGesture>,
+    resize_work: Option<(i32, i32, i32, i32)>,
+    resize_last_apply: Option<Instant>,
+    resize_last_rect: Option<(i32, i32, i32, i32)>,
     pinned: bool,
     movable: bool,
     resizable: bool,
@@ -851,7 +1104,6 @@ impl ExtUiView {
         doc: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_pinned = window_flag(&doc, "alwaysOnTop", false);
         let initial_remember = window_flag(&doc, "rememberPosition", false);
         let mut view = Self {
             ext_id,
@@ -865,10 +1117,20 @@ impl ExtUiView {
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             busy: false,
+            live_token: 0,
+            group_collapsed: HashMap::new(),
+            open_select: None,
+            select_anchor: Rc::new(Cell::new(None)),
+            pending_dropdown: None,
+            render_salt: String::new(),
             status: None,
             close_on_blur: true,
+            always_on_top: false,
             watched_blur: false,
             gesture: None,
+            resize_work: None,
+            resize_last_apply: None,
+            resize_last_rect: None,
             pinned: false,
             movable: true,
             resizable: true,
@@ -889,10 +1151,10 @@ impl ExtUiView {
             applied_round: None,
         };
         view.apply_doc(doc, cx);
-        view.pinned = initial_pinned;
+        // 钉子状态是每次打开时的临时手势：只恢复记忆的位置/尺寸，不恢复上一次的置顶状态
+        // （否则之前点过钉子，之后每次打开都会莫名其妙「失焦不关闭」）。
         if initial_remember && view.resizable {
-            if let Some((_, saved_pinned)) = load_window_state(&view.ext_id) {
-                view.pinned = saved_pinned;
+            if load_window_state(&view.ext_id).is_some() {
                 view.user_resized = true;
             }
         }
@@ -929,6 +1191,13 @@ impl ExtUiView {
             return;
         };
         let start_cursor = win32::cursor_position();
+        // 拖拽期间先去掉 Win10 的圆角裁剪区域：SetWindowRgn 每帧重算会让缩放
+        // 非常卡（还会闪烁）；松手后再按最终尺寸裁一次。
+        win32::clear_window_region(hwnd);
+        self.applied_round = None;
+        self.resize_work = win32::window_work_area(hwnd);
+        self.resize_last_apply = None;
+        self.resize_last_rect = None;
         self.gesture = Some(WindowGesture::Resize {
             edge,
             start_cursor,
@@ -964,53 +1233,46 @@ impl ExtUiView {
                 start_rect,
                 hwnd,
             } => {
-                let dx = cursor_x - start_cursor.0;
-                let dy = cursor_y - start_cursor.1;
-                let (l, t, w, h) = start_rect;
+                // 合并过密的鼠标移动：最多约 60 帧/秒，避免每条 WM_MOUSEMOVE 都
+                // 触发一次 SetWindowPos + 全量重排。
+                let now = Instant::now();
+                if let Some(last) = self.resize_last_apply {
+                    if now.duration_since(last) < Duration::from_millis(10) {
+                        return;
+                    }
+                }
                 let scale = window.scale_factor();
                 let min_w = ((self.min_width * scale).round() as i32).max(180);
                 let min_h = ((self.min_height * scale).round() as i32).max(120);
-                let mut nl = l;
-                let mut nt = t;
-                let mut nw = w;
-                let mut nh = h;
-                if edge.affects_left() {
-                    nl = l + dx;
-                    nw = w - dx;
+                let work = self.resize_work.unwrap_or_else(|| {
+                    win32::window_work_area(hwnd).unwrap_or((
+                        i32::MIN / 4,
+                        i32::MIN / 4,
+                        i32::MAX / 2,
+                        i32::MAX / 2,
+                    ))
+                });
+                let rect = resize_rect_for_cursor(
+                    edge,
+                    start_cursor,
+                    start_rect,
+                    (cursor_x, cursor_y),
+                    min_w,
+                    min_h,
+                    work,
+                );
+                if self.resize_last_rect == Some(rect) {
+                    return;
                 }
-                if edge.affects_right() {
-                    nw = w + dx;
-                }
-                if edge.affects_top() {
-                    nt = t + dy;
-                    nh = h - dy;
-                }
-                if edge.affects_bottom() {
-                    nh = h + dy;
-                }
-                let work = win32::window_work_area(hwnd)
-                    .unwrap_or((i32::MIN / 4, i32::MIN / 4, i32::MAX / 2, i32::MAX / 2));
-                let max_w = (work.2 - 16).max(min_w);
-                let max_h = (work.3 - 16).max(min_h);
-                nw = nw.clamp(min_w, max_w);
-                nh = nh.clamp(min_h, max_h);
-                if edge.affects_left() {
-                    nl = l + w - nw;
-                }
-                if edge.affects_top() {
-                    nt = t + h - nh;
-                }
-                let (wx, wy, ww, wh) = work;
-                nl = nl.max(wx + 4);
-                nt = nt.max(wy + 4);
-                if nl + nw > wx + ww - 4 {
-                    nw = (wx + ww - 4 - nl).max(min_w).min(max_w);
-                }
-                if nt + nh > wy + wh - 4 {
-                    nh = (wy + wh - 4 - nt).max(min_h).min(max_h);
-                }
-                win32::move_resize_window(hwnd, nl, nt, nw, nh);
+                self.resize_last_apply = Some(now);
+                self.resize_last_rect = Some(rect);
+                win32::move_resize_window(hwnd, rect.0, rect.1, rect.2, rect.3);
                 self.user_resized = true;
+                // SetWindowPos 只改 Win32 窗口尺寸；立即把新手客户区尺寸同步进 GPUI
+                // 的 viewport 并 refresh，否则拖拽期间仍按旧宽度排版（表现为右侧被裁掉，
+                // 要点一下别处才更新）。10ms 节流已把帧率控制在约 60fps。
+                let scale = window.scale_factor();
+                window.sync_scale_factor(scale);
                 cx.notify();
             }
         }
@@ -1023,29 +1285,70 @@ impl ExtUiView {
         let hwnd = match gesture {
             WindowGesture::Move { hwnd, .. } | WindowGesture::Resize { hwnd, .. } => hwnd,
         };
-        if matches!(gesture, WindowGesture::Resize { .. }) {
+        let mut final_rect: Option<(i32, i32, i32, i32)> = None;
+        if let WindowGesture::Resize {
+            edge,
+            start_cursor,
+            start_rect,
+            hwnd: resize_hwnd,
+        } = gesture
+        {
+            // 鼠标抬起前最后一点位移可能因为节流没应用，这里补上最终位置
+            let (cursor_x, cursor_y) = win32::cursor_position();
+            let scale = window.scale_factor();
+            let min_w = ((self.min_width * scale).round() as i32).max(180);
+            let min_h = ((self.min_height * scale).round() as i32).max(120);
+            let work = self.resize_work.unwrap_or_else(|| {
+                win32::window_work_area(resize_hwnd).unwrap_or((
+                    i32::MIN / 4,
+                    i32::MIN / 4,
+                    i32::MAX / 2,
+                    i32::MAX / 2,
+                ))
+            });
+            let rect = resize_rect_for_cursor(
+                edge,
+                start_cursor,
+                start_rect,
+                (cursor_x, cursor_y),
+                min_w,
+                min_h,
+                work,
+            );
+            if self.resize_last_rect != Some(rect) {
+                win32::move_resize_window(resize_hwnd, rect.0, rect.1, rect.2, rect.3);
+            }
+            window.sync_scale_factor(scale);
+            final_rect = Some(rect);
             self.user_resized = true;
         }
-        if let Some(rect) = win32::window_rect_exact(hwnd) {
+        self.resize_work = None;
+        self.resize_last_apply = None;
+        self.resize_last_rect = None;
+        // 松手后按最终尺寸重新裁一次圆角（Win11 由 DWM 自动跟随，这里是空操作）
+        self.applied_round = None;
+        let rect = final_rect.or_else(|| win32::window_rect_exact(hwnd));
+        if let Some(rect) = rect {
             save_window_state(&self.ext_id, rect, self.pinned, self.remember_position);
         }
-        let _ = window;
         cx.notify();
     }
 
     fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 钉子只控制「失焦也不关闭」；是否置顶由文档的 alwaysOnTop 决定
+        // （老卡片没有 alwaysOnTop 时，点钉子仍保持以前「钉住同时置顶」的手感）。
         self.pinned = !self.pinned;
         if let Some(hwnd) = win32::hwnd_of(window) {
-            let mode = if self.pinned { "on" } else { "off" };
+            let keep_topmost = self.always_on_top || self.pinned;
+            let mode = if keep_topmost { "on" } else { "off" };
             let _ = win32::set_topmost(hwnd, mode);
-            if self.pinned {
+            if keep_topmost {
                 win32::raise_window(hwnd);
             }
             if let Some(rect) = win32::window_rect_exact(hwnd) {
                 save_window_state(&self.ext_id, rect, self.pinned, self.remember_position);
             }
         }
-        // 置顶切换是即时可见的状态（📌 变色 + 窗口置顶），不再弹顶部提示条
         cx.notify();
     }
 
@@ -1054,9 +1357,18 @@ impl ExtUiView {
         if !doc.is_object() {
             return;
         }
+        // 记录上一版文档里输入框的初始值：新文档若给了不同的 value（如清空 / 返回重译），
+        // 说明是脚本显式改了内容，需要覆盖输入框实体里的旧文本；否则保留用户正在输入的内容。
+        let mut old_inputs: Vec<(String, String, String)> = Vec::new();
+        let mut old_values: HashMap<String, String> = HashMap::new();
+        collect_input_defaults(&self.doc, &mut old_inputs, &mut old_values);
+        let old_initial: HashMap<String, String> = old_inputs
+            .into_iter()
+            .map(|(id, value, _)| (id, value))
+            .collect();
         self.doc = doc.clone();
-        self.busy = false;
         self.close_on_blur = window_flag(&doc, "closeOnBlur", true);
+        self.always_on_top = window_flag(&doc, "alwaysOnTop", false);
         self.movable = window_flag(&doc, "movable", true);
         self.resizable = window_resizable(&doc);
         self.responsive = window_responsive(&doc);
@@ -1080,29 +1392,62 @@ impl ExtUiView {
         let mut defaults: Vec<(String, String, String)> = Vec::new();
         let mut fresh_values: HashMap<String, String> = HashMap::new();
         collect_input_defaults(&doc, &mut defaults, &mut fresh_values);
+        let mut reset_entities: Vec<(Entity<crate::text_input::TextInput>, String)> = Vec::new();
         for (id, initial, _placeholder) in &defaults {
-            let value = self
-                .values
+            let changed_by_doc = old_initial
                 .get(id)
-                .cloned()
-                .or_else(|| fresh_values.get(id).cloned())
-                .unwrap_or_else(|| initial.clone());
+                .map(|old| old != initial)
+                .unwrap_or(false);
+            if changed_by_doc {
+                if let Some(entity) = self.inputs.get(id).cloned() {
+                    reset_entities.push((entity, initial.clone()));
+                }
+                self.values.insert(id.clone(), initial.clone());
+            }
+            let value = if changed_by_doc {
+                initial.clone()
+            } else {
+                self.values
+                    .get(id)
+                    .cloned()
+                    .or_else(|| fresh_values.get(id).cloned())
+                    .unwrap_or_else(|| initial.clone())
+            };
             self.values.insert(id.clone(), value);
             if !self.inputs.contains_key(id) {
                 let initial_text = self.values.get(id).cloned().unwrap_or_default();
                 let placeholder = doc_placeholder(&doc, id);
-                let entity = cx.new(|cx| {
-                    crate::text_input::TextInput::new(initial_text, placeholder, 12.5, cx)
-                });
+                let font_size = doc_input_font_size(&doc, id);
+                let entity = self.make_input_entity(id, initial_text, placeholder, font_size, cx);
                 self.inputs.insert(id.clone(), entity);
             }
+        }
+        for (entity, text) in reset_entities {
+            entity.update(cx, |input, cx| input.set_text(text, cx));
         }
         for (key, value) in fresh_values {
             self.values.entry(key).or_insert(value);
         }
-        // 没在文档里出现过的 id 清掉
+        // 没在文档里出现过的 id 清掉（输入框实体也一起移除，切页/重进表单时按新文档重新填值）
         let alive: Vec<String> = defaults.iter().map(|(id, _, _)| id.clone()).collect();
+        self.inputs.retain(|key, _| alive.contains(key));
         self.values.retain(|key, _| alive.contains(key) || doc_has_control(&doc, key));
+        // 下拉框 / 分组折叠状态只保留仍存在于新文档里的
+        if let Some(open) = &self.open_select {
+            if !doc_has_control(&doc, open) {
+                self.open_select = None;
+            }
+        }
+        let mut group_ids: Vec<String> = Vec::new();
+        walk_blocks(&doc, &mut |block| {
+            if str_at(block, "type") == "group" {
+                let gid = str_at(block, "id").trim();
+                if !gid.is_empty() {
+                    group_ids.push(gid.to_string());
+                }
+            }
+        });
+        self.group_collapsed.retain(|id, _| group_ids.iter().any(|g| g == id));
         cx.notify();
         // 首帧布局完成后 ScrollHandle 才拿到视口尺寸/最大偏移；稍后补一帧让自定义滚动条出现。
         let _ = cx
@@ -1115,10 +1460,67 @@ impl ExtUiView {
             .detach();
     }
 
+    fn make_input_entity(
+        &self,
+        id: &str,
+        initial: String,
+        placeholder: String,
+        font_size: f32,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::text_input::TextInput> {
+        let entity = cx.new(|cx| {
+            crate::text_input::TextInput::new(initial, placeholder, font_size, cx)
+        });
+        let weak = cx.entity().downgrade();
+        let input_id = id.to_string();
+        let submit_id = id.to_string();
+        entity.update(cx, |input, _| {
+            input.set_key_hooks(
+                Box::new(move |window, cx, text| {
+                    // 注意：这个回调是在 `TextInput` 自身正在更新的过程中触发的，
+                    // 不能再 `read()` 当前这个输入框实体，否则会触发 GPUI 重入 panic 直接崩溃。
+                    // 用回调参数里的最新文本（`text`）代替读取，并跳过当前 id 的 sync。
+                    let _ = weak.update(cx, |view, cx| {
+                        view.sync_values_from_inputs_except(cx, &input_id);
+                        view.values.insert(input_id.clone(), text);
+                        if let Some(action) = view.input_submit_action(&submit_id) {
+                            view.dispatch_action_synced(action, window, cx);
+                        }
+                    });
+                }),
+                Box::new(|_, _, _| {}),
+            );
+        });
+        entity
+    }
+
+    /// 输入框对应的块上若写了 `onSubmit`，回车时触发这个动作。
+    fn input_submit_action(&self, id: &str) -> Option<String> {
+        let mut action: Option<String> = None;
+        walk_blocks(&self.doc, &mut |block| {
+            if action.is_none()
+                && str_at(block, "type") == "input"
+                && str_at(block, "id") == id
+            {
+                let value = str_at(block, "onSubmit").trim();
+                if !value.is_empty() {
+                    action = Some(value.to_string());
+                }
+            }
+        });
+        action
+    }
+
     fn sync_values_from_inputs(&mut self, cx: &App) {
+        self.sync_values_from_inputs_except(cx, "");
+    }
+
+    /// 同步所有输入框的当前文本，但跳过 `skip_id`（它正在被 `TextInput` 自身更新，不能重入读取）。
+    fn sync_values_from_inputs_except(&mut self, cx: &App, skip_id: &str) {
         let pairs: Vec<(String, String)> = self
             .inputs
             .iter()
+            .filter(|(id, _)| id.as_str() != skip_id)
             .map(|(id, entity)| (id.clone(), entity.read(cx).text()))
             .collect();
         for (id, text) in pairs {
@@ -1163,10 +1565,12 @@ impl ExtUiView {
 
     /// 点击按钮 / 列表项 / 切换等：先看 `actions` 里有没有原生动作，没有就回传给脚本。
     fn dispatch_action(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
         self.sync_values_from_inputs(cx);
+        self.dispatch_action_synced(id, window, cx);
+    }
+
+    /// 走动作分发，但默认调用方已经同步好输入框值（输入框回车回调里用，避免重入读取）。
+    fn dispatch_action_synced(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let spec = self
             .doc
             .get("actions")
@@ -1222,6 +1626,9 @@ impl ExtUiView {
                     let target = str_at(&spec, "id").to_string();
                     let value = interpolate(str_at(&spec, "value"), &self.values);
                     if !target.is_empty() {
+                        if let Some(entity) = self.inputs.get(&target).cloned() {
+                            entity.update(cx, |input, cx| input.set_text(value.clone(), cx));
+                        }
                         self.values.insert(target, value);
                     }
                     cx.notify();
@@ -1229,6 +1636,16 @@ impl ExtUiView {
                 }
                 "pin" => {
                     self.toggle_pin(window, cx);
+                    return;
+                }
+                "speak" => {
+                    let text = interpolate(str_at(&spec, "text"), &self.values);
+                    speak_async(text);
+                    return;
+                }
+                "audioUrl" => {
+                    let url = interpolate(str_at(&spec, "url"), &self.values);
+                    play_audio_url_async(url);
                     return;
                 }
                 _ => {}
@@ -1242,34 +1659,98 @@ impl ExtUiView {
             self.flash("扩展已不可用", cx);
             return;
         };
+        let state = self.doc.get("state").cloned().unwrap_or(serde_json::Value::Null);
         let event = serde_json::json!({
             "action": id,
             "values": self.values,
+            "state": state,
         });
         let params = self.params.clone();
         let snapshot = self.snapshot.clone();
+        let run_token = next_run_token();
         self.busy = true;
+        self.live_token = run_token;
         self.status = None;
+        self.open_select = None;
         cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel::<crate::ext_js::LiveUiUpdate>();
+        let sink: crate::ext_js::UiSink = Arc::new(move |update| {
+            let _ = tx.send(update);
+        });
+        let rx = Arc::new(Mutex::new(rx));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let ext_poll = ext.clone();
+        let params_poll = params.clone();
+        let snapshot_poll = snapshot.clone();
+        let rx_poll = rx.clone();
+        let done_poll = done.clone();
+        cx.spawn(async move |_weak, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(30))
+                .await;
+            let mut updates: Vec<crate::ext_js::LiveUiUpdate> = Vec::new();
+            if let Ok(guard) = rx_poll.lock() {
+                updates.extend(guard.try_iter());
+            }
+            let finished = done_poll.load(Ordering::SeqCst);
+            if finished {
+                if let Ok(guard) = rx_poll.lock() {
+                    updates.extend(guard.try_iter());
+                }
+            }
+            if !updates.is_empty() {
+                let _ = cx.update(|app| {
+                    for update in updates {
+                        apply_live_update(app, &ext_poll, &params_poll, &snapshot_poll, run_token, update);
+                    }
+                });
+            }
+            if finished {
+                break;
+            }
+        })
+        .detach();
+
+        let ext_run = ext.clone();
+        let params_run = params.clone();
+        let snapshot_run = snapshot.clone();
         cx.spawn(async move |_weak, cx| {
-            let ext_bg = ext.clone();
-            let params_bg = params.clone();
+            let ext_bg = ext_run.clone();
+            let params_bg = params_run.clone();
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::extensions::run_script_with_event(&ext_bg, &params_bg, Some(snapshot), event)
+                    crate::extensions::run_script_with_event_live(
+                        &ext_bg,
+                        &params_bg,
+                        Some(snapshot_run),
+                        event,
+                        Some(sink),
+                    )
                 })
                 .await;
             let _ = cx.update(|app| {
-                crate::extensions::apply_outcome(app, &ext, &params, &outcome.event_snapshot, &outcome.outcome);
+                crate::extensions::apply_outcome_for_run(
+                    app,
+                    &ext_run,
+                    &params_run,
+                    &outcome.event_snapshot,
+                    &outcome.outcome,
+                    Some(run_token),
+                );
                 let entity = HOST.with(|host| host.borrow().as_ref().map(|host| host.entity.clone()));
                 if let Some(entity) = entity {
                     let _ = entity.update(app, |view, cx| {
-                        view.busy = false;
-                        cx.notify();
+                        if view.live_token == run_token {
+                            view.busy = false;
+                            cx.notify();
+                        }
                     });
                 }
             });
+            done.store(true, Ordering::SeqCst);
         })
         .detach();
         let _ = self.status.take();
@@ -1293,15 +1774,17 @@ impl ExtUiView {
                 let Some((entity, handle)) = info else {
                     return false;
                 };
-                let close_on_blur =
-                    entity.update(app, |view, _cx| view.close_on_blur && !view.busy && !view.pinned);
-                if !close_on_blur {
+                let (candidate, token) = entity.update(app, |view, _cx| {
+                    (view.close_on_blur && !view.pinned, view.live_token)
+                });
+                if !candidate {
                     return true;
                 }
                 let active = handle
                     .update(app, |_view, window, _cx| window.is_window_active())
                     .unwrap_or(false);
                 if !active {
+                    mark_run_closed(token);
                     let _ = handle.update(app, |_view, window, _cx| window.remove_window());
                     HOST.with(|host| *host.borrow_mut() = None);
                 }
@@ -1562,6 +2045,12 @@ impl ExtUiView {
                     .child(text);
                 if mono {
                     el = el.font_family(mono_family());
+                }
+                if matches!(
+                    str_at(block, "weight").trim().to_ascii_lowercase().as_str(),
+                    "bold" | "semibold" | "medium"
+                ) {
+                    el = el.font_weight(FontWeight::SEMIBOLD);
                 }
                 el.into_any_element()
             }
@@ -1873,9 +2362,11 @@ impl ExtUiView {
             "input" => {
                 let id = str_at(block, "id").to_string();
                 let label = str_at(block, "label").to_string();
+                let ghost = str_at(block, "variant").eq_ignore_ascii_case("ghost")
+                    || block.get("borderless").and_then(|v| v.as_bool()).unwrap_or(false);
                 let entity = self.inputs.get(&id).cloned();
-                let mut col = div().w_full().flex().flex_col().gap(px(5.));
-                if !label.is_empty() {
+                let mut col = div().w_full().flex().flex_col().gap(px(if ghost { 2. } else { 5. }));
+                if !label.is_empty() && !ghost {
                     col = col.child(
                         div()
                             .text_size(px(11.5))
@@ -1884,16 +2375,25 @@ impl ExtUiView {
                     );
                 }
                 let field = match entity {
-                    Some(entity) => div()
-                        .w_full()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .bg(theme::surface_sunken())
-                        .border_1()
-                        .border_color(theme::border())
-                        .child(entity)
-                        .into_any_element(),
+                    Some(entity) => {
+                        let mut wrap = div().w_full().min_w_0().rounded(px(8.));
+                        if ghost {
+                            wrap = wrap
+                                .px(px(8.))
+                                .py(px(6.))
+                                .bg(tint(theme::surface_sunken(), 0.62))
+                                .border_1()
+                                .border_color(tint(theme::border(), 0.72));
+                        } else {
+                            wrap = wrap
+                                .px(px(10.))
+                                .py(px(6.))
+                                .bg(theme::surface_sunken())
+                                .border_1()
+                                .border_color(theme::border());
+                        }
+                        wrap.child(entity).into_any_element()
+                    }
                     None => div()
                         .text_size(px(11.5))
                         .text_color(theme::ui_text_tertiary())
@@ -2029,6 +2529,152 @@ impl ExtUiView {
                             .collect()
                     })
                     .unwrap_or_default();
+                let compact = !is_tabs
+                    && (block.get("compact").and_then(|v| v.as_bool()).unwrap_or(false)
+                        || str_at(block, "variant").eq_ignore_ascii_case("compact"));
+                if compact {
+                    let open = self.open_select.as_deref() == Some(id.as_str());
+                    let current_label = options
+                        .iter()
+                        .find(|(_, value, _)| value == &current)
+                        .map(|(label, _, _)| label.clone())
+                        .unwrap_or_else(|| {
+                            if current.is_empty() {
+                                "选择…".to_string()
+                            } else {
+                                current.clone()
+                            }
+                        });
+                    let mut stack = div().w_full().min_w_0().flex().flex_col().gap(px(4.));
+                    let id_open = id.clone();
+                    let anchor_slot = self.select_anchor.clone();
+                    let trigger = div()
+                        .id(ElementId::Name(
+                            format!("ext-ui-compact-{}-{}", short_hash(&id), open as u8).into(),
+                        ))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(4.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if open {
+                            tint(theme::accent(), 0.45)
+                        } else {
+                            tint(theme::border(), 0.0)
+                        })
+                        .bg(if open {
+                            theme::surface_hover()
+                        } else {
+                            tint(theme::surface_sunken(), 0.25)
+                        })
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::surface_hover()))
+                        .text_size(px(12.))
+                        .text_color(if current.is_empty() {
+                            theme::text_secondary()
+                        } else {
+                            theme::text_primary()
+                        })
+                        .child(div().min_w_0().truncate().child(current_label))
+                        .child(icon_glyph("chevron-down", theme::text_secondary(), 12.0))
+                        .on_prepaint(move |prepaint, _window, _cx| {
+                            let bounds = prepaint.bounds;
+                            anchor_slot.set(Some((
+                                f32::from(bounds.origin.x),
+                                f32::from(bounds.origin.y),
+                                f32::from(bounds.size.width),
+                                f32::from(bounds.size.height),
+                            )));
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.open_select = if this.open_select.as_deref() == Some(id_open.as_str()) {
+                                None
+                            } else {
+                                Some(id_open.clone())
+                            };
+                            cx.notify();
+                        }));
+                    stack = stack.child(trigger);
+                    if open {
+                        let mut panel = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .p(px(4.))
+                            .rounded(px(10.))
+                            .bg(theme::surface_elevated())
+                            .border_1()
+                            .border_color(theme::border());
+                        for (index, (option_label, option_value, option_icon)) in
+                            options.iter().enumerate()
+                        {
+                            let selected = option_value == &current;
+                            let text = if option_icon.is_empty() {
+                                option_label.clone()
+                            } else {
+                                format!("{option_icon} {option_label}")
+                            };
+                            let mut opt = div()
+                                .id(ElementId::Name(
+                                    format!(
+                                        "ext-ui-compact-opt-{}-{index}",
+                                        short_hash(&id)
+                                    )
+                                    .into(),
+                                ))
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.))
+                                .px(px(8.))
+                                .py(px(6.))
+                                .rounded(px(7.))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(if selected {
+                                    theme::accent()
+                                } else {
+                                    theme::text_primary()
+                                })
+                                .when(selected, |el| {
+                                    el.bg(theme::accent_soft())
+                                        .font_weight(FontWeight::MEDIUM)
+                                })
+                                .hover(|style| style.bg(theme::surface_hover()))
+                                .child(div().min_w_0().child(text));
+                            if selected {
+                                opt = opt.child(icon_glyph("check", theme::accent(), 12.0));
+                            }
+                            let id_pick = id.clone();
+                            let action_pick = action.clone();
+                            let value_pick = option_value.clone();
+                            opt = opt.on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    this.open_select = None;
+                                    this.set_value_and_maybe_dispatch(
+                                        id_pick.clone(),
+                                        value_pick.clone(),
+                                        action_pick.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            ));
+                            panel = panel.child(opt);
+                        }
+                        // 不放进 stack（否则下拉会撑高文档流，把下面内容整块顶下去）；
+                        // 暂存到 render 末尾按触发器坐标叠加为覆盖浮层。
+                        let est_h = options.len() as f32 * 30.0 + 16.0;
+                        self.pending_dropdown = Some((panel.into_any_element(), est_h));
+                    }
+                    return stack.into_any_element();
+                }
                 let mut col = div().w_full().flex().flex_col().gap(px(5.));
                 if !label.is_empty() {
                     col = col.child(
@@ -2681,6 +3327,119 @@ impl ExtUiView {
                 }
                 grid.into_any_element()
             }
+            "group" => {
+                let gid = str_at(block, "id").to_string();
+                let title = str_at(block, "title").to_string();
+                let status = str_at(block, "status").trim().to_ascii_lowercase();
+                let collapsible = block
+                    .get("collapsible")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let doc_collapsed = block
+                    .get("collapsed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let collapsed = self
+                    .group_collapsed
+                    .get(&gid)
+                    .copied()
+                    .unwrap_or(doc_collapsed);
+                let children = block
+                    .get("children")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let gap = block.get("gap").and_then(|v| v.as_f64()).unwrap_or(8.0) as f32;
+                let mut outer = div()
+                    .w_full()
+                    .min_w_0()
+                    .rounded(px(10.))
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(theme::border())
+                    .overflow_hidden();
+                let mut head = div()
+                    .id(ElementId::Name(
+                        format!("ext-ui-group-head-{}", short_hash(&gid)).into(),
+                    ))
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(11.))
+                    .py(px(8.));
+                if collapsible {
+                    let gid_click = gid.clone();
+                    head = head
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::surface_hover()))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _window, cx| {
+                                let now = this
+                                    .group_collapsed
+                                    .get(&gid_click)
+                                    .copied()
+                                    .unwrap_or(doc_collapsed);
+                                this.group_collapsed.insert(gid_click.clone(), !now);
+                                cx.notify();
+                            },
+                        ));
+                }
+                let dot_color = match status.as_str() {
+                    "loading" | "pending" | "running" => Some(theme::accent()),
+                    "error" | "err" | "failed" | "fail" => Some(theme::danger()),
+                    "ok" | "done" | "success" => Some(tone_rgba("success")),
+                    _ => None,
+                };
+                if let Some(color) = dot_color {
+                    head = head.child(
+                        div()
+                            .flex_none()
+                            .w(px(6.))
+                            .h(px(6.))
+                            .rounded(px(999.))
+                            .bg(color),
+                    );
+                }
+                head = head.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text_primary())
+                        .child(title),
+                );
+                if collapsible {
+                    head = head.child(icon_glyph(
+                        if collapsed { "chevron-right" } else { "chevron-down" },
+                        theme::ui_text_tertiary(),
+                        14.0,
+                    ));
+                }
+                outer = outer.child(head);
+                if !collapsed {
+                    let prev_salt = std::mem::replace(&mut self.render_salt, gid.clone());
+                    let mut body = div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(gap))
+                        .px(px(11.))
+                        .pb(px(10.))
+                        .pt(px(2.));
+                    let inner_avail = (avail_w - 22.0).max(60.0);
+                    for child in &children {
+                        body = body.child(self.render_block(child, cx, inner_avail));
+                    }
+                    self.render_salt = prev_salt;
+                    outer = outer.child(body);
+                }
+                outer.into_any_element()
+            }
             "row" => {
                 let children = block
                     .get("children")
@@ -2835,37 +3594,88 @@ impl ExtUiView {
         let variant = str_at(spec, "variant").trim().to_ascii_lowercase();
         let icon = str_at(spec, "icon").to_string();
         let full = spec.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
+        let direct = spec
+            .get("copy")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+            || spec
+                .get("speak")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.is_empty())
+                .unwrap_or(false)
+            || spec
+                .get("audioUrl")
+                .or_else(|| spec.get("audio_url"))
+                .and_then(|v| v.as_str())
+                .map(|s| !s.is_empty())
+                .unwrap_or(false);
         let disabled = spec.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false)
-            || action.is_empty()
-            || self.busy;
-        let (pad_x, pad_y, font_size) = match str_at(spec, "size").to_ascii_lowercase().as_str() {
-            "sm" | "small" => (10.0, 4.0, 11.5),
-            "lg" | "large" => (17.0, 8.0, 13.5),
-            _ => (13.0, 6.0, 12.5),
-        };
-        let text = if icon.is_empty() {
-            label.clone()
+            || (action.is_empty() && !direct);
+        let icon_only = !icon.is_empty() && label.trim().is_empty();
+        let (pad_x, pad_y, font_size) = if icon_only {
+            (0.0, 0.0, 12.0)
         } else {
-            format!("{icon} {label}")
+            match str_at(spec, "size").to_ascii_lowercase().as_str() {
+                "sm" | "small" => (10.0, 4.0, 11.5),
+                "lg" | "large" => (17.0, 8.0, 13.5),
+                _ => (13.0, 6.0, 12.5),
+            }
         };
+        let effective_variant = if variant.is_empty() && icon_only {
+            "ghost".to_string()
+        } else {
+            variant.clone()
+        };
+        let fg = match effective_variant.as_str() {
+            "primary" | "accent" => theme::text_on_accent(),
+            "ghost" | "link" => theme::text_secondary(),
+            "danger" | "destructive" => theme::danger(),
+            "soft" | "outline" => theme::accent(),
+            "success" => tone_rgba("success"),
+            "warning" | "warn" => tone_rgba("warning"),
+            _ => theme::text_primary(),
+        };
+        let seed = format!(
+            "{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
+            self.render_salt,
+            label,
+            icon,
+            action,
+            str_at(spec, "tooltip"),
+            str_at(spec, "copy")
+        );
         let mut button = div()
-            .id(ElementId::Name(format!("{id}-{}", short_hash(&label)).into()))
-            .px(px(pad_x))
-            .py(px(pad_y))
-            .rounded(px(9.))
-            .border_1()
-            .text_size(px(font_size))
-            .font_weight(FontWeight::MEDIUM)
+            .id(ElementId::Name(format!("{id}-{:x}", short_hash(&seed)).into()))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .items_center()
             .justify_center()
             .gap(px(5.))
-            .child(text);
+            .font_weight(FontWeight::MEDIUM);
+        if icon_only {
+            button = button.w(px(28.)).h(px(28.)).rounded(px(8.));
+        } else {
+            button = button
+                .px(px(pad_x))
+                .py(px(pad_y))
+                .rounded(px(9.))
+                .border_1()
+                .text_size(px(font_size));
+        }
+        if icon_only {
+            button = button.child(icon_glyph(&icon, fg, 15.0));
+        } else if icon.is_empty() {
+            button = button.child(label.clone());
+        } else {
+            button = button.child(icon_glyph(&icon, fg, 14.0)).child(label.clone());
+        }
         if full {
             button = button.w_full();
         }
-        button = match variant.as_str() {
-            "primary" | "" | "accent" => button
+        button = match effective_variant.as_str() {
+            "primary" | "accent" => button
                 .bg(theme::accent())
                 .border_color(theme::accent())
                 .text_color(theme::text_on_accent())
@@ -2892,12 +3702,21 @@ impl ExtUiView {
             "ghost" | "link" => button
                 .bg(tint(theme::surface(), 0.0))
                 .border_color(tint(theme::border(), 0.0))
-                .text_color(theme::accent())
+                .text_color(if icon_only {
+                    theme::text_secondary()
+                } else {
+                    theme::accent()
+                })
                 .when(!disabled, |el| {
-                    el.cursor_pointer()
-                        .hover(|style| style.bg(tint(theme::accent(), 0.10)))
+                    el.cursor_pointer().hover(|style| {
+                        if icon_only {
+                            style.bg(theme::surface_hover())
+                        } else {
+                            style.bg(tint(theme::accent(), 0.10))
+                        }
+                    })
                 }),
-            "danger" => button
+            "danger" | "destructive" => button
                 .bg(tint(theme::danger(), 0.13))
                 .border_color(tint(theme::danger(), 0.55))
                 .text_color(theme::danger())
@@ -2935,11 +3754,48 @@ impl ExtUiView {
                     el.cursor_pointer().hover(|style| style.bg(theme::surface_hover()))
                 }),
         };
+        let tip = {
+            let raw = str_at(spec, "tooltip").trim();
+            if raw.is_empty() {
+                str_at(spec, "title").trim().to_string()
+            } else {
+                raw.to_string()
+            }
+        };
+        if !tip.is_empty() {
+            button = button.tooltip(crate::settings_ui::hover_tip(tip));
+        }
         if disabled {
             button = button.opacity(0.45);
         } else {
+            let click_spec = spec.clone();
+            let click_action = action.clone();
             button = button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.dispatch_action(action.clone(), window, cx);
+                if let Some(copy_text) = click_spec.get("copy").and_then(|v| v.as_str()) {
+                    if !copy_text.is_empty() {
+                        let text = interpolate(copy_text, &this.values);
+                        let _ = win32::write_clipboard_text(&text);
+                        this.flash(crate::i18n::t("已复制"), cx);
+                        return;
+                    }
+                }
+                if let Some(speak_text) = click_spec.get("speak").and_then(|v| v.as_str()) {
+                    if !speak_text.is_empty() {
+                        speak_async(interpolate(speak_text, &this.values));
+                        return;
+                    }
+                }
+                if let Some(audio_url) = click_spec
+                    .get("audioUrl")
+                    .or_else(|| click_spec.get("audio_url"))
+                    .and_then(|v| v.as_str())
+                {
+                    if !audio_url.is_empty() {
+                        play_audio_url_async(interpolate(audio_url, &this.values));
+                        return;
+                    }
+                }
+                this.dispatch_action(click_action.clone(), window, cx);
             }));
         }
         button.into_any_element()
@@ -3221,44 +4077,69 @@ impl ExtUiView {
     }
 }
 
-fn doc_placeholder(doc: &serde_json::Value, id: &str) -> String {
-    fn walk(doc: &serde_json::Value, id: &str) -> Option<String> {
-        for block in doc.get("blocks").and_then(|v| v.as_array())? {
-            if str_at(block, "type") == "input" && str_at(block, "id") == id {
-                return Some(str_at(block, "placeholder").to_string());
+/// 递归遍历文档里所有块（包括 `header`、`blocks` 与嵌套 `children`）。
+fn walk_blocks<'a>(
+    node: &'a serde_json::Value,
+    visit: &mut impl FnMut(&'a serde_json::Value),
+) {
+    match node {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                walk_blocks(item, visit);
             }
-            if let Some(children) = block.get("children").and_then(|v| v.as_array()) {
-                let nested = serde_json::json!({"blocks": children});
-                if let Some(found) = walk(&nested, id) {
-                    return Some(found);
+        }
+        serde_json::Value::Object(map) => {
+            if map.get("type").is_some() {
+                visit(node);
+            }
+            for key in ["header", "blocks", "children"] {
+                if let Some(child) = map.get(key) {
+                    walk_blocks(child, visit);
                 }
             }
         }
-        None
+        _ => {}
     }
-    walk(doc, id).unwrap_or_default()
+}
+
+fn doc_placeholder(doc: &serde_json::Value, id: &str) -> String {
+    let mut placeholder = String::new();
+    walk_blocks(doc, &mut |block| {
+        if placeholder.is_empty()
+            && str_at(block, "type") == "input"
+            && str_at(block, "id") == id
+        {
+            placeholder = str_at(block, "placeholder").to_string();
+        }
+    });
+    placeholder
+}
+
+fn doc_input_font_size(doc: &serde_json::Value, id: &str) -> f32 {
+    let mut size = 12.5f32;
+    walk_blocks(doc, &mut |block| {
+        if str_at(block, "type") == "input" && str_at(block, "id") == id {
+            if let Some(value) = block.get("fontSize").and_then(|v| v.as_f64()) {
+                size = (value as f32).clamp(10.0, 24.0);
+            } else if str_at(block, "variant").eq_ignore_ascii_case("ghost")
+                || block.get("size").and_then(|v| v.as_str()) == Some("lg")
+            {
+                size = 14.5;
+            }
+        }
+    });
+    size
 }
 
 fn doc_has_control(doc: &serde_json::Value, id: &str) -> bool {
-    fn walk(doc: &serde_json::Value, id: &str) -> bool {
-        let Some(blocks) = doc.get("blocks").and_then(|v| v.as_array()) else {
-            return false;
-        };
-        for block in blocks {
-            let kind = str_at(block, "type");
-            if matches!(kind, "input" | "toggle" | "select" | "tabs") && str_at(block, "id") == id {
-                return true;
-            }
-            if let Some(children) = block.get("children").and_then(|v| v.as_array()) {
-                let nested = serde_json::json!({"blocks": children});
-                if walk(&nested, id) {
-                    return true;
-                }
-            }
+    let mut found = false;
+    walk_blocks(doc, &mut |block| {
+        let kind = str_at(block, "type");
+        if matches!(kind, "input" | "toggle" | "select" | "tabs") && str_at(block, "id") == id {
+            found = true;
         }
-        false
-    }
-    walk(doc, id)
+    });
+    found
 }
 
 /// 收集 `input` 控件的 `(id, 初始值, 占位符)` 以及 toggle/select 的初始值。
@@ -3267,10 +4148,7 @@ fn collect_input_defaults(
     inputs: &mut Vec<(String, String, String)>,
     values: &mut HashMap<String, String>,
 ) {
-    let Some(blocks) = doc.get("blocks").and_then(|v| v.as_array()) else {
-        return;
-    };
-    for block in blocks {
+    walk_blocks(doc, &mut |block| {
         let kind = str_at(block, "type");
         match kind {
             "input" => {
@@ -3304,11 +4182,7 @@ fn collect_input_defaults(
             }
             _ => {}
         }
-        if let Some(children) = block.get("children").and_then(|v| v.as_array()) {
-            let nested = serde_json::json!({"blocks": children});
-            collect_input_defaults(&nested, inputs, values);
-        }
-    }
+    });
 }
 
 /// 把 `{{id}}` / `{{values.id}}` 替换成控件当前值（支持在 copy/paste/openUrl 的文本里用）。
@@ -3362,7 +4236,12 @@ impl ExtUiView {
 
 impl Render for ExtUiView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_round_region(window);
+        self.pending_dropdown = None;
+        // 拖拽缩放期间不重算圆角 Region（Win10 的 SetWindowRgn 每帧调用很卡），
+        // 松手后在 finish_gesture 里统一裁一次。
+        if self.gesture.is_none() {
+            self.sync_round_region(window);
+        }
         if self.close_on_blur {
             self.watch_blur(cx);
         }
@@ -3473,7 +4352,7 @@ impl Render for ExtUiView {
                     }),
                 );
             }
-            let icon_glyph = if icon.is_empty() {
+            let header_icon_glyph = if icon.is_empty() {
                 "✦".to_string()
             } else {
                 icon
@@ -3492,7 +4371,7 @@ impl Render for ExtUiView {
                     .border_color(tint(accent, 0.22))
                     .text_size(px(16.))
                     .text_color(accent)
-                    .child(icon_glyph),
+                    .child(header_icon_glyph),
             );
             let mut titles = div().flex_1().min_w_0().flex().flex_col().gap(px(1.));
             titles = titles.child(
@@ -3579,7 +4458,7 @@ impl Render for ExtUiView {
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.toggle_pin(window, cx);
                         }))
-                        .child("📌"),
+                        .child(icon_glyph("pin", pin_color, 15.0)),
                 );
             }
             header = header.child(
@@ -3598,7 +4477,7 @@ impl Render for ExtUiView {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme::surface_hover()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child("✕")
+                    .child(icon_glyph("x", theme::ui_text_tertiary(), 13.0))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_window(window, cx);
                     })),
@@ -3624,25 +4503,32 @@ impl Render for ExtUiView {
                 );
             }
             if self.show_pin {
+                let mut pin_btn = div()
+                    .id("ext-ui-pin-strip")
+                    .occlude()
+                    .w(px(24.))
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .text_color(pin_color);
+                if self.pinned {
+                    pin_btn = pin_btn
+                        .bg(tint(accent, 0.16))
+                        .border_1()
+                        .border_color(tint(accent, 0.35));
+                } else {
+                    pin_btn = pin_btn.hover(|style| style.bg(theme::surface_hover()));
+                }
                 strip = strip.child(
-                    div()
-                        .id("ext-ui-pin-strip")
-                        .occlude()
-                        .w(px(24.))
-                        .h(px(20.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .text_size(px(11.))
-                        .text_color(pin_color)
+                    pin_btn
                         .cursor_pointer()
-                        .hover(|style| style.bg(theme::surface_hover()))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.toggle_pin(window, cx);
                         }))
-                        .child("📌"),
+                        .child(icon_glyph("pin", pin_color, 14.0)),
                 );
             }
             strip = strip.child(
@@ -3655,7 +4541,6 @@ impl Render for ExtUiView {
                     .items_center()
                     .justify_center()
                     .rounded(px(6.))
-                    .text_size(px(11.))
                     .text_color(theme::ui_text_tertiary())
                     .cursor_pointer()
                     .hover(|style| style.bg(theme::surface_hover()))
@@ -3663,28 +4548,14 @@ impl Render for ExtUiView {
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_window(window, cx);
                     }))
-                    .child("✕"),
+                    .child(icon_glyph("x", theme::ui_text_tertiary(), 12.0)),
             );
             root = root.child(strip);
         } else {
             root = root.child(div().h(px(8.)).flex_none());
         }
 
-        if let Some((message, _)) = &self.status {
-            root = root.child(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .px(px(BODY_PAD))
-                    .py(px(5.))
-                    .bg(tint(accent, 0.12))
-                    .border_b_1()
-                    .border_color(tint(accent, 0.18))
-                    .text_size(px(11.5))
-                    .text_color(accent)
-                    .child(message.clone()),
-            );
-        }
+        // toast 不放正文流里（否则会把内容顶下去、挤掉底部按钮），在 render 末尾以浮层叠加显示
 
         let blocks = doc
             .get("blocks")
@@ -3698,6 +4569,25 @@ impl Render for ExtUiView {
             self.content_width
         };
         let inner_w = (content_w - BODY_PAD * 2.0).max(80.0);
+        // 固定头部：放在滚动区上方，不随引擎结果滚动（MioClip 风格：顶部原文 + 语言栏）
+        if let Some(header_block) = doc.get("header").filter(|value| value.is_object()).cloned() {
+            let rendered = self.render_block(&header_block, cx, inner_w);
+            let mut head_wrap = div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .px(px(BODY_PAD))
+                .pt(px(8.))
+                .pb(px(8.))
+                .border_b_1()
+                .border_color(theme::separator());
+            if self.responsive {
+                head_wrap = head_wrap.w_full();
+            } else {
+                head_wrap = head_wrap.w(px(content_w));
+            }
+            root = root.child(head_wrap.child(div().w_full().min_w_0().child(rendered)));
+        }
         let mut content = div()
             .flex_none()
             .flex()
@@ -3808,6 +4698,53 @@ impl Render for ExtUiView {
             }
         }
 
+        if let Some((panel, est_h)) = self.pending_dropdown.take() {
+            let (ax, ay, aw, ah) = self
+                .select_anchor
+                .get()
+                .unwrap_or((BODY_PAD, 60.0, 120.0, 26.0));
+            let vw = f32::from(window.viewport_size().width).max(1.0);
+            let vh = f32::from(window.viewport_size().height).max(1.0);
+            let panel_w = aw.max(96.0).min((vw - 8.0).max(80.0));
+            let left = ax.clamp(4.0, (vw - panel_w - 4.0).max(4.0));
+            let mut top = ay + ah + 4.0;
+            if top + est_h > vh - 4.0 && ay - est_h - 4.0 >= 4.0 {
+                top = ay - est_h - 4.0;
+            }
+            let top = top.clamp(4.0, (vh - 24.0).max(4.0));
+            root = root.child(
+                div()
+                    .id("ext-ui-compact-popover")
+                    .occlude()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(panel_w))
+                    .child(panel),
+            );
+        }
+
+        if let Some((message, _)) = &self.status {
+            root = root.child(
+                div()
+                    .id("ext-ui-toast")
+                    .occlude()
+                    .absolute()
+                    .top(px(34.))
+                    .right(px(12.))
+                    .max_w(px(280.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .bg(theme::surface_elevated())
+                    .border_1()
+                    .border_color(tint(accent, 0.4))
+                    .text_size(px(11.5))
+                    .text_color(accent)
+                    .child(message.clone()),
+            );
+        }
+
         root
     }
 }
@@ -3819,12 +4756,19 @@ fn close_window_and_host(window: &mut Window, _cx: &mut Context<ExtUiView>) {
 
 impl ExtUiView {
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        mark_run_closed(self.live_token);
         close_window_and_host(window, cx);
     }
 
     fn close_on_escape(&mut self, cx: &mut Context<Self>) {
-        let handle = HOST.with(|host| host.borrow().as_ref().map(|host| host.handle));
-        if let Some(handle) = handle {
+        let info = HOST.with(|host| {
+            host.borrow()
+                .as_ref()
+                .map(|host| (host.handle, host.entity.clone()))
+        });
+        if let Some((handle, entity)) = info {
+            let token = entity.read(cx).live_token;
+            mark_run_closed(token);
             let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
         }
         HOST.with(|host| *host.borrow_mut() = None);
@@ -3843,8 +4787,25 @@ pub fn show_doc(
     snapshot: &crate::extensions::SelectionSnapshot,
     doc: serde_json::Value,
 ) {
+    show_doc_for_run(cx, ext, params, snapshot, doc, None);
+}
+
+/// 同 [`show_doc`]，并带一个运行令牌：旧运行的迟到推送 / 结果不会覆盖用户已经切换到的界面。
+pub fn show_doc_for_run(
+    cx: &mut App,
+    ext: &crate::extensions::Extension,
+    params: &BTreeMap<String, String>,
+    snapshot: &crate::extensions::SelectionSnapshot,
+    doc: serde_json::Value,
+    run_token: Option<u64>,
+) {
     if !doc.is_object() {
         return;
+    }
+    if let Some(token) = run_token {
+        if is_run_closed(token) {
+            return;
+        }
     }
     let (width, height) = measure_doc(&doc);
     SIZE.with(|size| *size.borrow_mut() = (width, height));
@@ -3857,10 +4818,19 @@ pub fn show_doc(
             .map(|host| (host.entity.clone(), host.handle, host.hwnd, host.scale))
     });
     if let Some((entity, handle, hwnd, scale)) = existing {
+        if let Some(token) = run_token {
+            let current = entity.read(cx).live_token;
+            if current != 0 && current != token {
+                return;
+            }
+        }
         let doc_for_view = doc.clone();
-        let (user_resized, pinned) = entity.update(cx, |view, cx| {
+        let (user_resized, keep_topmost) = entity.update(cx, |view, cx| {
+            if let Some(token) = run_token {
+                view.live_token = token;
+            }
             view.apply_doc(doc_for_view, cx);
-            (view.user_resized, view.pinned)
+            (view.user_resized, view.always_on_top || view.pinned)
         });
         let updated = handle.update(cx, |_view, window, _cx| window.refresh());
         if updated.is_ok() {
@@ -3868,14 +4838,21 @@ pub fn show_doc(
                 if !user_resized {
                     win32::fit_client_size(hwnd, width, height, scale);
                 }
-                win32::show_window(hwnd);
-                win32::raise_window(hwnd);
-                if pinned {
+                // 运行期增量刷新：只改卡片内容，不抢焦点、不把窗口拽到前台；
+                // 置顶状态始终按 alwaysOnTop（或用户点了钉子）保持。
+                if run_token.is_none() {
+                    win32::show_window(hwnd);
+                    win32::raise_window(hwnd);
+                    if keep_topmost {
+                        let _ = win32::set_topmost(hwnd, "on");
+                    } else {
+                        let _ = win32::set_topmost(hwnd, "off");
+                    }
+                    win32::set_foreground(hwnd);
+                } else if keep_topmost {
+                    // 卡片开着且要求始终置顶：实时刷新时顺带确保没被别的窗口压下去
                     let _ = win32::set_topmost(hwnd, "on");
-                } else {
-                    let _ = win32::set_topmost(hwnd, "off");
                 }
-                win32::set_foreground(hwnd);
             }
             return;
         }
@@ -3916,12 +4893,20 @@ pub fn show_doc(
     let Ok(entity) = handle.entity(cx) else {
         return;
     };
+    if let Some(token) = run_token {
+        entity.update(cx, |view, _cx| {
+            view.live_token = token;
+        });
+    }
     let any: AnyWindowHandle = handle.into();
     let hwnd = win32::zed_window_handles()
         .into_iter()
         .find(|candidate| !before.contains(candidate));
     if let Some(hwnd) = hwnd {
-        let pinned_now = entity.read(cx).pinned;
+        let keep_topmost = {
+            let view = entity.read(cx);
+            view.always_on_top || view.pinned
+        };
         win32::set_rounded_corners_with(hwnd, scale, CARD_RADIUS);
         win32::set_window_border(hwnd, None, 0);
         let mut restored = false;
@@ -3958,7 +4943,7 @@ pub fn show_doc(
         });
         win32::set_window_opacity(hwnd, 1.0);
         win32::raise_window(hwnd);
-        if pinned_now {
+        if keep_topmost {
             let _ = win32::set_topmost(hwnd, "on");
             win32::raise_window(hwnd);
         } else {

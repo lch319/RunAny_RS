@@ -10,8 +10,7 @@
 use gpui::prelude::*;
 use gpui::{
     div, px, AnyWindowHandle, App, Bounds, Context, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Window, WindowBounds,
-    WindowDecorations, WindowKind, WindowOptions,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Window, WindowBounds, WindowKind, WindowOptions,
 };
 
 use crate::settings::{self, FloatingButton};

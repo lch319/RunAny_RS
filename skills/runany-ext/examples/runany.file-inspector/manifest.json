@@ -8,6 +8,7 @@
   "icon": "text:件",
   "tags": ["文件", "示例"],
   "permissions": ["dialog", "files"],
+  "grabSelection": false,
   "after": "auto",
   "params": [],
   "script": {

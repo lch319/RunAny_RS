@@ -79,7 +79,7 @@
 - `default`：字符串 / 数字 / 布尔都行（`true` 存成 `"1"`）。`text` 默认值可写全局占位符：`{selection}`（弹出菜单前选中的文字/文件路径）、`{clipboard}`、`{date}`、`{time}`、`{env:NAME}` 等。
 - 无代码动作模板里用 `{params.键}` 取参数、`{params_enc.键}` 做 URL 编码。**JS 脚本里不会做模板替换**，直接从 `runany.params.键` 取（已展开占位符）。
 
-### 扩展选项 `options[]`（扩展级，在扩展中心「选项」里填写一次）
+### 扩展选项 `options[]`（扩展级，在扩展中心点「选项」弹出的独立窗口里填写一次）
 
 ```json
 {
@@ -122,6 +122,8 @@
 - 收窄结果放在 `runany.input.text`；完整原文在 `runany.input.fullText`。
 - `regex`（字符串）：对选中内容做正则匹配，**不匹配就不显示**；匹配后 `runany.input.text` 变成**第 1 个捕获组**（没有捕获组就是整个匹配）。子串匹配，想整段匹配请自己加 `^…$`。
 - 不满足 `requires` / `regex` 时，菜单里这一项会**隐藏**；通过快捷键直接触发时会弹提示说明缺什么。
+- **注意**：如果希望不选文字时也能直接打开卡片手动输入（如翻译、搜索、AI 问答），**不要写 `requires`**，在脚本里对空的 `runany.input.text` 显示空态卡片即可。
+- 脚本扩展默认在运行前自动抓取当前选中文字（快捷键 / 悬浮按钮 / 快捷菜单直跑都能拿到 `runany.input.text`）；不需要划词的纯工具型扩展在 manifest 写 `"grabSelection": false` 关闭。
 - 不需要任何门禁就留空 `[]` / `""`。
 
 ## 五、结果怎么展示：`after` 管道 + 结果卡片 UI
@@ -350,26 +352,27 @@ JS / 脚本的最后返回值（或返回对象的 `result` 字段）按 `after`
 
 | 字段 | 说明 |
 |---|---|
-| `title` / `subtitle` / `icon` | 标题栏文字 / 副标题 / 左侧图标（emoji 或字符）；`title` 为空时用扩展名；`showHeader:false` 可隐藏大标题栏只留最小拖拽条 |
+| `title` / `subtitle` / `icon` | 标题栏文字 / 副标题 / 左侧图标（emoji 或字符）；`title` 为空时用扩展名；`showHeader:false` 可隐藏大标题栏只留最小拖拽条；不写 `subtitle` 时标题栏为 40px 紧凑单行，写了 `subtitle` 为 52px 双行（想要紧凑卡片就别写 `subtitle`） |
 | `accent` | 强调色：`"blue"`（默认）/ `"green"` / `"amber"` / `"red"` / `"purple"` / `"pink"` / `"gray"` |
 | `width` | 初始卡片宽度，260~900，默认 400（也可放 `window.width`） |
 | `maxHeight` | 初始高度上限（超出内部滚动），120~1000，默认 600（也可放 `window.maxHeight`） |
 | `position` | `"cursor"`（默认，贴鼠标右下并自动避屏）/ `"center"`（屏幕居中） |
 | `footer` | 卡片底部灰色小字 |
-| `window` | 窗口行为：`movable` 默认 `true`；`resize` 为 `"resizable"`（默认，四边四角缩放）或 `"fixed"`（固定尺寸不可调，也兼容 `resizable:false`/`fixedSize:true`）；`responsive` 默认 `true`（缩放时内容跟随宽度重排），设 `false` 则固定 `contentWidth` 宽度并在放不下时出水平/垂直滚动条（`scrollbars`: `"both"`/`"x"`/`"y"`/`"none"`，可用 `scrollX`/`scrollY`，没溢出自动隐藏；`minContentWidth` 默认 260，`contentAlign`: `start`/`center`/`end`）；`rememberPosition` 记住位置/尺寸/置顶到 `window-state.json`（固定尺寸不恢复旧尺寸）；`closeOnBlur` 默认 `true`（点标题栏 📌 置顶后忽略失焦）；`alwaysOnTop` 首次置顶；`showPin` 默认 `true`；`showCopy` 默认 `false`（标题栏 ⧉ 复制纯文本）；`minWidth`/`minHeight` 默认 300/180。兼容顶层写 `closeOnBlur` / `width` / `maxHeight` |
+| `window` | 窗口行为：`movable` 默认 `true`；`resize` 为 `"resizable"`（默认，四边四角缩放）或 `"fixed"`（固定尺寸不可调，也兼容 `resizable:false`/`fixedSize:true`）；`responsive` 默认 `true`（缩放时内容跟随宽度重排），设 `false` 则固定 `contentWidth` 宽度并在放不下时出水平/垂直滚动条（`scrollbars`: `"both"`/`"x"`/`"y"`/`"none"`，可用 `scrollX`/`scrollY`，没溢出自动隐藏；`minContentWidth` 默认 260，`contentAlign`: `start`/`center`/`end`）；`rememberPosition` 记住位置/尺寸到 `window-state.json`（固定尺寸不恢复旧尺寸；钉子状态不持久化）；`closeOnBlur` 默认 `true`（失焦即关闭，运行中也会关；点右上角图钉只控制「失焦也不关闭」，不改变置顶；切换只变色，不弹提示条）；`alwaysOnTop` 默认 `false`，为 `true` 时卡片显示期间始终置顶；`showPin` 默认 `true`；`showCopy` 默认 `false`（标题栏 ⧉ 复制纯文本）；`minWidth`/`minHeight` 默认 300/180。兼容顶层写 `closeOnBlur` / `alwaysOnTop` / `width` / `maxHeight` |
 
 ### 块 `blocks[]`（从上到下排列，间距自动）
 
 | `type` | 字段 | 效果 |
 |---|---|---|
 | `heading` | `text`, `level`(1/2/3，默认 2) | 标题 |
-| `text` | `text`, `tone`?, `size`?, `mono`? | 普通段落（支持 `\n` 换行）；`tone`: `muted`/`accent`/`success`/`warn`/`danger`/`purple`；`mono: true` 等宽字体 |
+| `text` | `text`, `tone`?, `size`?, `mono`?, `weight`?(`bold`/`semibold`/`medium`) | 普通段落（支持 `\n` 换行）；`tone`: `muted`/`accent`/`success`/`warn`/`danger`/`purple`；`mono: true` 等宽字体 |
+| `group` | `id`, `title`, `status`?(`loading`/`ok`/`error`), `collapsible`?, `collapsed`?, `children` | 可折叠分组卡片，标题带状态圆点；点击标题原生折叠（不回传脚本） |
 | `markdown` | `text` | 小型 Markdown：`#`/`##`/`###` 标题、`- ` 列表、`> ` 引用、``` 代码块、`---` 分隔线，行内 `**粗体**`、`*斜体*`、`` `代码` ``、`[文字](链接)`（只显示文字） |
 | `code` | `text`, `lang`? / `language`? | 圆角代码块：顶部工具条显示语言标签与「复制」按钮，等宽字体按行渲染（自动保留每行） |
 | `kv` | `items: [{label, value}]` 或 `pairs: {键: 值}` | 圆角卡片内左右对齐的键值行（value 右对齐加粗，行间细分隔线） |
 | `list` | `items: [{ title, subtitle?, description?, icon?, trailing?, badge?, tone?, action?, selected?, disabled? }]` | 圆角列表卡片；有 `action` 可点击（右侧出现 `›`）；`badge` 为标题后胶囊；`selected` 强调高亮；`disabled` 禁用半透明；`trailing` 是右侧灰色小字 |
 | `buttons` | `items: [按钮]`, `gap`?, `align`?(`start`/`center`/`end`/`between`) | 一排按钮（自动换行）。按钮：`{ label, action, variant?, size?, full?, icon?, disabled? }`；`variant`: `primary`（默认实心强调色）/ `default`（描边）/ `soft`（淡强调色）/ `outline` / `ghost`（文字按钮）/ `danger` / `success` / `warning`；`size`: `sm`/`md`/`lg`；`full:true` 占满整行 |
-| `button` | 同单个按钮字段 | 单个按钮 |
+| `button` | 同单个按钮字段（另支持 `tooltip`、`copy` / `speak` / `audioUrl` 直接点击复制/朗读/播放；`label` 为空且有 `icon` 时为 28×28 图标按钮；`icon` 可写内置名 `volume2/copy/x/settings/trash/chevron-down/chevron-right/plus/refresh/play/pin/check`） | 单个按钮 |
 | `badges` | `items: ["文字", { text, tone? }]` | 一排按 tone 着色的小胶囊标签（浅底 + 同色描边 + 同色文字） |
 | `progress` | `value`(0~1 或 0~100), `label`?, `tone`?, `showValue`? | 进度条；右侧显示百分比（`showValue:false` 隐藏） |
 | `alert` / `callout` | `tone`?(`info` 默认/`success`/`warn`/`danger`), `title`?, `text`? / `message`?, `icon`? | 带圆形状态图标的淡色提示条 |
@@ -387,9 +390,9 @@ JS / 脚本的最后返回值（或返回对象的 `result` 字段）按 `after`
 
 | `type` | 字段 | 说明 |
 |---|---|---|
-| `input` | `id`, `label`?, `value`?, `placeholder`?, `onChange`? | 单行输入框；用户输入在点击按钮/触发 `onChange` 时进入 `values[id]` |
+| `input` | `id`, `label`?, `value`?, `placeholder`?, `onChange`?, `onSubmit`?（回车触发动作）, `variant`?(`ghost`/`borderless` 无边框小输入框), `size`?(`lg` 14.5px), `fontSize`? | 单行输入框；用户输入在点击按钮/触发 `onChange` 时进入 `values[id]`；按回车会触发 `onSubmit` 指定的动作 |
 | `toggle` | `id`, `label`, `description`?/`hint`?, `value`? (bool), `disabled`?, `onChange`? | 开关行（左标题+描述，右滑块）；值以 `"true"` / `"false"` 存入 `values[id]`，切换触发 `onChange`（若写了） |
-| `select` | `id`, `label`?, `value`?, `options: ["a", {value,label,icon?}]`, `onChange`? | 胶囊分段选择；选中值存入 `values[id]` |
+| `select` | `id`, `label`?, `value`?, `options: ["a", {value,label,icon?}]`, `onChange`?, `compact`? / `variant: "compact"` | 默认胶囊分段选择；`compact` 时渲染为下拉选择（点击展开内联选项面板），选中值存入 `values[id]` |
 | `tabs` | `id`, `label`?, `value`?, `options: ["a", {value,label,icon?}]`, `variant`?(`segmented` 默认/`underline`), `onChange`? | 标签页切换，行为同 `select`，适合分类/视图切换 |
 
 ### 动作 `actions` 与交互回传
@@ -412,7 +415,9 @@ JS / 脚本的最后返回值（或返回对象的 `result` 字段）按 `after`
 
 - `{{id}}` / `{{values.id}}` 会替换成控件的当前值（适合「把输入框里的内容复制/打开/粘贴」）。
 - `pin` 切换窗口置顶（同标题栏 📌）。
-- `actions` 里没写的动作 id、或写了 `{ "kind": "event" }`：卡片会把 `{ action: "动作id", values: { 控件id: 值, ... } }` **回传给脚本重新执行**。
+- `actions` 里没写的动作 id、或写了 `{ "kind": "event" }`：卡片会把 `{ action: "动作id", values: { 控件id: 值, ... }, state: <文档顶层 state> }` **回传给脚本重新执行**。
+- 实时刷新：运行中多次调 `runany.showUI(doc)` 会立即刷新卡片（可先画 loading 占位）；`runany.patchUI(id, patch)` 按节点 id 局部更新（`id` 为 `"__root"` 或空串更新根文档）：普通字段覆盖、`children` 整体替换、`appendChildren` 追加、`replace` 整体替换、`remove: true` 删除。配合 `await runany.fetch` + `Promise.all` 可做逐引擎/逐项加载。
+- 顶层可加 `header`（单个块，通常 `col`），固定在滚动区上方不随正文滚动。
 
 **脚本如何响应交互**（无状态模式，最重要）：
 
@@ -453,7 +458,7 @@ if (ev.action === "convert") {
 ```
 
 - 回传重跑时：脚本仍能读到原来的 `runany.input` / `runany.params` / `runany.options`；`runany.ui.event` 是这次的事件；再调 `runany.showUI(doc)` 会复用同一张卡片窗口刷新内容（`apply_doc` 会保留仍然存在的 `input` 控件已输入的值）。
-- 卡片窗口里按 `Esc`、点右上角 `✕`、或失焦（`closeOnBlur` 为 true 且未置顶）都会关闭；标题栏可拖动、四边四角可缩放、📌 置顶后失焦不消失，`window.rememberPosition` 可记住位置尺寸。
+- 卡片窗口里按 `Esc`、点右上角 `✕`、或失焦（`closeOnBlur` 为 true 且未钉住）都会关闭；卡片被关闭后本轮迟到的 `showUI/patchUI` 会忽略。标题栏可拖动、四边四角可缩放（已节流并延迟圆角裁剪，拖动缩放流畅），点图钉后失焦不消失，`alwaysOnTop: true` 时显示期间始终置顶，`window.rememberPosition` 可记住位置尺寸。脚本扩展默认运行前自动抓选中文字，纯工具扩展可写 `"grabSelection": false` 关闭。
 - 同一扩展再次运行也会复用这张卡片并换成新文档。
 
 ### 设计建议（让卡片好看）

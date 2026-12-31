@@ -250,11 +250,13 @@ extensions/
 }
 ```
 
-- 顶层：`width` 260~900（默认 400）、`maxHeight` 120~1000（默认 600）、`position`: `cursor`（默认）/ `center`、`accent`: `blue`/`green`/`amber`/`red`/`purple`/`pink`/`gray`、`showHeader` 默认 `true`（`false` 隐藏大标题栏只留最小拖拽条）。
-- 窗口 `window` 选项：`movable`（默认 `true`）、`resize`: `"resizable"`（默认，可拖四边四角缩放）/ `"fixed"`（固定尺寸，隐藏缩放手柄；兼容 `resizable: false`、`fixedSize: true`）、`responsive`（默认 `true`，窗口缩放时内容跟随宽度重排；`false` 时固定 `contentWidth` 宽度，放不下出水平滚动条）、`contentWidth`（默认文档 `width`）、`contentAlign`（`start`/`center`/`end`，固定内容在宽窗口里的对齐）、`minContentWidth`（默认 260，自适应模式内容最小宽度，再窄出水平滚动条）、`scrollbars`（`both` 默认 / `x` / `y` / `none` 或布尔；兼容 `scroll`、`scrollX`、`scrollY`，没溢出自动隐藏）、`rememberPosition`（记住位置/尺寸/置顶状态到扩展数据目录 `window-state.json`；固定尺寸不恢复旧尺寸）、`closeOnBlur`（默认 `true`，失焦收起；点 📌 置顶后忽略失焦）、`alwaysOnTop`（默认 `false`）、`showPin`（默认 `true`）、`showCopy`（默认 `false`，标题栏 ⧉ 复制纯文本）、`minWidth`/`minHeight`（默认 300/180）；兼容顶层写 `closeOnBlur` / `width` / `maxHeight`。`Esc` 随时关闭。
-- 块类型：`heading`（text, level）、`text`（text, tone?, size?, mono?）、`markdown`、`code`（text, lang?，顶部工具条 + 复制按钮）、`kv`（items/pairs，圆角卡片右对齐值）、`list`（items: title, subtitle/description?, icon?, trailing?, badge?, tone?, action?, selected?, disabled?）、`buttons`/`button`（variant: primary/default/soft/outline/ghost/danger/success/warning，size: sm/md/lg，full?, icon?, disabled?；buttons 支持 gap/align）、`badges`（按 tone 着色）、`progress`（label?, tone?, showValue?）、`alert`/`callout`（tone?, title?, text?, icon?）、`stats`/`stat`（指标卡，items:[{value,label?,hint?,icon?,tone?}]）、`grid`/`cards`（columns?, gap?, minCardWidth?, items:[{title?,text?,icon?,badge?,tone?,action?}]）、`image`（caption?/height?/fit?）、`table`（headers?, rows）、`divider`（label?）、`spacer`（height?, flex?）、`row`（children, gap?, align?, justify?, wrap?；子块 width?/flex?）、`col`（children, gap?, padding?, tone?, radius?）、`box`（title?, subtitle?, children, gap?, padding?, tone?, radius?, divider?）。
-- 交互控件：`input`（id, label?, value?, placeholder?, onChange?）、`toggle`（id, label, description?/hint?, value?, disabled?, onChange?）、`select`（id, label?, value?, options:[{value,label,icon?}], onChange?）、`tabs`（同 select，另支持 `variant: "underline"`，适合视图切换）。
-- 动作：原生动作 `{kind:"copy", text}`（`text` 支持 `{{控件id}}` 插值）、`{kind:"paste", text}`（关闭卡片后粘贴到前台）、`{kind:"openUrl", url}`、`{kind:"openPath", path, reveal?}`、`{kind:"close"}`、`{kind:"set", id, value}`、`{kind:"pin"}`（切换置顶）；**没写的动作 id（或 `{kind:"event"}`）会回传给脚本重跑**，脚本读 `runany.ui.event = { action, values }`，再调 `runany.showUI(新文档)` 刷新同一张卡片（保留仍在的输入框内容）。
+- 顶层：`width` 260~900（默认 400）、`maxHeight` 120~1000（默认 600）、`position`: `cursor`（默认）/ `center`、`accent`: `blue`/`green`/`amber`/`red`/`purple`/`pink`/`gray`、`showHeader` 默认 `true`（`false` 隐藏大标题栏只留最小拖拽条）；不写 `subtitle` 时标题栏为 40px 紧凑单行，写了 `subtitle` 为 52px 双行。
+- 窗口 `window` 选项：`movable`（默认 `true`）、`resize`: `"resizable"`（默认，可拖四边四角缩放）/ `"fixed"`（固定尺寸，隐藏缩放手柄；兼容 `resizable: false`、`fixedSize: true`）、`responsive`（默认 `true`，窗口缩放时内容跟随宽度重排；`false` 时固定 `contentWidth` 宽度，放不下出水平滚动条）、`contentWidth`（默认文档 `width`）、`contentAlign`（`start`/`center`/`end`，固定内容在宽窗口里的对齐）、`minContentWidth`（默认 260，自适应模式内容最小宽度，再窄出水平滚动条）、`scrollbars`（`both` 默认 / `x` / `y` / `none` 或布尔；兼容 `scroll`、`scrollX`、`scrollY`，没溢出自动隐藏）、`rememberPosition`（记住位置/尺寸到扩展数据目录 `window-state.json`；固定尺寸不恢复旧尺寸；钉子状态不持久化）、`closeOnBlur`（默认 `true`，失焦即关闭，运行中也会关且本轮迟到的刷新不再弹窗）、`alwaysOnTop`（默认 `false`，显示期间始终置顶）、`showPin`（默认 `true`，右上角图钉只控制「失焦也不关闭」，不改变置顶）、`showCopy`（默认 `false`，标题栏 ⧉ 复制纯文本）、`minWidth`/`minHeight`（默认 300/180）；兼容顶层写 `closeOnBlur` / `alwaysOnTop` / `width` / `maxHeight`。`Esc` 随时关闭。
+- 固定头部：顶层 `header` 可放一个块（通常 `col`），固定在滚动区上方不随结果滚动，适合放输入框 + 语言栏 + 工具按钮。
+- 块类型：`heading`（text, level）、`text`（text, tone?, size?, mono?, weight?: bold/semibold/medium）、`markdown`、`code`（text, lang?，顶部工具条 + 复制按钮）、`kv`（items/pairs，圆角卡片右对齐值）、`list`（items: title, subtitle/description?, icon?, trailing?, badge?, tone?, action?, selected?, disabled?）、`group`（id, title, status?: loading/ok/error, collapsible?, collapsed?, children；可折叠分组卡片，标题带状态圆点）、`buttons`/`button`（variant: primary/default/soft/outline/ghost/danger/destructive/success/warning，size: sm/md/lg，full?, icon?, tooltip?, disabled?；图标可写内置名 `volume2/copy/x/settings/trash/chevron-down/chevron-right/plus/refresh/play/pin/check`，label 为空且 icon 非空时为 28×28 图标按钮；按钮还可直接写 `copy` / `speak` / `audioUrl` 字段点击即复制、朗读或播放音频 URL；buttons 支持 gap/align）、`badges`（按 tone 着色）、`progress`（label?, tone?, showValue?）、`alert`/`callout`（tone?, title?, text?, icon?）、`stats`/`stat`（指标卡，items:[{value,label?,hint?,icon?,tone?}]）、`grid`/`cards`（columns?, gap?, minCardWidth?, items:[{title?,text?,icon?,badge?,tone?,action?}]）、`image`（caption?/height?/fit?）、`table`（headers?, rows）、`divider`（label?）、`spacer`（height?, flex?）、`row`（children, gap?, align?, justify?, wrap?；子块 width?/flex?）、`col`（children, gap?, padding?, tone?, radius?）、`box`（title?, subtitle?, children, gap?, padding?, tone?, radius?, divider?）。
+- 交互控件：`input`（id, label?, value?, placeholder?, onChange?, onSubmit?（回车触发动作）, variant: "ghost"?, size: "lg"?, fontSize?）、`toggle`（id, label, description?/hint?, value?, disabled?, onChange?）、`select`（id, label?, value?, options:[{value,label,icon?}], onChange?, compact? / variant: "compact"（下拉选择，不用分段芯片））、`tabs`（同 select，另支持 `variant: "underline"`，适合视图切换）。
+- 动作：原生动作 `{kind:"copy", text}`（`text` 支持 `{{控件id}}` 插值）、`{kind:"paste", text}`（关闭卡片后粘贴到前台）、`{kind:"openUrl", url}`、`{kind:"openPath", path, reveal?}`、`{kind:"close"}`、`{kind:"set", id, value}`、`{kind:"pin"}`（切换置顶）、`{kind:"speak", text}`、`{kind:"audioUrl", url}`；**没写的动作 id（或 `{kind:"event"}`）会回传给脚本重跑**，脚本读 `runany.ui.event = { action, values, state }`（`state` 是文档顶层的 `state` 对象），再调 `runany.showUI(新文档)` 刷新同一张卡片（保留仍在的输入框内容）。
+- 实时刷新：运行中多次调用 `runany.showUI(doc)` 会立即刷新卡片（首次显示可先画 loading 占位）；`runany.patchUI(id, patch)` 按节点 id 局部更新（`id` 为 `"__root"` 或空串时更新根文档）：普通字段覆盖、`children` 整体替换、`appendChildren` 追加、`replace` 整体替换、`remove: true` 删除；配合异步 `fetch` 可做逐项加载。
 - 快捷封装：`runany.showText(markdown, { title, subtitle, icon, accent, image, caption, width, maxHeight, position, closeOnBlur })` 生成「Markdown + 复制/关闭」卡片；`runany.showImage(src, opts)` 生成图片卡片。
 - 图片 `src` 支持本地路径和 data URI（不联网抓图，网络图片请 `fetch` 后 `fs.writeBase64` 到 `fs.tempPath(...)` 再显示）。
 
@@ -296,7 +298,7 @@ runany.showText(runany.fs.readText(file).split(/\r?\n/).slice(0, 40).join("\n"),
 
 ## 8. 扩展级选项 `options`
 
-与 `params`（每个菜单项各自一份）不同，`options` 是**扩展全局**、在设置 → 扩展中心 → 该扩展 →「选项」里填一次的配置：
+与 `params`（每个菜单项各自一份）不同，`options` 是**扩展全局**、在设置 → 扩展中心 → 该扩展 →「选项」里填一次的配置（点击「选项」会弹出独立设置窗口，修改即时保存，窗口可留着重挂到别的扩展）：
 
 ```json
 "options": [
@@ -322,6 +324,8 @@ runany.showText(runany.fs.readText(file).split(/\r?\n/).slice(0, 40).join("\n"),
 
 - `requires` 支持：`text`、`url`（选区里提取第一个网址，`www.` 补 `http://`）、`isurl`（整段就是一个网址）、`email`（提取邮箱）、`path` / `file` / `folder`（存在的路径 / 文件 / 文件夹）、`paste`、`!xxx`（取反）、`option-键=值`（选项满足才显示，值可省略表示开/非空）。
 - 不满足时：**菜单里这一项自动隐藏**；通过热键直接执行会弹提示说明原因（如「需要选中内容里包含网址」）。
+- **注意**：如果希望不选文字时也能通过快捷键/悬浮按钮直接打开卡片并手动输入，**不要写 `requires: ["text"]`**，在脚本里对空的 `runany.input.text` 显示空态卡片即可。
+- `grabSelection`（默认 `true`）：脚本扩展在运行前会自动抓一次当前选中文字，快捷键直达 / 悬浮按钮 / 快捷菜单触发都能拿到 `runany.input.text`（前台是本程序悬浮按钮时会自动转抓最近一个外部窗口）；纯工具型扩展不需要划词时写 `false` 可省去这次抓取。
 - 收窄结果作为 `selection`（JS 的 `runany.input.text`）；完整原文在 `selection_full` / `runany.input.fullText`。`regex` 优先取第 1 个捕获组，否则取整个匹配。
 
 ## 10. 结果管道 `after`

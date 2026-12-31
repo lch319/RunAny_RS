@@ -118,8 +118,12 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("菜单项", "Item");
         m.insert("托盘", "Tray");
         m.insert("索引搜索", "Search Index");
+        m.insert("Everything索引", "Everything Index");
         m.insert("文件名", "File Names");
         m.insert("热字符串", "Hotstrings");
+        m.insert("重复的快捷键", "Duplicate shortcuts");
+        m.insert("关于写法", "Syntax guide");
+        m.insert("现有菜单里没有匹配的菜单项（换个词试试）", "No matching items in the existing menu (try another keyword)");
         m.insert("行为", "Behavior");
         m.insert("关于", "About");
         m.insert("菜单外观", "Menu Appearance");
@@ -600,6 +604,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("没有匹配的菜单项（换个词，或者点「全部」）", "No matching items (try another word, or All)");
         m.insert("添加分隔线", "Add separator");
         m.insert("添加多列符", "Add column break");
+    m.insert("变成子菜单", "Turn into submenu");
         m.insert("添加子菜单", "Add submenu");
         m.insert("添加分隔标记", "Add label");
         m.insert("添加菜单项", "Add item");
@@ -1037,6 +1042,22 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
         m.insert("右下角", "Bottom right");
         m.insert("快捷键 / 热字符串总览", "Hotkeys & hotstrings overview");
         m.insert("总览全部配置", "Overview (all profiles)");
+    m.insert("热键与热字符串", "Hotkeys & Hotstrings");
+    m.insert("程序与文件", "Programs & Files");
+    m.insert("搜索与直达", "Search & Magic");
+    m.insert("规则内", "This rule");
+    m.insert("现有菜单", "Existing menu");
+    m.insert("已从现有菜单添加", "Added from existing menu");
+    m.insert(
+        "从当前配置的现有菜单里搜普通菜单项：点一项直接加入这条规则（加在当前选中项后面，没选中就加末尾）",
+        "Search regular items in the current profile's menu: click one to add it to this rule (after the selected item, or at the end)",
+    );
+    m.insert("现有菜单里没有匹配的菜单项（换个词试试）", "No matching items in the existing menu");
+    m.insert("这一项已经不在现有菜单里了", "That item is no longer in the existing menu");
+    m.insert(
+        "只显示前 100 项，继续输入关键词可以更精确",
+        "Showing the first 100 matches; keep typing to narrow it down",
+    );
         m.insert("来源配置", "Profile");
         m.insert("没有配过触发快捷键 / 局部快捷键 / 热字符串的菜单项", "No items have a trigger hotkey, local hotkey, or hotstring");
         m.insert("双击编辑 · 右键更多", "Double-click to edit · Right-click for more");

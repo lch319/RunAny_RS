@@ -28,10 +28,17 @@ use gpui::{
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString,
     Subscription, Window,
 };
+use gpui::ScrollHandle;
 
 use crate::settings::{self, ItemKind};
 use crate::text_input::TextInput;
 use crate::theme;
+
+/// 「现有菜单」搜索结果的自绘细滚动条（和总览表格同一套尺寸）
+const PICK_BAR_W: f32 = 4.0;
+const PICK_BAR_HIT_W: f32 = 10.0;
+const PICK_MIN_BAR_THUMB: f32 = 24.0;
+const PICK_BAR_PAD: f32 = 2.0;
 
 /// 这一次编的是菜单树的哪一段。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,6 +210,18 @@ struct Row {
     children_count: usize,
 }
 
+/// 「现有菜单」搜索结果的一行（自动规则窗口里用）。
+struct PickRow {
+    id: String,
+    label: String,
+    note: String,
+    badge: String,
+    accel: String,
+    hotkey: String,
+    /// 上级菜单名拼成的面包屑（根层为空）
+    path_label: String,
+}
+
 pub struct TreeView {
     scope: Scope,
     /// 搜索框（名称 / 备注 / 快捷键 / 动作参数都认）
@@ -237,6 +256,13 @@ pub struct TreeView {
     /// 自动规则的编辑窗口里用它 —— 那一侧只要「往这条规则里加菜单项」，
     /// 快捷键清除、子菜单、多列符那些跟规则无关，摆着只会让人分心。
     compact: bool,
+    /// 精简模式下搜索的数据源：`true` = 当前配置的现有菜单（点一项直接加进这条规则）；
+    /// `false` = 这条规则自己的菜单项。
+    pick_existing: bool,
+    /// 「现有菜单」结果列表的滚动偏移
+    pick_scroll: ScrollHandle,
+    /// 拖动「现有菜单」滚动条滑块：按下时的 (相对轨道 y, 当时的滚动偏移)
+    pick_bar_drag: Option<(f32, f32)>,
     /// 复制 / 粘贴之后的一句回话（几秒后自己消失）
     note: Option<(String, std::time::Instant)>,
     _subs: Vec<Subscription>,
@@ -285,6 +311,10 @@ impl TreeView {
         subs.push(cx.observe(&search, |this: &mut Self, input, cx| {
             let previous = std::mem::take(&mut this.query);
             this.query = input.read(cx).text();
+            if previous != this.query {
+                this.pick_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                this.pick_bar_drag = None;
+            }
             // 搜索清空了：把选中项的祖先都展开，别让用户「选中了却找不到在哪」
             if previous.trim().is_empty() == false && this.query.trim().is_empty() {
                 if let Some(id) = this.selected_id.clone() {
@@ -313,6 +343,9 @@ impl TreeView {
             external_hover: None,
             armed_danger: None,
             compact: false,
+            pick_existing: false,
+            pick_scroll: ScrollHandle::new(),
+            pick_bar_drag: None,
             note: None,
             _subs: subs,
         }
@@ -334,6 +367,7 @@ impl TreeView {
         self.press = None;
         self.drag = None;
         self.pending_drop = None;
+        self.pick_existing = false;
         cx.notify();
     }
 
@@ -373,6 +407,7 @@ impl TreeView {
         self.anchor = None;
         self.press = None;
         self.drag = None;
+        self.pick_existing = false;
         cx.notify();
     }
 
@@ -922,9 +957,301 @@ impl TreeView {
         cx.notify();
     }
 
+    /// 从当前配置的「现有菜单」里搜普通菜单项（自动规则窗口用）。
+    ///
+    /// 只列可执行的普通菜单项，分隔线 / 分隔标记 / 多列符 / 子菜单本身不列，
+    /// 但会递归进子菜单；隐藏分支（托盘、自动规则容器、收藏…）跳过。
+    fn existing_pick_rows(&self) -> Vec<PickRow> {
+        let needle = self.query.trim().to_lowercase();
+        let mut out = Vec::new();
+        fn walk(
+            items: &[settings::ItemSetting],
+            ancestors: &mut Vec<String>,
+            needle: &str,
+            auto_icons: bool,
+            out: &mut Vec<PickRow>,
+        ) {
+            for item in items {
+                if settings::is_hidden_item(&item.id) {
+                    continue;
+                }
+                let here = item.label.clone();
+                if item.kind == ItemKind::Item {
+                    let path_label = ancestors.join(" › ");
+                    let path_hit = !needle.is_empty() && path_label.to_lowercase().contains(needle);
+                    if item_hits(item, QuickFilter::All, needle) || path_hit {
+                        // 和菜单项列表一致：自己填了图标用自己那个，空着就按第一个
+                        // 运行程序动作自动抠一个
+                        let raw_badge = item.badge.trim();
+                        let badge = if !raw_badge.is_empty() {
+                            raw_badge.to_string()
+                        } else {
+                            item.auto_badge(auto_icons).unwrap_or_default()
+                        };
+                        out.push(PickRow {
+                            id: item.id.clone(),
+                            label: here.clone(),
+                            note: item.note.clone(),
+                            badge,
+                            accel: item.accel.clone(),
+                            hotkey: if item.hotkey.trim().is_empty() {
+                                item.hotkey_local.clone()
+                            } else {
+                                item.hotkey.clone()
+                            },
+                            path_label,
+                        });
+                    }
+                }
+                ancestors.push(here);
+                walk(&item.children, ancestors, needle, auto_icons, out);
+                ancestors.pop();
+            }
+        }
+        settings::read(|settings| {
+            let mut ancestors = Vec::new();
+            walk(
+                &settings.items,
+                &mut ancestors,
+                &needle,
+                settings.auto_icons,
+                &mut out,
+            );
+        });
+        out
+    }
+
+    /// 把「现有菜单」里的一项复制进这条自动规则（插在当前选中项后面，没选中就加末尾）。
+    fn add_existing_item(&mut self, source_id: &str, cx: &mut Context<Self>) {
+        if self.scope_is_live() {
+            self.note = Some((
+                crate::i18n::t("这一支开着「实时生成」，不能手动添加").to_string(),
+                std::time::Instant::now(),
+            ));
+            cx.notify();
+            return;
+        }
+        let container = self.container_of(cx);
+        let item = settings::read(|settings| settings.item_by_id(source_id).cloned());
+        let Some(item) = item else {
+            self.note = Some((
+                crate::i18n::t("这一项已经不在现有菜单里了").to_string(),
+                std::time::Instant::now(),
+            ));
+            cx.notify();
+            return;
+        };
+        let label = item.label.clone();
+        let after = self
+            .selected_id
+            .as_ref()
+            .and_then(|id| settings::read(|settings| settings.find_path(id)))
+            .filter(|path| path.starts_with(&container) && path.len() > container.len());
+        let ids = settings::update(cx, |settings| {
+            settings.paste_items(&container, after.as_deref(), vec![item])
+        });
+        if let Some(id) = ids.last() {
+            self.select_only(id);
+            self.anchor = Some(id.clone());
+        }
+        self.pick_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.pick_bar_drag = None;
+        self.pick_existing = false;
+        self.query.clear();
+        self.search.update(cx, |input, cx| input.set_text("", cx));
+        self.note = Some((
+            format!("{}「{label}」", crate::i18n::t("已从现有菜单添加")),
+            std::time::Instant::now(),
+        ));
+        cx.notify();
+    }
+
+    /// 精简模式工具条上的数据源切换按钮：「规则内」/「现有菜单」。
+    fn compact_source_button(
+        &self,
+        existing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.pick_existing == existing;
+        let key = if existing { "existing" } else { "rule" };
+        let label = if existing {
+            crate::i18n::t("现有菜单")
+        } else {
+            crate::i18n::t("规则内")
+        };
+        div()
+            .id(SharedString::from(format!("tree-source-{key}")))
+            .flex_none()
+            .h(px(24.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_size(px(10.5))
+            .when(active, |style| {
+                style
+                    .bg(theme::accent_soft())
+                    .text_color(theme::accent())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+            })
+            .when(!active, |style| {
+                style
+                    .text_color(theme::ui_text_secondary())
+                    .hover(|style| style.bg(theme::surface_hover()))
+            })
+            .child(label)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if this.pick_existing != existing {
+                    // 切换数据源时保留搜索词：搜「微信」可以一边看规则内、一边看现有菜单
+                    this.pick_existing = existing;
+                    this.pick_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                    this.pick_bar_drag = None;
+                    window.refresh();
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// 「现有菜单」搜索结果的细滚动条：内容超出列表高度时自动出现，可拖、可点轨道。
+    fn pick_scrollbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let viewport = f32::from(self.pick_scroll.bounds().size.height);
+        let max = f32::from(self.pick_scroll.max_offset().y);
+        if max <= 1.0 || viewport <= 1.0 {
+            return div().into_any_element();
+        }
+        let track_h = (viewport - PICK_BAR_PAD * 2.0).max(1.0);
+        let offset = (-f32::from(self.pick_scroll.offset().y)).clamp(0.0, max);
+        let thumb_h =
+            (viewport * viewport / (viewport + max)).clamp(PICK_MIN_BAR_THUMB.min(track_h), track_h);
+        let top = offset / max * (track_h - thumb_h);
+        let dragging = self.pick_bar_drag.is_some();
+        div()
+            .id("tree-pick-scrollbar")
+            .occlude()
+            .absolute()
+            .right(px(PICK_BAR_PAD))
+            .top(px(PICK_BAR_PAD))
+            .w(px(PICK_BAR_HIT_W))
+            .h(px(track_h))
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .right(px(0.))
+                    .top(px(top))
+                    .w(px(PICK_BAR_W))
+                    .h(px(thumb_h))
+                    .rounded(px(PICK_BAR_W / 2.0))
+                    .bg(if dragging {
+                        theme::accent()
+                    } else {
+                        theme::scrollbar()
+                    }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    let base = f32::from(this.pick_scroll.bounds().origin.y) + PICK_BAR_PAD;
+                    let y = f32::from(event.position.y) - base;
+                    let offset_now = -f32::from(this.pick_scroll.offset().y);
+                    let thumb_top = offset_now / max * (track_h - thumb_h);
+                    if y >= thumb_top && y <= thumb_top + thumb_h {
+                        this.pick_bar_drag = Some((y, offset_now));
+                    } else {
+                        let ratio =
+                            ((y - thumb_h / 2.0) / (track_h - thumb_h)).clamp(0.0, 1.0);
+                        this.pick_scroll
+                            .set_offset(gpui::point(px(0.), px(-ratio * max)));
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(
+                move |this, event: &MouseMoveEvent, _window, cx| {
+                    if let Some((grab_y, start)) = this.pick_bar_drag {
+                        let y = f32::from(event.position.y)
+                            - (f32::from(this.pick_scroll.bounds().origin.y) + PICK_BAR_PAD);
+                        let span = (track_h - thumb_h).max(1.0);
+                        let target = (start + (y - grab_y) / span * max).clamp(0.0, max);
+                        this.pick_scroll
+                            .set_offset(gpui::point(px(0.), px(-target)));
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if this.pick_bar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if this.pick_bar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// 「现有菜单」搜索结果的一行：只显示图标 + 菜单项名称，点一下直接加进这条规则。
+    fn pick_row(&self, pick: &PickRow, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let source_id = pick.id.clone();
+        div()
+            .id(SharedString::from(format!("tree-pick-{index}-{}", pick.id)))
+            .w_full()
+            .min_h(px(30.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .px(px(7.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::surface_hover()))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.add_existing_item(&source_id, cx);
+                window.refresh();
+            }))
+            // 图标和菜单项列表保持一致（18px；自己没填就用自动抠的程序图标）
+            .child({
+                let badge = SharedString::from(pick.badge.clone());
+                let badge_image = crate::icon::is_image(&pick.badge);
+                div()
+                    .size(px(18.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!badge_image, |style| {
+                        style.rounded(px(4.)).bg(theme::badge_fill())
+                    })
+                    .child(crate::icon::render(
+                        &badge,
+                        18.0,
+                        theme::ui_text_secondary(),
+                    ))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(theme::text_primary())
+                    .child(pick.label.clone()),
+            )
+            .into_any_element()
+    }
+
     /// 全选当前铺出来的行。
-    fn select_all_rows(&mut self, cx: &mut Context<Self>) {
-        self.selected = self.rows().iter().map(|row| row.id.clone()).collect();
+    fn select_all_rows(&mut self, cx: &mut Context<Self>) {        self.selected = self.rows().iter().map(|row| row.id.clone()).collect();
         self.selected_id = self.selected.iter().next().cloned();
         cx.notify();
     }
@@ -1432,7 +1759,20 @@ impl gpui::Render for TreeView {
                     }))
                     .child("✕"),
             )
+            .when(self.compact, |bar| {
+                bar.child(self.compact_source_button(false, cx))
+                    .child(self.compact_source_button(true, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(1.))
+                            .h(px(16.))
+                            .bg(theme::border()),
+                    )
+            })
             .when(!self.scope_is_live(), |bar| {
+                // 精简模式下无论看「规则内」还是「现有菜单」，按钮都占着同一个位置，
+                // 切换数据源时不会出现 / 消失导致整条工具条跳动
                 let bar = bar.child(add_button(
                     "添加菜单项",
                     container.clone(),
@@ -1763,7 +2103,36 @@ impl gpui::Render for TreeView {
         });
 
         let mut list = div().flex().flex_col();
-        if rows.is_empty() {
+        if self.compact && self.pick_existing {
+            let picks = self.existing_pick_rows();
+            if picks.is_empty() {
+                list = list.child(
+                    div()
+                        .px(px(9.))
+                        .py(px(14.))
+                        .text_size(px(11.5))
+                        .text_color(theme::ui_text_tertiary())
+                        .child(crate::i18n::t(
+                            "现有菜单里没有匹配的菜单项（换个词试试）",
+                        )),
+                );
+            } else {
+                let total = picks.len();
+                for (index, pick) in picks.iter().take(100).enumerate() {
+                    list = list.child(self.pick_row(pick, index, cx));
+                }
+                if total > 100 {
+                    list = list.child(
+                        div()
+                            .px(px(9.))
+                            .py(px(5.))
+                            .text_size(px(10.))
+                            .text_color(theme::ui_text_tertiary())
+                            .child(crate::i18n::t("只显示前 100 项，继续输入关键词可以更精确")),
+                    );
+                }
+            }
+        } else if rows.is_empty() {
             list = list.child(
                 div()
                     .px(px(9.))
@@ -1778,18 +2147,27 @@ impl gpui::Render for TreeView {
                         "还没有菜单项，点上面的「添加菜单项」"
                     })),
             );
-        }
-        for row in &rows {
-            list = list.child(self.row(row, cx));
+        } else {
+            for row in &rows {
+                list = list.child(self.row(row, cx));
+            }
         }
         let list_bounds = self.list_bounds.clone();
+        let picking = self.compact && self.pick_existing;
         // `flex_1` 很重要：不加的话列表区高度只有「行的总高」，最后一行下面那块空白
         // 不属于列表 —— 在那儿按下去不会取消选择，看起来就是「点空白没反应」。
         let list_area = div()
+            .id("tree-list-area")
             .relative()
             .flex_1()
             .min_h(px(40.))
             .w_full()
+            .when(picking, |area| {
+                // 「现有菜单」结果可能很长：列表自己滚，右侧再画一条细滚动条
+                area.overflow_y_scroll()
+                    .track_scroll(&self.pick_scroll)
+                    .pr(px(12.))
+            })
             .child(list)
             .child(
                 canvas(
@@ -1800,7 +2178,8 @@ impl gpui::Render for TreeView {
                 )
                 .absolute()
                 .inset_0(),
-            );
+            )
+            .when(picking, |area| area.child(self.pick_scrollbar(cx)));
 
         let mut card = div()
             .w_full()
@@ -1809,6 +2188,7 @@ impl gpui::Render for TreeView {
             .flex()
             .flex_col()
             .gap(px(4.))
+            .when(self.compact, |card| card.h_full().min_h(px(0.)))
             .rounded(px(theme::RADIUS_CARD))
             .border_1()
             .border_color(theme::border())
@@ -1817,6 +2197,16 @@ impl gpui::Render for TreeView {
             // 从资源管理器拖文件进来：松手时这里收到路径
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
+                if this.compact && this.pick_existing {
+                    if event.keystroke.key == "escape" {
+                        this.pick_existing = false;
+                        this.query.clear();
+                        this.search.update(cx, |input, cx| input.set_text("", cx));
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 let modifiers = event.keystroke.modifiers;
                 let key = event.keystroke.key.as_str();
                 if modifiers.control || modifiers.platform {
@@ -1865,6 +2255,7 @@ impl gpui::Render for TreeView {
                         .map(|bounds| bounds.contains(&event.position))
                         .unwrap_or(false);
                     if inside_list
+                        && !(this.compact && this.pick_existing)
                         && this.row_at(event.position).is_none()
                         && !(event.modifiers.control || event.modifiers.platform)
                     {
@@ -1891,10 +2282,43 @@ impl gpui::Render for TreeView {
         if let Some(line) = note_line {
             card = card.child(line);
         }
+        if self.compact && self.pick_existing {
+            card = card.child(
+                div()
+                    .px(px(6.))
+                    .pb(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(theme::ui_text_tertiary())
+                    .child(crate::i18n::t(
+                        "从当前配置的现有菜单里搜普通菜单项：点一项直接加入这条规则（加在当前选中项后面，没选中就加末尾）",
+                    )),
+            );
+        } else {
+            card = card.child(position_hint);
+        }
         card = card
-            .child(position_hint)
             // 拖动时指针早就离开原元素了，move / up 挂在整个列表上
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                // 拖「现有菜单」滚动条时鼠标可能滑出滑块本身，这里按整个列表轨道继续算
+                if let Some((grab_y, start)) = this.pick_bar_drag {
+                    let viewport = f32::from(this.pick_scroll.bounds().size.height);
+                    let max = f32::from(this.pick_scroll.max_offset().y);
+                    if max > 1.0 && viewport > 1.0 {
+                        let track_h = (viewport - PICK_BAR_PAD * 2.0).max(1.0);
+                        let thumb_h = (viewport * viewport / (viewport + max))
+                            .clamp(PICK_MIN_BAR_THUMB.min(track_h), track_h);
+                        let y = f32::from(event.position.y)
+                            - (f32::from(this.pick_scroll.bounds().origin.y) + PICK_BAR_PAD);
+                        let span = (track_h - thumb_h).max(1.0);
+                        let target = (start + (y - grab_y) / span * max).clamp(0.0, max);
+                        this.pick_scroll
+                            .set_offset(gpui::point(px(0.), px(-target)));
+                        cx.notify();
+                    } else {
+                        this.pick_bar_drag = None;
+                    }
+                    return;
+                }
                 // 鼠标键已经松了，但我们没收到那一下 up（手指抖一下、up 落在别的
                 // 窗口上、或者被别的元素吞了）：按下 / 拖动这两个中间状态会一直挂着，
                 // 那一行就永远显示成「半透明、正在拖动」的灰色。这里借下一次
@@ -1984,6 +2408,9 @@ impl gpui::Render for TreeView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    if this.pick_bar_drag.take().is_some() {
+                        cx.notify();
+                    }
                     if this.drag.is_some() {
                         this.finish_drag(cx);
                     } else {
@@ -1995,6 +2422,9 @@ impl gpui::Render for TreeView {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    if this.pick_bar_drag.take().is_some() {
+                        cx.notify();
+                    }
                     if this.drag.is_some() {
                         this.finish_drag(cx);
                     } else {
@@ -2733,7 +3163,7 @@ fn remove_button(path: Vec<usize>, cx: &mut Context<TreeView>) -> AnyElement {
         .hover(|style| style.bg(theme::surface_hover()).text_color(theme::danger()))
         .tooltip_show_delay(std::time::Duration::from_millis(350))
         .tooltip(crate::settings_ui::hover_tip(crate::i18n::t("删除菜单项")))
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        .on_click(cx.listener(move |_this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             // 删除走独立确认窗口（它要带走整棵子树，不能一点就掉）
             let id = settings::read(|settings| {

@@ -1,0 +1,35 @@
+{
+  "id": "runany.multi-translate",
+  "name": {
+    "zh-CN": "多引擎划词翻译",
+    "en": "Multi-Engine Translate"
+  },
+  "version": "1.1.1",
+  "api": 1,
+  "author": {
+    "name": "RunAny"
+  },
+  "description": {
+    "zh-CN": "划词同时调用微软翻译、Google 翻译、Bilibili 翻译（Index-Translate）、DeepL、DeepLX 与有道词典，在结果卡片中逐引擎对比；也可不选文字直接打开卡片输入翻译。卡片内可直接修改原文与语言、朗读/复制、打开设置开关引擎、调整顺序、配置参数并添加自定义 OpenAI 兼容引擎。",
+    "en": "Translate selected text with Microsoft Translator, Google Translate, Bilibili Index-Translate, DeepL, DeepLX and Youdao Dictionary in one live comparison card. You can also open the card without selecting text and type a query. Edit the query and languages in place, open settings from the card to toggle/reorder/configure engines, and add custom OpenAI-compatible engines."
+  },
+  "icon": "text:译",
+  "tags": ["翻译", "划词", "多引擎", "微软", "Google", "Bilibili", "DeepL", "DeepLX", "有道"],
+  "permissions": ["network", "files"],
+  "min_version": "0.4.0",
+  "provides": [
+    "多引擎划词翻译卡片",
+    "微软翻译",
+    "Google 翻译",
+    "Bilibili 翻译（Index-Translate）",
+    "DeepL",
+    "DeepLX",
+    "有道词典"
+  ],
+  "after": "auto",
+  "script": {
+    "runtime": "js",
+    "main": "main.js",
+    "timeout_ms": 25000
+  }
+}

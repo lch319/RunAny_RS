@@ -638,7 +638,7 @@ pub fn text_to_rules(text: &str) -> Vec<settings::AutoRule> {
     let mut current = settings::AutoRule::default();
     let mut has_any = false;
 
-    let mut flush = |rule: &mut settings::AutoRule, has: &mut bool, out: &mut Vec<settings::AutoRule>| {
+    let flush = |rule: &mut settings::AutoRule, has: &mut bool, out: &mut Vec<settings::AutoRule>| {
         if *has {
             if rule.id.trim().is_empty() {
                 rule.id = format!("auto-{}", out.len() + 1);

@@ -1,45 +1,23 @@
-//! 「快捷键 / 热字符串总览」窗口：把所有配置里配过触发快捷键、局部快捷键、
-//! 热字符串的菜单项列成一张可排序的表。
+//! 「快捷键 / 热字符串总览」表格：嵌在设置页「热键与热字符串」的
+//! 「总览全部配置」页签里（以前是一扇单独的窗口，现在合并进设置页）。
 //!
-//! 以前设置页「热键」「热字符串」页各有一个「筛选出…的项」按钮 —— 点了只把
-//! **当前配置**的「菜单项」页过滤一下，看不到别的配置。这里合并成一扇独立
-//! 窗口：列出所有配置，点表头按那一列正 / 反排序（像 AHK 插件里的那张表）。
-
-use std::cell::Cell;
+//! 把所有配置里配过触发快捷键、局部快捷键、热字符串的菜单项列成一张可排序的表。
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, size, AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context,
-    FontWeight, Global, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Render, ScrollHandle, SharedString, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions,
+    div, px, AnyElement, ClickEvent, Context, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ScrollHandle, SharedString, Window,
 };
 
 use crate::settings::{ItemKind, ItemSetting};
 use crate::theme;
 
-const WIDTH: f32 = 940.0;
-const HEIGHT: f32 = 580.0;
-const MIN_WIDTH: f32 = 640.0;
-const MIN_HEIGHT: f32 = 340.0;
 const ROW_H: f32 = 28.0;
 /// 自定义滚动条（和设置页同一套尺寸）
 const BAR_W: f32 = 4.0;
 const BAR_HIT_W: f32 = 10.0;
 const MIN_BAR_THUMB: f32 = 28.0;
 const BAR_PAD: f32 = 4.0;
-
-/// 当前总览窗口的句柄（同一时间只开一扇）。
-pub struct Handle(Cell<Option<AnyWindowHandle>>);
-impl Global for Handle {}
-
-pub fn install(cx: &mut App) {
-    cx.set_global(Handle(Cell::new(None)));
-}
-
-fn handle(cx: &App) -> Option<AnyWindowHandle> {
-    cx.try_global::<Handle>().and_then(|slot| slot.0.get())
-}
 
 /// 按哪一列排序。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,7 +53,7 @@ struct Row {
     enabled: bool,
 }
 
-struct OverviewView {
+pub struct OverviewPanel {
     rows: Vec<Row>,
     sort: SortBy,
     ascending: bool,
@@ -91,7 +69,22 @@ struct OverviewView {
     bar_drag: Option<(f32, f32)>,
 }
 
-impl OverviewView {
+impl OverviewPanel {
+    pub fn new() -> Self {
+        let mut panel = Self {
+            rows: Vec::new(),
+            sort: SortBy::Label,
+            ascending: true,
+            stamp: 0,
+            selected: None,
+            only_active: true,
+            scroll: ScrollHandle::new(),
+            bar_drag: None,
+        };
+        panel.reload();
+        panel
+    }
+
     fn reload(&mut self) {
         self.stamp = menus_stamp();
         self.rows = collect_rows(self.only_active);
@@ -115,6 +108,11 @@ impl OverviewView {
             }
         });
     }
+}
+
+/// 所有配置里配过触发键 / 热字符串的菜单项总数（给设置页页签显示数量）。
+pub fn total_count() -> usize {
+    collect_rows(false).len()
 }
 
 /// 收所有配置（`menus/*.runa`）里配了触发键 / 局部快捷键 / 热字符串的菜单项。
@@ -268,7 +266,7 @@ fn cell(text: &str, dim: bool) -> AnyElement {
         .into_any_element()
 }
 
-impl Render for OverviewView {
+impl Render for OverviewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 哪套配置的文件变了（在总览里删/复制、编辑窗口保存、别处换配置）：重新收表
         let stamp = menus_stamp();
@@ -432,6 +430,10 @@ impl Render for OverviewView {
             .size_full()
             .flex()
             .flex_col()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(theme::border())
+            .overflow_hidden()
             .bg(theme::surface_elevated())
             .text_color(theme::text_primary())
             .child(
@@ -485,23 +487,6 @@ impl Render for OverviewView {
                                 window.refresh();
                                 cx.notify();
                             })),
-                    )
-                    .child(
-                        div()
-                            .id("ov-close")
-                            .size(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .text_size(px(12.))
-                            .text_color(theme::ui_text_tertiary())
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme::surface_hover()))
-                            .child("✕")
-                            .on_click(cx.listener(|_this, _: &ClickEvent, window, _cx| {
-                                window.remove_window();
-                            })),
                     ),
             )
             .child(head)
@@ -518,7 +503,7 @@ impl Render for OverviewView {
     }
 }
 
-impl OverviewView {
+impl OverviewPanel {
     /// 顶部的「仅生效 / 全部」切换按钮：`active_only` = 这个按钮代表「仅生效」模式。
     fn mode_button(&self, label: &'static str, active_only: bool, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.only_active == active_only;
@@ -636,65 +621,5 @@ impl OverviewView {
                 }),
             )
             .into_any_element()
-    }
-}
-
-/// 打开（或重新打开）快捷键 / 热字符串总览窗口。
-pub fn open(cx: &mut App) {
-    // 同一时间只留一扇：再点一次就换新的（旧窗先关）
-    if let Some(old) = handle(cx) {
-        let _ = old.update(cx, |_, window, _| window.remove_window());
-    }
-    let rows = collect_rows(true);
-    let mut width = WIDTH;
-    let mut height = HEIGHT;
-    if let Some(display) = cx.primary_display() {
-        let screen = display.bounds();
-        width = width.min(f32::from(screen.size.width) - 60.0);
-        height = height.min(f32::from(screen.size.height) - 60.0);
-    }
-    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-    // 任务栏 / Alt+Tab 的窗口图标：GPUI 建窗不挂 WM_SETICON，要自己补
-    let before = crate::win32::zed_window_handles();
-    let opened = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            kind: gpui::WindowKind::Normal,
-            is_resizable: true,
-            is_movable: true,
-            is_minimizable: true,
-            window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-            focus: true,
-            show: true,
-            window_background: WindowBackgroundAppearance::Opaque,
-            ..Default::default()
-        },
-        move |_window, cx| {
-            cx.new(|_cx| {
-                let mut view = OverviewView {
-                    rows,
-                    sort: SortBy::Label,
-                    ascending: true,
-                    stamp: menus_stamp(),
-                    selected: None,
-                    only_active: true,
-                    scroll: ScrollHandle::new(),
-                    bar_drag: None,
-                };
-                view.apply_sort();
-                view
-            })
-        },
-    );
-    if let Ok(opened) = opened {
-        if let Some(slot) = cx.try_global::<Handle>() {
-            slot.0.set(Some(AnyWindowHandle::from(opened)));
-        }
-        if let Some(hwnd) = crate::win32::zed_window_handles()
-            .into_iter()
-            .find(|candidate| !before.contains(candidate))
-        {
-            crate::win32::set_window_icon(hwnd);
-        }
     }
 }

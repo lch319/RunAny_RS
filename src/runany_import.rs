@@ -336,29 +336,61 @@ fn label_from_command(command: &str) -> String {
     }
 }
 
-/// `常用(&1)` → (`常用`, `1`)；`[双alt]猫记` → 原样、没有加速键。
+/// `常用(&1)` → (`常用`, `1`)；`常用&1` / `&A常用` → (`常用`, `1` / `A`)；
+/// `[双alt]猫记` → 原样、没有加速键。
+///
+/// 原版菜单项里 `&` 后面跟数字或字母就是助记符：以前只认结尾带括号的
+/// `(&X)`，群里从原版 ini 导进来的不少项写的是裸 `&1` / `&A`（或者夹在
+/// 名字中间），结果加速键全丢了、名字里还留着 `&`。现在不论出现在哪儿
+/// 都认；`(&X)` / `(&10)` 这种括号整段摘掉，裸 `&X` 连同紧跟的那个字符
+/// 一起摘掉（名字里只留真正的文案）。
 fn split_accel(label: &str) -> (String, String) {
-    // 只认结尾的 `(&X)`：原版就是靠它做菜单助记符
-    if let Some(start) = label.rfind("(&") {
-        if label.ends_with(')') {
-            let inner = &label[start + 2..label.len() - 1];
-            // 助记符只认单字符（本软件的加速键就是一个字）；`(&10)` 这种两位数字
-            // 表达不了，但名字里那截还是要摘掉，不然列表里会露出一串 `(&10)`
-            if !inner.is_empty() && inner.chars().all(|ch| ch.is_ascii_alphanumeric()) {
-                let mut name = label[..start].to_string();
-                while name.ends_with(' ') {
-                    name.pop();
+    let chars: Vec<char> = label.chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+    let mut accel: Option<String> = None;
+    let mut stripped = false;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '&'
+            && i + 1 < chars.len()
+            && chars[i + 1].is_ascii_alphanumeric()
+        {
+            // 括号形式 `(&X)` / `(&10)`：整段摘掉；只有单字符那一位才当加速键
+            if i > 0 && chars[i - 1] == '(' {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_ascii_alphanumeric() {
+                    j += 1;
                 }
-                let accel = if inner.chars().count() == 1 {
-                    inner.to_string()
-                } else {
-                    String::new()
-                };
-                return (name, accel);
+                if j < chars.len() && chars[j] == ')' {
+                    let inner_len = j - (i + 1);
+                    if accel.is_none() && inner_len == 1 {
+                        accel = Some(chars[i + 1].to_string());
+                    }
+                    if out.last() == Some(&'(') {
+                        out.pop();
+                    }
+                    i = j + 1;
+                    stripped = true;
+                    continue;
+                }
             }
+            // 裸 `&1` / `&A`：`&` 和紧跟的那个字符一起摘掉，第一个当加速键
+            if accel.is_none() {
+                accel = Some(chars[i + 1].to_string());
+            }
+            i += 2;
+            stripped = true;
+            continue;
         }
+        out.push(chars[i]);
+        i += 1;
     }
-    (label.to_string(), String::new())
+    if !stripped {
+        return (label.to_string(), String::new());
+    }
+    let name: String = out.into_iter().collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    (name, accel.unwrap_or_default())
 }
 
 /// 子菜单后面的 `|public file` / `|mp4 mkv` 是原版的「关联」：选中这类内容时，
@@ -1025,6 +1057,28 @@ mod tests {
         let imported = parse("-划词(&10)|text\n\t项|a.exe\n");
         assert_eq!(imported.items[0].label, "划词");
         assert!(imported.items[0].accel.is_empty(), "两位数的助记符当不了加速键");
+    }
+
+    #[test]
+    fn ampersand_accel_anywhere_is_recognized() {
+        // 原版 ini 里不只有结尾的 `(&X)`：裸 `&1` / `&A` 不管在开头、结尾
+        // 还是名字中间都算加速键，名字里去掉这段标记。
+        let imported = parse(
+            "-常用&1|public\n\t打开&A|notepad.exe\n\t查看(&B)|calc.exe\n\t清理 &9 工具|c.exe\n",
+        );
+        assert_eq!(imported.items[0].label, "常用");
+        assert_eq!(imported.items[0].accel, "1");
+        let kids = &imported.items[0].children;
+        assert_eq!(kids[0].label, "打开");
+        assert_eq!(kids[0].accel, "A");
+        assert_eq!(kids[1].label, "查看");
+        assert_eq!(kids[1].accel, "B");
+        assert_eq!(kids[2].label, "清理 工具");
+        assert_eq!(kids[2].accel, "9");
+
+        let imported = parse("\t&A 开头|a.exe\n");
+        assert_eq!(imported.items[0].label, "开头");
+        assert_eq!(imported.items[0].accel, "A");
     }
 
     /// 整棵菜单按「菜单呼出」的路径走一遍：每个节点都要算一次自动图标。

@@ -94,6 +94,39 @@ pub fn refresh_all(cx: &mut App) {
     for (_, _, handle) in handles {
         let _ = handle.update(cx, |_, window, _| window.refresh());
     }
+    close_missing(cx);
+}
+
+/// 目标菜单项已经不在当前树里（被删除 / 被父项一起带走）的编辑窗口：直接关掉，
+/// 不再留下一个没有标题栏和关闭按钮的「这个菜单项已经被删掉了」死窗口。
+pub fn close_missing(cx: &mut App) {
+    let handles = cx
+        .try_global::<ItemEditorHandle>()
+        .map(|handle| handle.0.clone())
+        .unwrap_or_default();
+    if handles.is_empty() {
+        return;
+    }
+    let mut alive: Vec<(String, Option<String>, AnyWindowHandle)> = Vec::new();
+    for (target, source, handle) in handles {
+        let exists = settings::read(|settings| settings.find_path(&target).is_some());
+        if exists {
+            alive.push((target, source, handle));
+            continue;
+        }
+        // 目标没了：取消式关窗（未写回的防抖值丢掉，外来编辑也退回）
+        let _ = handle.update(cx, |view, window, cx| {
+            if let Ok(entity) = view.downcast::<ItemEditor>() {
+                entity.update(cx, |editor, cx| {
+                    editor.closing = true;
+                    editor.close_window(false, window, cx);
+                });
+            } else {
+                window.remove_window();
+            }
+        });
+    }
+    cx.set_global(ItemEditorHandle(alive));
 }
 
 pub fn window_alive(cx: &mut App) -> bool {
@@ -395,6 +428,8 @@ pub struct ItemEditor {
     autofill_msg: Option<String>,
     /// 上一次「测试执行」的结果（动作区底部那行小字）
     test_msg: Option<String>,
+    /// 正在走「目标已删除 → 自动关窗」流程（防止 render 反复排异步任务）
+    closing: bool,
     /// 「打开窗口所在目录」的十字按钮抓到的东西：`(所在目录, 程序完整路径)`
     window_probe: Option<(String, String)>,
     /// 自动生成：文件夹（多行，一行一个）
@@ -679,6 +714,7 @@ impl ItemEditor {
             autofill_open,
             autofill_msg: None,
             test_msg: None,
+            closing: false,
             window_probe: None,
             autofill_dirs,
             autofill_exts,
@@ -3056,15 +3092,19 @@ impl Render for ItemEditor {
         let chrome_max = self.chrome.clone();
 
         let Some(node) = self.node() else {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::surface_window())
-                .text_color(theme::ui_text_tertiary())
-                .text_size(px(12.))
-                .child(crate::i18n::t("这个菜单项已经被删掉了"));
+            // 正在编辑的菜单项被删掉了：这一帧先画个空底，下一拍自动把窗口关掉。
+            // 不能直接在 render 里 remove_window（正在建元素树），用和上面开窗一样的延时方式。
+            if !self.closing {
+                self.closing = true;
+                cx.spawn(async move |_this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(40))
+                        .await;
+                    let _ = cx.update(|app| close_missing(app));
+                })
+                .detach();
+            }
+            return div().size_full().bg(theme::surface_window());
         };
         self.sync_rows(cx);
 

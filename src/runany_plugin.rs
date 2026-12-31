@@ -23,17 +23,11 @@
 #![cfg(windows)]
 
 use std::collections::BTreeMap;
-use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 
 use windows::core::{BSTR, GUID, PCWSTR};
-use windows::Win32::Foundation::DISP_E_UNKNOWNNAME;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED, DISPPARAMS,
-    DISPATCH_METHOD, EXCEPINFO, IDispatch, CLSIDFromString,
-};
-use windows::Win32::System::Ole::GetActiveObject;
-use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_BSTR};
+use windows::Win32::System::Com::CLSIDFromString;
+use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
 
 /// 解析出来的调用：插件名 / 函数名 / 参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +175,8 @@ pub struct PluginInfo {
     pub desc: String,
     pub version: String,
     pub registered: bool,
+    /// 脚本属于 AutoHotkey v1 还是 v2（按所在目录判）
+    pub lang: crate::actions::ScriptLang,
 }
 
 pub fn list_plugins() -> Vec<PluginInfo> {
@@ -242,6 +238,7 @@ pub fn list_plugins() -> Vec<PluginInfo> {
             registered: registered.contains_key(&stem),
             name: stem,
             path,
+            lang: crate::actions::ScriptLang::V1,
         });
     }
     // 独立插件脚本：`Plugins\ahkv1|ahkv2` 下的 .ahk（原版也分这两组）
@@ -254,32 +251,29 @@ pub fn list_plugins() -> Vec<PluginInfo> {
         if Some(base.clone()) == plugins_dir() {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&base) else {
-            continue;
+        let script_lang = if lang == "ahkv2" {
+            crate::actions::ScriptLang::V2
+        } else {
+            crate::actions::ScriptLang::V1
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let is_ahk = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext.eq_ignore_ascii_case("ahk"))
-                .unwrap_or(false);
-            if !is_ahk {
-                continue;
-            }
+        let mut scripts = Vec::new();
+        collect_scripts(&base, &mut scripts);
+        for path in scripts {
             let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
             list.push(PluginInfo {
                 name: stem.to_string(),
                 path: path.clone(),
-                group: "独立插件脚本（ahkv2）".to_string(),
+                group: if script_lang == crate::actions::ScriptLang::V2 {
+                    "独立插件脚本（ahkv2）".to_string()
+                } else {
+                    "独立插件脚本（ahkv1）".to_string()
+                },
                 desc: description_from_file(&path).unwrap_or_default(),
                 version: String::new(),
                 registered: false,
+                lang: script_lang,
             });
         }
     }
@@ -940,11 +934,11 @@ fn copy_tree(
 
 /// 启动单个插件脚本（插件管理窗口的「启动」按钮）。
 pub fn start_plugin(name: &str) -> Result<(), String> {
-    let Some(ahk) = crate::actions::ahk_path(crate::actions::ScriptLang::V1) else {
-        return Err("找不到 AutoHotkey v1".to_string());
-    };
     let Some(plugin) = list_plugins().into_iter().find(|plugin| plugin.name == name) else {
         return Err(format!("没有 {name}.ahk"));
+    };
+    let Some(ahk) = crate::actions::ahk_path(plugin.lang) else {
+        return Err(format!("找不到 {}", plugin.lang.label()));
     };
     let child = std::process::Command::new(ahk)
         .arg(&plugin.path)

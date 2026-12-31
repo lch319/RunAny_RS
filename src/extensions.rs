@@ -616,6 +616,10 @@ pub struct Manifest {
     pub requires: Vec<String>,
     /// 收窄用正则：命中才显示，`selection` 变成第 1 个捕获组（没有捕获组就是整个匹配）
     pub regex: String,
+    /// 执行前是否先抓一次当前选中内容交给扩展（脚本扩展默认 `true`）。
+    /// 不需要划词的纯工具型扩展写 `false`，可避免按快捷键时白发一次 Ctrl+C。
+    #[serde(alias = "grabSelection")]
+    pub grab_selection: Option<bool>,
     /// 结果管道：`auto` / `copy-result` / `paste-result` / `show-result` / `preview-result`
     pub after: AfterMode,
     /// 最低软件版本（如 `"0.3.9"`），低于时拒绝加载并提示升级
@@ -643,6 +647,7 @@ impl Default for Manifest {
             options: Vec::new(),
             requires: Vec::new(),
             regex: String::new(),
+            grab_selection: None,
             after: AfterMode::Auto,
             min_version: String::new(),
             provides: Vec::new(),
@@ -3012,7 +3017,7 @@ pub fn run_script_with(
     user_params: &BTreeMap<String, String>,
     snapshot: Option<SelectionSnapshot>,
 ) -> RunOutcome {
-    run_script_full(ext, user_params, snapshot, None)
+    run_script_full(ext, user_params, snapshot, None, None)
 }
 
 thread_local! {
@@ -3048,15 +3053,36 @@ pub fn call_extension_text(id: &str, text: &str) -> Result<serde_json::Value, St
     }
 }
 
-/// 卡片交互事件：用同一份参数 / 选中内容快照，把 `event` 塞进 `runany.ui.event` 重跑脚本。
+/// 带实时 UI 推送的脚本运行入口（卡片里可边跑边 `showUI` / `patchUI` / `toast`）。
+pub fn run_script_with_live(
+    ext: &Extension,
+    user_params: &BTreeMap<String, String>,
+    snapshot: Option<SelectionSnapshot>,
+    sink: Option<crate::ext_js::UiSink>,
+) -> RunOutcome {
+    run_script_full(ext, user_params, snapshot, None, sink)
+}
+
+/// 卡片里的交互事件：用同一份参数 / 选中内容快照，把 `event` 塞进 `runany.ui.event` 重跑脚本。
 pub fn run_script_with_event(
     ext: &Extension,
     user_params: &BTreeMap<String, String>,
     snapshot: Option<SelectionSnapshot>,
     event: serde_json::Value,
 ) -> UiEventOutcome {
+    run_script_with_event_live(ext, user_params, snapshot, event, None)
+}
+
+/// 同 [`run_script_with_event`]，额外把运行期 UI 更新推给 `sink`。
+pub fn run_script_with_event_live(
+    ext: &Extension,
+    user_params: &BTreeMap<String, String>,
+    snapshot: Option<SelectionSnapshot>,
+    event: serde_json::Value,
+    sink: Option<crate::ext_js::UiSink>,
+) -> UiEventOutcome {
     let event_snapshot = snapshot.clone().unwrap_or_default();
-    let outcome = run_script_full(ext, user_params, snapshot, Some(event));
+    let outcome = run_script_full(ext, user_params, snapshot, Some(event), sink);
     UiEventOutcome {
         outcome,
         event_snapshot,
@@ -3068,11 +3094,12 @@ fn run_script_full(
     user_params: &BTreeMap<String, String>,
     snapshot: Option<SelectionSnapshot>,
     ui_event: Option<serde_json::Value>,
+    sink: Option<crate::ext_js::UiSink>,
 ) -> RunOutcome {
     let started = Instant::now();
     let outcome = finalize_outcome(
         ext,
-        run_script_inner(ext, user_params, snapshot.as_ref(), started, ui_event),
+        run_script_inner(ext, user_params, snapshot.as_ref(), started, ui_event, sink),
     );
     let ms = started.elapsed().as_millis() as u64;
     let name = if ext.name() == ext.id() {
@@ -3202,6 +3229,7 @@ fn run_script_inner(
     snapshot: Option<&SelectionSnapshot>,
     _started: Instant,
     ui_event: Option<serde_json::Value>,
+    sink: Option<crate::ext_js::UiSink>,
 ) -> RunOutcome {
     let Some(script) = &ext.manifest.script else {
         return RunOutcome {
@@ -3254,7 +3282,7 @@ fn run_script_inner(
         "ui_event": ui_event,
     });
     if script.is_js() {
-        return crate::ext_js::run_js(ext, &context, timeout_ms);
+        return crate::ext_js::run_js_with_sink(ext, &context, timeout_ms, sink);
     }
     let context_text = serde_json::to_string_pretty(&context).unwrap_or_else(|_| "{}".into());
 
@@ -3395,7 +3423,26 @@ pub fn apply_outcome(
     snapshot: &SelectionSnapshot,
     outcome: &RunOutcome,
 ) {
+    apply_outcome_for_run(app, ext, params, snapshot, outcome, None);
+}
+
+/// 同 [`apply_outcome`]，但会检查 `run_token` 是否已被新的卡片交互取代（旧运行的迟到结果不再覆盖新界面）。
+pub fn apply_outcome_for_run(
+    app: &mut gpui::App,
+    ext: &Extension,
+    params: &BTreeMap<String, String>,
+    snapshot: &SelectionSnapshot,
+    outcome: &RunOutcome,
+    run_token: Option<u64>,
+) {
     use crate::hint;
+    if let Some(token) = run_token {
+        if crate::ext_ui::is_stale_run_token(app, token)
+            || crate::ext_ui::is_run_closed(token)
+        {
+            return;
+        }
+    }
     if !outcome.ok {
         let text = if crate::i18n::is_english() {
             format!("Extension failed: {}", outcome.message)
@@ -3412,7 +3459,7 @@ pub fn apply_outcome(
     }
     // 扩展自己画了卡片（showUI / showText / showImage）：优先显示它
     if let Some(doc) = &outcome.ui {
-        crate::ext_ui::show_doc(app, ext, params, snapshot, doc.clone());
+        crate::ext_ui::show_doc_for_run(app, ext, params, snapshot, doc.clone(), run_token);
         return;
     }
     let mut message = outcome.message.clone();

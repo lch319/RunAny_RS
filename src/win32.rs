@@ -331,11 +331,10 @@ mod imp {
         GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
         GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
         SetForegroundWindow, SW_MINIMIZE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL,
-        WM_CLOSE,
-        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+        WM_CLOSE, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
         ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT,
         GW_HWNDNEXT, GW_OWNER,
-        GWL_EXSTYLE, HICON, HWND_TOP, HWND_TOPMOST, ICONINFO, KBDLLHOOKSTRUCT, LWA_ALPHA, MSG, MSLLHOOKSTRUCT,
+        GWL_EXSTYLE, HICON, HWND_TOP, HWND_TOPMOST, ICONINFO, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE,
         SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
         WS_EX_LAYERED,
@@ -2449,7 +2448,7 @@ mod imp {
     pub fn send_text_with_keys(text: &str) -> Result<(), String> {
         let mut literal = String::new();
         let mut chars = text.chars().peekable();
-        let mut flush = |literal: &mut String| -> Result<(), String> {
+        let flush = |literal: &mut String| -> Result<(), String> {
             if literal.is_empty() {
                 return Ok(());
             }
@@ -6243,12 +6242,21 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
         };
         let verb_wide = wide(&verb);
         let path_wide = wide(&path);
-        let mut all_headers = String::from(
-            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 RunAny_RS\r\n\
-             Accept: text/html,application/xhtml+xml,application/json,image/*,*/*;q=0.8\r\n\
+        let extra_trim = extra_headers.trim();
+        let has_ua = extra_trim
+            .to_ascii_lowercase()
+            .lines()
+            .any(|line| line.trim_start().starts_with("user-agent:"));
+        let mut all_headers = String::new();
+        if !has_ua {
+            all_headers.push_str(
+                "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 RunAny_RS\r\n",
+            );
+        }
+        all_headers.push_str(
+            "Accept: text/html,application/xhtml+xml,application/json,image/*,*/*;q=0.8\r\n\
              Accept-Language: zh-CN,zh;q=0.9,en;q=0.6\r\n",
         );
-        let extra_trim = extra_headers.trim();
         if !extra_trim.is_empty() {
             all_headers.push_str(extra_trim);
             if !all_headers.ends_with("\r\n") {
@@ -7100,7 +7108,7 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
 
     /// MCI 音频播放：`play <path> [from 0]`（mp3 / wav / m4a 等，走系统解码器，异步）。
     pub fn audio_play_file(path: &str) -> Result<(), String> {
-        use windows_sys::Win32::Media::Multimedia::mciSendStringW;
+        
         let _ = audio_stop();
         let path = path.replace('"', "");
         let cmd = format!("open \"{path}\" alias runany_ext_audio");
@@ -7157,7 +7165,7 @@ fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
 pub use imp::{
     clipboard_has_files, clipboard_has_image, clipboard_image_size,
     clipboard_sequence, cursor_position, font_families, foreground_window, hide_window,
-    icon_pixels, is_desktop_window, is_maximized, left_button_down, local_time, move_window, native_round_corners, pinyin_initial,
+    icon_pixels, is_maximized, left_button_down, local_time, move_window, native_round_corners, pinyin_initial,
     pick_image_file, pick_program_file, pick_ini_file, pick_script_file, pick_zip_file, pick_any_file, app_path_from_registry, http_request, decode_ansi, raise_above, raise_window, read_clipboard_files, read_clipboard_text,
     bring_to_front, restore_clipboard, client_size,
     restore_window, screen_color_at_cursor, send_keys, send_text, set_foreground,
@@ -7165,29 +7173,28 @@ pub use imp::{
     wait_foreground, wait_modifiers_released, release_modifiers, win_key_down,
     watch_foreground, window_process_id,
     process_name_of_window, input_context, preview_context, context_of_window,
-    foreground_process_name, window_at_cursor, selection_target,
+    foreground_process_name, window_at_cursor, selection_target, capture_target,
     caps_lock_on, window_rect_exact, client_origin, cursor_over_hwnd, move_cursor_to_window,
-    send_right_click, capture_screen, clip_region_size, disable_window_shadow, window_title, clip_round_region, pick_folder_for, other_instance_count, scale_factor_at_cursor, signal_command_event, wait_command_event, hwnd_of, destroy_window, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_work_rects, monitor_rects, scale_factor_at_point, monitor_rect_at_cursor, monitor_work_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
+    send_right_click, capture_screen, clip_region_size, disable_window_shadow, window_title, clip_round_region, pick_folder_for, other_instance_count, scale_factor_at_cursor, signal_command_event, wait_command_event, hwnd_of, window_alive, post_close, move_resize_window, monitor_count, monitor_work_area, monitor_work_rects, monitor_rects, scale_factor_at_point, monitor_rect_at_cursor, monitor_work_rect_at_cursor, disable_resize, set_ime_position, file_version, kill_process, find_window,
     process_path_of_window,
-    sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line,
-    process_alive, window_of_pid, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
-    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, mouse_combo_used, shell_execute, reg_write_last_key, resolve_on_path, create_process, spawn_hidden,
-    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, async_mouse_buttons, any_mouse_button_down, set_tool_window,
-    split_command_raw, enable_window, set_no_activate, set_edit_taskbar,
+    sibling_processes, open_file_location, open_folder, open_url, run_command, split_command_line, split_command_raw,
+    process_alive, post_wm_command, ahk_window_scripts, ahk_windows, pick_folder,
+    mouse_buttons_down, raise_ime_windows, arm_mouse_combo, consume_mouse_combo, mark_mouse_plain, shell_execute, reg_write_last_key, create_process, spawn_hidden,
+    ime_composition_active, raise_window_soft, move_window_to, move_window_only, scale_factor_of_hwnd, last_foreign_foreground, release_foreground_for_capture, any_mouse_button_down, set_tool_window, enable_window, set_no_activate, set_edit_taskbar,
     system_uptime_ms, is_elevated, target_is_elevated, kill_other_instances, http_get, http_get_bytes, http_get_with_type,
     decode_codepage, window_scale,
     install_input_hooks, set_key_gate, set_mouse_gate, add_mouse_sink, numlock_on, press_numlock, set_window_icon, toggle_caps_lock_injected,
     modifier_state, click_tick, send_backspaces, send_virtual_key,
     ime_composing, caret_rect,
     window_is_self, cursor_over_self, input_target, caret_index,
-    set_window_bounds, minimize_window, toggle_maximize, toggle_topmost, window_work_area,
+    set_window_bounds, minimize_window, toggle_maximize, window_work_area,
     process_ids, top_windows, activate_or_minimize, close_window, launch_as, split_command,
     monitor_off, empty_recycle_bin, ahk_from_registry,
     make_click_through, set_click_through,
     resize_window, fit_client_size, fit_client_size_at, ime_composition_len, send_text_with_keys, paste_text,
     cursor_position_physical, screen_size_physical, set_topmost, set_window_border, cursor_in_window,
     running_process_names,
-    parse_hex_color, clipboard_snapshot, clipboard_restore,
+    parse_hex_color,
     work_area_insets, window_rect, write_clipboard_text, zed_window_handles,
     trim_working_set,
     cancel_ime_composition, cancel_ime_composition_in, place_ime_in,

@@ -2473,7 +2473,7 @@ pub fn begin_foreign_edit(cx: &mut App, target: &str) -> bool {
         });
     });
     crate::popup::set_restore_profile(None);
-    let from_profile = read(|settings| settings.shown_profile());
+    let _from_profile = read(|settings| settings.shown_profile());
     update(cx, |settings| {
         // pending 有值 = `save()` 不会写任何 `.runa`，这是防覆盖的关键
         settings.pending_profile = Some(target.to_string());
@@ -2486,7 +2486,7 @@ pub fn begin_foreign_edit(cx: &mut App, target: &str) -> bool {
 }
 
 /// 把当前内存树写进**目标那套**的文件（`应用` / 关窗时调）。
-pub fn flush_foreign_edit(cx: &mut App) -> bool {
+pub fn flush_foreign_edit(_cx: &mut App) -> bool {
     let Some(target) = foreign_edit_target() else {
         return false;
     };
@@ -2515,7 +2515,7 @@ pub fn end_foreign_edit(cx: &mut App, write: bool) {
     let Some(edit) = FOREIGN_EDIT.with(|slot| slot.borrow_mut().take()) else {
         return;
     };
-    let back_to = read(|settings| settings.effective_profile());
+    let _back_to = read(|settings| settings.effective_profile());
     update(cx, |settings| {
         settings.adopt_profile_items(edit.items, edit.next_id);
         settings.pending_profile = edit.pending_before.clone();
@@ -2955,7 +2955,7 @@ pub fn foreground_blocked() -> bool {
     };
     let Some(name) = name else {
         return false;
-    };;
+    };
     apps.iter()
         .filter_map(|entry| BlockSettings::normalize(entry))
         .any(|blocked| blocked == name)
@@ -4460,6 +4460,36 @@ impl MenuSettings {
         child.actions = vec![ActionStep::new(ActionKind::Run, String::new())];
         node.children.push(child);
         self.insert_sibling_in(container, after, node)
+    }
+
+    /// 把一个普通菜单项原地包进一个**同名子菜单**：新子菜单取这一项的名字，
+    /// 原来的菜单项成为它唯一的子项；原地替换，位置不变。
+    ///
+    /// 只对普通菜单项（`ItemKind::Item`）生效：子菜单、分隔线、分隔标记、
+    /// 多列符都没有「变成子菜单」的语义。
+    pub fn wrap_in_submenu(&mut self, path: &[usize]) -> Option<String> {
+        let item = self.node(path)?.clone();
+        if item.kind != ItemKind::Item {
+            return None;
+        }
+        let (&index, parent) = path.split_last()?;
+        let label = if item.label.trim().is_empty() {
+            crate::i18n::t("新建子菜单").to_string()
+        } else {
+            item.label.clone()
+        };
+        let new_id = self.next_item_id();
+        let mut menu = ItemSetting::item(new_id.clone(), label);
+        menu.kind = ItemKind::Submenu;
+        menu.children.push(item);
+        let parent = parent.to_vec();
+        let list = self.sibling_list_mut(&parent)?;
+        if index >= list.len() {
+            return None;
+        }
+        list[index] = menu;
+        self.normalize_tree();
+        Some(new_id)
     }
 
     /// 往 `container` 这一层加一条分隔线。
@@ -6092,7 +6122,7 @@ pub fn switch_profile(cx: &mut App, name: &str) -> Result<(), String> {
         update(cx, |settings| {
             // 换之前是**哪一套**（要按 `shown_profile` 算：连着切两次时，
             // 上一次的「待切换」还没提交，`effective_profile` 会一直指回原来那份）
-            let from = settings.shown_profile();
+            let _from = settings.shown_profile();
             // 托盘那一支不跟着走：换配置不该改掉右键图标里的菜单
             settings.adopt_profile_items(file.items, file.next_id);
             // 只是预览：`menu_profile` 一个字都不动，落盘等「应用 / 确定」
@@ -6644,13 +6674,41 @@ pub fn step_mentions_selection(step: &ActionStep) -> bool {
             .any(|value| crate::placeholders::mentions_selection(value))
 }
 
+/// 一条「扩展动作」需不需要先抓选中内容。
+///
+/// 脚本扩展（JS / 外部进程）默认需要：绝大多数划词扩展（翻译、摘要、改写…）
+/// 都靠 `runany.input.text` 拿当前选中的文字；不再需要选区的工具型扩展可以在
+/// manifest 里写 `"grabSelection": false` 关掉。无代码扩展展开后按内部步骤判断。
+fn step_extension_needs_selection(step: &ActionStep, global_append: bool) -> bool {
+    if step.kind != ActionKind::Extension {
+        return false;
+    }
+    let id = step.value.trim();
+    if id.is_empty() {
+        return false;
+    }
+    let Some(ext) = crate::extensions::enabled(id) else {
+        // 没启用 / 找不到的扩展由执行阶段报明确错误，这里不必为它发 Ctrl+C
+        return false;
+    };
+    if ext.is_script() {
+        return ext.manifest.grab_selection.unwrap_or(true);
+    }
+    let Some(steps) = crate::extensions::resolve_steps(step) else {
+        return false;
+    };
+    steps.iter().any(|sub| {
+        step_mentions_selection(sub)
+            || (sub.kind == ActionKind::Run && global_append)
+    })
+}
+
 /// 一批「裸动作」要不要先抓选中内容（悬浮按钮 / 自动规则这类没有 ItemSetting 的场合）。
 pub fn actions_need_selection(actions: &[ActionStep]) -> bool {
-    let mentions = actions.iter().any(step_mentions_selection);
-    let has_run = actions
-        .iter()
-        .any(|step| step.kind == ActionKind::Run);
-    mentions || (has_run && read(|settings| settings.append_selection))
+    let append = read(|settings| settings.append_selection);
+    actions.iter().any(|step| {
+        step_mentions_selection(step) || step_extension_needs_selection(step, append)
+    }) || (actions.iter().any(|step| step.kind == ActionKind::Run) && append)
 }
 
 /// 纯逻辑版（方便单测）：这一项跑之前要不要先抓一次选中内容。
@@ -6663,7 +6721,15 @@ pub fn needs_selection(item: &ItemSetting, global_append: bool) -> bool {
     if item.grab_selection == Some(false) {
         return false;
     }
-    // 2) 只有「运行程序」会把选中内容的路径追加到命令行后面，
+    // 2) 扩展动作（脚本扩展默认要、无代码扩展按展开后的步骤看）
+    if item
+        .actions
+        .iter()
+        .any(|step| step_extension_needs_selection(step, global_append))
+    {
+        return true;
+    }
+    // 3) 只有「运行程序」会把选中内容的路径追加到命令行后面，
     //    所以「接上选中内容」这个开关只在有运行程序时才有意义。
     //
     //    以前这里写成「开关开着就抓」——而全局默认就是开着的，于是**每一项**
@@ -8696,6 +8762,29 @@ mod tests {
         assert_eq!(node.children[0].actions.len(), 1);
         assert_eq!(node.children[0].actions[0].kind, ActionKind::Run);
         assert_ne!(node.children[0].id, id, "子项 id 不能和父项重复");
+    }
+
+    #[test]
+    fn wrap_in_submenu_uses_item_name_and_keeps_item_as_only_child() {
+        let mut settings = MenuSettings::default();
+        let id = settings.items[0].id.clone();
+        let label = settings.items[0].label.clone();
+        let path = settings.find_path(&id).expect("找得到第一项");
+        let new_id = settings.wrap_in_submenu(&path).expect("能包成子菜单");
+        assert_ne!(new_id, id);
+        let path = settings.find_path(&new_id).expect("新子菜单应该在原位");
+        let node = settings.node(&path).unwrap();
+        assert_eq!(node.kind, ItemKind::Submenu);
+        assert_eq!(node.label, label, "子菜单用原菜单项名称");
+        assert_eq!(node.children.len(), 1, "原来那项只成为唯一子项");
+        assert_eq!(node.children[0].id, id);
+        assert_eq!(node.children[0].label, label);
+        assert_eq!(node.children[0].kind, ItemKind::Item);
+        // 对子菜单 / 分隔线无效
+        let sep = settings.add_separator_in(&[], None);
+        let sep_path = settings.find_path(&sep).unwrap();
+        assert!(settings.wrap_in_submenu(&sep_path).is_none());
+        assert!(settings.wrap_in_submenu(&path).is_none());
     }
 
     /// 多列符：JSON 里就是一条 `Separator` 加个标记，存得住、读得回。

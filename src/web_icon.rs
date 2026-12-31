@@ -11,7 +11,7 @@
 //! 再兜底 `/favicon.ico`、`/apple-touch-icon.png`。只认真正的图片字节
 //! （PNG / ICO / JPEG / GIF / WebP / BMP / SVG），对网页报错页说「不」。
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};

@@ -180,12 +180,12 @@ pub fn value(name: &str) -> Option<String> {
                 eprintln!("[selection] 取值策略 {policy:?} force={force}");
             }
             let current = if force {
-                selection::capture_quick()
+                selection::capture_quick_for_entry()
             } else {
                 selection::current()
             };
             let current = if current.is_none() {
-                selection::capture_quick()
+                selection::capture_quick_for_entry()
             } else {
                 current
             };

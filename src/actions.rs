@@ -1662,7 +1662,7 @@ pub fn execute(cx: &mut gpui::App, id: &str, params: &BTreeMap<String, String>) 
                 return Err("没有可计算的公式".into());
             }
             let text = crate::calc::answer(&formula)?;
-            crate::win32::paste_text(&text, 220);
+            let _ = crate::win32::paste_text(&text, 220);
             Ok(())
         }
         "win.open-folder" => {
@@ -1681,7 +1681,7 @@ pub fn execute(cx: &mut gpui::App, id: &str, params: &BTreeMap<String, String>) 
                     return Ok(());
                 }
                 // `{path}` = 文件夹，`{file}` = 程序本身；带空格的会自动加引号
-                let quote = |text: &str| {
+                let _quote = |text: &str| {
                     if text.contains(' ') {
                         format!("\"{text}\"")
                     } else {

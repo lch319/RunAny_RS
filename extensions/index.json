@@ -34,6 +34,52 @@
       "download": "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/packages/runany.hello-script-1.0.0.zip",
       "sha256": "e2684c74c2ca0b6fbec978b9fc32316387f51b01710e7cfd034adfae62a2a34f",
       "homepage": "https://github.com/lch319/RunAny_RS"
+    },
+    {
+      "id": "runany.multi-translate",
+      "name": "多引擎划词翻译",
+      "version": "1.1.1",
+      "author": "RunAny",
+      "description": "划词同时调用微软翻译、Google 翻译、Bilibili 翻译（Index-Translate）、DeepL、DeepLX 与有道词典，在结果卡片中逐引擎对比；也可不选文字直接打开卡片输入翻译。卡片内可直接修改原文与语言、朗读/复制、打开设置开关引擎、调整顺序、配置参数并添加自定义 OpenAI 兼容引擎。",
+      "tags": [
+        "翻译",
+        "划词",
+        "多引擎",
+        "微软",
+        "Google",
+        "Bilibili",
+        "DeepL",
+        "DeepLX",
+        "有道"
+      ],
+      "categories": [
+        "翻译",
+        "AI"
+      ],
+      "download": "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/packages/runany.multi-translate-1.1.1.zip",
+      "sha256": "2ecf4c12ca69a6051bc669c1142d9a846043fd8a08035f2cb96d4eb176402422",
+      "homepage": "https://github.com/lch319/RunAny_RS"
+    },
+    {
+      "id": "runany.rmb-uppercase",
+      "name": "人民币大写",
+      "version": "1.0.0",
+      "author": "RunAny",
+      "description": "把选中的金额转换为规范人民币大写（如 12345.67 → 壹万贰仟叁佰肆拾伍元陆角柒分）。参数可选：复制到剪贴板 / 粘贴到前台 / 弹出卡片（默认不置顶，卡片里提供「置顶」按钮，置顶后失焦不消失，还能改金额重算）。",
+      "tags": [
+        "金额",
+        "人民币",
+        "大写",
+        "财务",
+        "转换"
+      ],
+      "categories": [
+        "转换",
+        "财务"
+      ],
+      "download": "https://raw.githubusercontent.com/lch319/RunAny_RS/main/extensions/packages/runany.rmb-uppercase-1.0.0.zip",
+      "sha256": "b527856c188733a8f6e6983ca2224834be0f5000875a4db30a36a6d0463b81ca",
+      "homepage": "https://github.com/lch319/RunAny_RS"
     }
   ]
 }

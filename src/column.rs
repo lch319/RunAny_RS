@@ -2100,7 +2100,7 @@ thread_local! {
 
 fn tab_strip(
     tab_bar: &crate::settings::TabBar,
-    viewport: f32,
+    _viewport: f32,
     state: &Entity<crate::state::MenuState>,
     menu_index: usize,
     hwnd: Option<isize>,
@@ -2108,7 +2108,7 @@ fn tab_strip(
 ) -> AnyElement {
     use crate::settings::TabPosition;
 
-    let level = 0;
+    let _level = 0;
     let pinned = crate::popup::pinned_of(menu_index, cx);
     if std::env::var_os("GPUI_MENU_DEBUG_PIN").is_some() {
         eprintln!(
@@ -2184,13 +2184,13 @@ fn tab_strip(
             .items_center(),
     };
 
-    let mut button = |id: &'static str,
+    let button = |id: &'static str,
                       icon: &'static str,
                       tip: &'static str,
                       active: bool,
                       on_click: Box<dyn Fn(&mut gpui::App)>|
      -> AnyElement {
-        let hovered = TAB_HOVER.with(|slot| slot.borrow().as_str() == id);
+        let _hovered = TAB_HOVER.with(|slot| slot.borrow().as_str() == id);
         let mut element = div()
             .id(ElementId::Name(format!("tab-btn-{id}").into()))
             .occlude()

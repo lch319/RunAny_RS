@@ -13,7 +13,7 @@
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnyElement, App, AppContext, ClickEvent, Context, Entity, Global, IntoElement,
+    div, px, AnyElement, App, AppContext, Context, Entity, Global, IntoElement,
     MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window, WindowId,
 };
 
@@ -223,7 +223,7 @@ pub fn layer<T: 'static>(window: &Window, cx: &mut Context<T>) -> Vec<AnyElement
         .shadow_md()
         .font_family(theme::font_family());
 
-    for (index, (label, shortcut, enabled, verb)) in items.into_iter().enumerate() {
+    for (index, (label, shortcut, enabled, _verb)) in items.into_iter().enumerate() {
         // 撤销 / 重做 和编辑操作之间拉一条线
         if index == 2 {
             panel = panel.child(
@@ -234,7 +234,7 @@ pub fn layer<T: 'static>(window: &Window, cx: &mut Context<T>) -> Vec<AnyElement
                     .bg(theme::separator()),
             );
         }
-        let input = menu.input.clone();
+        let _input = menu.input.clone();
         let mut row = div()
             .id(SharedString::from(format!("text-menu-{label}")))
             .h(px(26.))
