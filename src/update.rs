@@ -255,13 +255,28 @@ fn query_github() -> Result<Release, String> {
 }
 
 fn query_gitee() -> Result<Release, String> {
-    let url = format!("https://gitee.com/api/v5/repos/{REPO}/releases?per_page=1");
-    match crate::win32::http_get(&url, 8000) {
-        Ok((200, body)) => parse_gitee_releases(&body),
-        Ok((404, _)) => Err("拿不到发布信息：Gitee 仓库还没公开或还没建过 Release".to_string()),
-        Ok((code, _)) => Err(format!("Gitee 返回 HTTP {code}")),
-        Err(err) => Err(err),
+    // `/releases/latest` 才是「最新的正式发行版」；直接用列表接口时 Gitee 的默认顺序
+    // 并不一定按创建时间倒序（实测会先返回旧版本），所以优先用 latest，失败再用
+    // 带排序参数的列表兜底。
+    let urls = [
+        format!("https://gitee.com/api/v5/repos/{REPO}/releases/latest"),
+        format!("https://gitee.com/api/v5/repos/{REPO}/releases?per_page=3&sort=created_at&direction=desc"),
+    ];
+    let mut last_err = String::new();
+    for url in urls {
+        match crate::win32::http_get(&url, 8000) {
+            Ok((200, body)) => match parse_gitee_releases(&body) {
+                Ok(release) => return Ok(release),
+                Err(err) => last_err = err,
+            },
+            Ok((404, _)) => {
+                last_err = "拿不到发布信息：Gitee 仓库还没公开或还没建过 Release".to_string();
+            }
+            Ok((code, _)) => last_err = format!("Gitee 返回 HTTP {code}"),
+            Err(err) => last_err = err,
+        }
     }
+    Err(last_err)
 }
 
 /// 解析 GitHub `releases.atom` / `tags.atom`。
@@ -331,10 +346,14 @@ fn parse_gitee_releases(body: &str) -> Result<Release, String> {
     let json = serde_json::from_str::<serde_json::Value>(body)
         .map_err(|_| "Gitee 更新信息的格式看不懂".to_string())?;
     let release = if let Some(list) = json.as_array() {
-        list.first()
+        list.iter()
+            .find(|item| !item.get("prerelease").and_then(|value| value.as_bool()).unwrap_or(false))
+            .or_else(|| list.first())
             .ok_or_else(|| "Gitee 还没有发行版".to_string())?
     } else if let Some(list) = json.get("releases").and_then(|value| value.as_array()) {
-        list.first()
+        list.iter()
+            .find(|item| !item.get("prerelease").and_then(|value| value.as_bool()).unwrap_or(false))
+            .or_else(|| list.first())
             .ok_or_else(|| "Gitee 还没有发行版".to_string())?
     } else if json.get("tag_name").is_some() {
         &json
@@ -682,5 +701,37 @@ mod tests {
             "browser_download_url": "https://gitee.com/lch319/RunAny_RS/archive/refs/tags/v0.4.0.zip"
         }]}]"#;
         assert!(parse_gitee_releases(body).is_err());
+    }
+
+    #[test]
+    fn gitee_latest_object_and_release_zip_selection() {
+        // `releases/latest` 返回单个对象，且 assets 里同时有源码包和安装包。
+        let body = r#"{
+            "tag_name": "v0.4.1",
+            "prerelease": false,
+            "assets": [
+                {"name": "v0.4.1.zip", "browser_download_url": "https://gitee.com/lch319/RunAny_RS/archive/refs/tags/v0.4.1.zip"},
+                {"name": "RunAny_RS-0.4.1.zip", "browser_download_url": "https://gitee.com/lch319/RunAny_RS/releases/download/v0.4.1/RunAny_RS-0.4.1.zip"}
+            ]
+        }"#;
+        let release = parse_gitee_releases(body).expect("latest 对象应该能解析");
+        assert_eq!(release.version, "v0.4.1");
+        assert!(release.url.ends_with("/releases/download/v0.4.1/RunAny_RS-0.4.1.zip"));
+    }
+
+    #[test]
+    fn gitee_list_prefers_stable_release() {
+        let body = r#"[
+            {"tag_name": "v0.4.2-beta", "prerelease": true, "assets": [{
+                "name": "RunAny_RS-0.4.2.zip",
+                "browser_download_url": "https://gitee.com/lch319/RunAny_RS/releases/download/v0.4.2-beta/RunAny_RS-0.4.2.zip"
+            }]},
+            {"tag_name": "v0.4.1", "prerelease": false, "assets": [{
+                "name": "RunAny_RS-0.4.1.zip",
+                "browser_download_url": "https://gitee.com/lch319/RunAny_RS/releases/download/v0.4.1/RunAny_RS-0.4.1.zip"
+            }]}
+        ]"#;
+        let release = parse_gitee_releases(body).expect("应该跳过预发布");
+        assert_eq!(release.version, "v0.4.1");
     }
 }

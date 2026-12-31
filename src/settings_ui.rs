@@ -12653,8 +12653,8 @@ fn notify_settings_view(cx: &mut App) {
                                 .child(
                                     div()
                                         .id("ext-manage-index-sources")
-                                        .h(px(26.))
-                                        .px(px(10.))
+                                        .h(px(28.))
+                                        .px(px(12.))
                                         .flex()
                                         .items_center()
                                         .gap(px(5.))
@@ -12662,11 +12662,13 @@ fn notify_settings_view(cx: &mut App) {
                                         .bg(theme::surface_elevated())
                                         .border_1()
                                         .border_color(theme::border_strong())
-                                        .text_size(px(10.5))
-                                        .text_color(theme::ui_text_secondary())
+                                        .text_size(px(11.5))
+                                        .text_color(theme::text_primary())
                                         .cursor_pointer()
                                         .hover(|style| {
-                                            style.border_color(theme::accent())
+                                            style
+                                                .border_color(theme::accent())
+                                                .bg(theme::surface_hover())
                                         })
                                         .on_click(cx.listener(
                                             |_this, _: &ClickEvent, window, cx| {
@@ -12675,7 +12677,17 @@ fn notify_settings_view(cx: &mut App) {
                                                 cx.notify();
                                             },
                                         ))
-                                        .child(gpui::svg().path("icons/folder.svg").size(px(12.)))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .child(
+                                                    gpui::svg()
+                                                        .path("icons/folder.svg")
+                                                        .size(px(12.)),
+                                                ),
+                                        )
                                         .child(manage_label),
                                 ),
                         )

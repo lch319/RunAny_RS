@@ -9,7 +9,7 @@
 ![Downloads](https://img.shields.io/github/downloads/lch319/RunAny_RS/total?style=for-the-badge&color=blueviolet)
 ![License](https://img.shields.io/github/license/lch319/RunAny_RS?style=for-the-badge&color=orange)
 
-**简体中文**
+**简体中文** | 国内镜像：[Gitee](https://gitee.com/lch319/RunAny_RS)（源码、在线扩展与发行包同步托管，软件更新可在设置里选择 Gitee / GitHub / 智能判断）
 
 **RunAny_RS 重写自 [RunAny](https://github.com/hui-Zz/RunAny)（AutoHotkey），是一套纯 Rust、基于 GPUI 原生渲染的 Windows 快捷启动菜单。** 常用程序、文件夹、脚本和常规动作全部收进一张随手唤出的多列菜单：一次按键、一次点击就完成。它保留了同类工具的核心体验，同时在界面、响应速度和配置方式上重新做了设计。纯绿色便携，解压即用，配置是可读可 diff 的 JSON 文件。
 
